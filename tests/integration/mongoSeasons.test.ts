@@ -1,0 +1,387 @@
+import {
+  db,
+  test,
+  check,
+  equal,
+  player,
+  season,
+  rejects,
+} from "./mongoFixtures";
+import { SeasonService } from "../../src/database/SeasonService";
+import { Channels } from "../../src/Channels";
+import { TitleService } from "../../src/logic/TitleService";
+import {
+  changeUnlockedTitles,
+  runTitleTransaction,
+} from "../../src/database/TitlePersistence";
+import LeaderboardsCommand from "../../src/commands/LeaderboardsCommand";
+import { GameInstance } from "../../src/database/GameInstance";
+import { EmbedBuilder } from "discord.js";
+import { LeaderBoardFeed } from "../../src/logic/gameFeed/LeaderBoardFeed";
+import { executeAiTool } from "../../src/ai/AiTools";
+
+test("leaderboards ranked relaxed tie breaks and pagination", async () => {
+  const ranked = await season(401);
+  const relaxed = await db.season.create({
+    data: {
+      number: 402,
+      type: "RELAXED",
+      isActive: false,
+      startDate: new Date("2026-01-01"),
+    },
+  });
+  const empty = await db.season.create({
+    data: { number: 403, isActive: false, startDate: new Date("2026-01-01") },
+  });
+  const players = await Promise.all(
+    Array.from({ length: 12 }, (_, i) => player(400 + i))
+  );
+  const fixture = players.map((p, i) => ({
+    playerId: p.id,
+    elo: 1500 - Math.floor(i / 2) * 50,
+    wins: i % 3,
+    biggestWinStreak: i % 2,
+    name: p.latestIGN!,
+    id: "ranking-" + String(i).padStart(2, "0"),
+  }));
+  await db.playerStats.createMany({
+    data: fixture.map(({ name: _name, ...r }) => ({
+      ...r,
+      seasonId: ranked.id,
+    })),
+  });
+  await db.playerStats.createMany({
+    data: fixture.map(({ name: _name, ...r }) => ({
+      ...r,
+      id: "relaxed-" + r.id,
+      seasonId: relaxed.id,
+    })),
+  });
+  const cmd = new LeaderboardsCommand() as unknown as {
+    generateLeaderboardEmbed(
+      page: number,
+      user: string,
+      seasonNumber: number
+    ): Promise<{ embed: EmbedBuilder; page: number; totalPages: number }>;
+  };
+  const expectedRanked = [...fixture].sort(
+    (a, b) => b.elo - a.elo || a.id.localeCompare(b.id)
+  );
+  const expectedRelaxed = [...fixture].sort(
+    (a, b) =>
+      b.wins - a.wins ||
+      b.biggestWinStreak - a.biggestWinStreak ||
+      a.id.localeCompare(b.id)
+  );
+  for (const [s, expected] of [
+    [ranked, expectedRanked],
+    [relaxed, expectedRelaxed],
+  ] as const) {
+    const first = await cmd.generateLeaderboardEmbed(
+      0,
+      players[11].discordSnowflake,
+      s.number
+    );
+    const second = await cmd.generateLeaderboardEmbed(
+      99,
+      players[11].discordSnowflake,
+      s.number
+    );
+    equal(
+      [first.totalPages, second.page, second.totalPages],
+      [2, 1, 2],
+      "Page count and clamp"
+    );
+    const names = [
+      ...first.embed.toJSON().fields!,
+      ...second.embed.toJSON().fields!,
+    ].map((f) => f.name.match(/\*\*(Player\d+)\*\*/)?.[1]);
+    equal(
+      names,
+      expected.map((r) => r.name),
+      "Order agrees with independent sort"
+    );
+    await db.season.updateMany({
+      where: { isActive: true },
+      data: { isActive: false },
+    });
+    await db.season.update({ where: { id: s.id }, data: { isActive: true } });
+    const feed = await new LeaderBoardFeed().generateEmbed();
+    equal(
+      feed
+        .toJSON()
+        .fields!.map((f) => f.name.match(/\*\*(Player\d+)\*\*/)?.[1]),
+      expected.slice(0, 10).map((r) => r.name),
+      "Feed agrees with independent sort"
+    );
+    const navi = (await executeAiTool(
+      "get_leaderboard",
+      JSON.stringify({ season: s.number, limit: 10 }),
+      {
+        discordUserId: players[11].discordSnowflake,
+        guildId: "synthetic-guild",
+        verifyMembership: async () => ({ member: true, organiser: false }),
+      }
+    )) as {
+      status: string;
+      entries: { player: string; position: number; elo: number | null }[];
+    };
+    equal(navi.status, "ok", "Navi leaderboard succeeds");
+    equal(
+      navi.entries.map((r) => r.player),
+      expected.slice(0, 10).map((r) => r.name),
+      "Navi agrees with command and feed"
+    );
+    equal(
+      navi.entries.map((r) => r.elo),
+      expected.slice(0, 10).map((r) => (s.type === "RELAXED" ? null : r.elo)),
+      "Navi Elo follows season type"
+    );
+    if (s.id === ranked.id)
+      check(
+        first.embed.toJSON().footer?.text.includes("#12"),
+        "Off-page personal rank correct"
+      );
+    else
+      check(
+        first.embed.toJSON().footer?.text.includes("Unranked"),
+        "Relaxed has no Elo ranking"
+      );
+  }
+  const blank = await cmd.generateLeaderboardEmbed(
+    9,
+    players[0].discordSnowflake,
+    empty.number
+  );
+  equal(
+    [blank.page, blank.totalPages, blank.embed.toJSON().fields?.length ?? 0],
+    [0, 1, 0],
+    "Empty leaderboard"
+  );
+});
+
+test("titles real rollback tied competition ranks and concurrent changes", async () => {
+  const s = await season(410);
+  const a = await player(430),
+    b = await player(431),
+    c = await player(432);
+  await db.playerStats.createMany({
+    data: [
+      { playerId: a.id, seasonId: s.id, elo: 1600, wins: 25 },
+      { playerId: b.id, seasonId: s.id, elo: 1600 },
+      { playerId: c.id, seasonId: s.id, elo: 1500 },
+    ],
+  });
+  await rejects(
+    TitleService.reconcile(s.id, async (tx) => {
+      await tx.season.update({
+        where: { id: s.id },
+        data: { titlesProcessedAt: new Date() },
+      });
+      await tx.seasonAnnouncement.create({
+        data: {
+          seasonId: s.id,
+          kind: "TITLES",
+          blockIndex: 0,
+          marker: "test",
+          content: "test",
+        },
+      });
+      throw new Error("Synthetic closure rollback");
+    }),
+    /Synthetic closure rollback/
+  );
+  equal(
+    await db.profile.count({ where: { playerId: { in: [a.id, b.id, c.id] } } }),
+    0,
+    "Title writes rolled back"
+  );
+  equal(
+    await db.seasonAnnouncement.count({ where: { seasonId: s.id } }),
+    0,
+    "Outbox rolled back"
+  );
+  equal(
+    (await db.season.findUniqueOrThrow({ where: { id: s.id } }))
+      .titlesProcessedAt,
+    null,
+    "Checkpoint rolled back"
+  );
+  const result = await TitleService.reconcile(s.id, async (tx, titles) => {
+    check(titles.newlyUnlocked.length >= 3, "Awards calculated");
+    await tx.seasonAnnouncement.create({
+      data: {
+        seasonId: s.id,
+        kind: "TITLES",
+        blockIndex: 0,
+        marker: "test",
+        content: titles.blocks.join("\n"),
+      },
+    });
+    await tx.season.update({
+      where: { id: s.id },
+      data: { titlesProcessedAt: new Date() },
+    });
+  });
+  check(result.newlyUnlocked.length >= 3, "Committed award results");
+  const get = async (id: string) =>
+    (await db.profile.findUniqueOrThrow({ where: { playerId: id } }))
+      .unlockedTitles;
+  for (const p of [a, b])
+    check(
+      (await get(p.id)).includes("CHAMPION") &&
+        (await get(p.id)).includes("ACE"),
+      "Tied first place awards"
+    );
+  check(
+    (await get(c.id)).includes("ELITE") && !(await get(c.id)).includes("ACE"),
+    "Third competition rank award"
+  );
+  check((await get(a.id)).includes("UNYIELDING"), "Lifetime win award");
+  equal(
+    (
+      await TitleService.reconcile(s.id, async () => {
+        throw new Error("Checkpoint should prevent repeated callback");
+      })
+    ).newlyUnlocked.length,
+    0,
+    "Checkpoint makes retry idempotent"
+  );
+  await Promise.all([
+    runTitleTransaction((tx) => changeUnlockedTitles(tx, a.id, ["manual-one"])),
+    runTitleTransaction((tx) => changeUnlockedTitles(tx, a.id, ["manual-two"])),
+  ]);
+  const unlocked = await get(a.id);
+  check(
+    ["manual-one", "manual-two", "CHAMPION"].every((t) => unlocked.includes(t)),
+    "Concurrent title writes preserve all awards"
+  );
+  const outbox = await db.seasonAnnouncement.findUniqueOrThrow({
+    where: {
+      seasonId_kind_blockIndex: {
+        seasonId: s.id,
+        kind: "TITLES",
+        blockIndex: 0,
+      },
+    },
+  });
+  equal(outbox.state, "PENDING", "Title outbox committed with awards");
+  // This test deliberately does not deliver its synthetic announcement. Remove
+  // only its own outbox row before testing independent announcement delivery.
+  await db.seasonAnnouncement.delete({ where: { id: outbox.id } });
+});
+
+test("season concurrent bootstrap rollover deferral and stale closure", async () => {
+  GameInstance.getInstance().reset();
+  await db.season.updateMany({
+    where: { isActive: true },
+    data: { isActive: false },
+  });
+  const original = Channels.announcements;
+  const messages: string[] = [];
+  let fail = true;
+  Channels.announcements = {
+    send: async ({ content }: { content: string }) => {
+      if (fail) throw new Error("Synthetic delivery failure");
+      messages.push(content);
+      return { id: String(messages.length) };
+    },
+  } as any;
+  try {
+    const outcomes = await Promise.allSettled([
+      SeasonService.bootstrap("RANKED", 420),
+      SeasonService.bootstrap("RANKED", 420),
+    ]);
+    equal(
+      outcomes.filter((r) => r.status === "fulfilled").length,
+      1,
+      "Only one bootstrap"
+    );
+    const active = await SeasonService.requireActiveSeason();
+    equal(active.number, 420, "Expected active season");
+    const pending = await db.seasonAnnouncement.findUniqueOrThrow({
+      where: {
+        seasonId_kind_blockIndex: {
+          seasonId: active.id,
+          kind: "NEW_SEASON",
+          blockIndex: 0,
+        },
+      },
+    });
+    check(
+      pending.state === "PENDING" && pending.attempts > 0,
+      "Failed delivery remains pending"
+    );
+    fail = false;
+    await SeasonService.deliverPendingAnnouncements();
+    equal(
+      (
+        await db.seasonAnnouncement.findUniqueOrThrow({
+          where: { id: pending.id },
+        })
+      ).state,
+      "DELIVERED",
+      "Announcement retry delivered"
+    );
+    // Legacy missing lifecycle state and scheduled rollover with active game.
+    await db.$runCommandRaw({
+      update: "Season",
+      updates: [
+        { q: { _id: active.id }, u: { $unset: { lifecycleState: "" } } },
+      ],
+    });
+    await db.season.update({
+      where: { id: active.id },
+      data: { firstRolloverAt: new Date("2000-01-01") },
+    });
+    equal(
+      await SeasonService.evaluateRollover(true),
+      { closed: false, pending: true },
+      "Active game defers rollover"
+    );
+    equal(
+      (await SeasonService.requireActiveSeason()).id,
+      active.id,
+      "Same season remains active"
+    );
+    const rollover = await Promise.all([
+      SeasonService.evaluateRollover(false),
+      SeasonService.evaluateRollover(false),
+    ]);
+    equal(rollover.filter((r) => r.closed).length, 1, "One rollover");
+    const next = await SeasonService.requireActiveSeason();
+    equal([next.number, next.type], [421, "RELAXED"], "Relaxed successor");
+    equal(
+      await db.season.count({ where: { isActive: true } }),
+      1,
+      "Exactly one active season"
+    );
+    const closed = await db.season.findUniqueOrThrow({
+      where: { id: active.id },
+    });
+    check(
+      closed.lifecycleState === "CLOSED" &&
+        closed.successorSeasonId === next.id &&
+        closed.titlesProcessedAt &&
+        closed.recapProcessedAt,
+      "Closure and checkpoints persisted"
+    );
+    await rejects(
+      SeasonService.closeActiveSeason("MANUAL", undefined, active.id),
+      /changed/
+    );
+    const ranked = await SeasonService.closeActiveSeason(
+      "MANUAL",
+      undefined,
+      next.id
+    );
+    equal([ranked.number, ranked.type], [422, "RANKED"], "Ranked successor");
+    check(
+      messages.some((m) => m.includes("Season 421")) &&
+        messages.some((m) => m.includes("Season 422")),
+      "Successor announcements delivered"
+    );
+  } finally {
+    Channels.announcements = original;
+  }
+});

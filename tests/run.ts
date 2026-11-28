@@ -109,6 +109,7 @@ import "./leaderboard-interaction-review-temporary-20261127";
 import "./critical/operationsImprovements.test";
 import "./critical/quickWinOptimisations.test";
 import "./critical/testRunnerIntegrity.test";
+import "./critical/mongoIntegrationSafety.test";
 import "./lifecycle-feed-review-temporary-20261127";
 import "./cross-system-release-review-20261127-local";
 import "./critical/singleUseOperations.test";
