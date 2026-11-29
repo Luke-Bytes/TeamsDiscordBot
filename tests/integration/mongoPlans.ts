@@ -8,6 +8,8 @@ export async function inspectQueryPlans() {
     where: { primaryMinecraftAccount: { not: null } },
   });
   const season = await db.season.findUniqueOrThrow({ where: { number: 401 } });
+  const rankSeason = await db.season.findUniqueOrThrow({ where: { number: 391 } });
+  const largeRankSeason = await db.season.findUniqueOrThrow({ where: { number: 393 } });
   const signup = await db.eventSignup.findFirstOrThrow({ where: { status: "RESERVE" } });
   const historical = await db.season.findUniqueOrThrow({
     where: { number: 301 },
@@ -67,6 +69,44 @@ export async function inspectQueryPlans() {
       },
     },
     {
+      label: "Navi win-rate population",
+      command: {
+        find: "PlayerStats",
+        filter: { seasonId: rankSeason.id },
+        projection: { _id: 0, playerId: 1, wins: 1, losses: 1 },
+        limit: 10001,
+      },
+    },
+    {
+      label: "Navi grouped season statistics",
+      command: {
+        aggregate: "PlayerStats",
+        pipeline: [
+          { $match: { seasonId: largeRankSeason.id } },
+          { $group: { _id: "$playerId", wins: { $sum: "$wins" }, losses: { $sum: "$losses" } } },
+          { $sort: { _id: 1 } },
+          { $limit: 10001 },
+        ],
+        cursor: {},
+      },
+    },
+    {
+      label: "Navi completed captain aggregation",
+      command: {
+        aggregate: "GameParticipation",
+        pipeline: [
+          { $match: { seasonId: largeRankSeason.id, captain: true } },
+          { $lookup: { from: "Game", localField: "gameId", foreignField: "_id", as: "game" } },
+          { $unwind: "$game" },
+          { $match: { "game.finished": true } },
+          { $group: { _id: "$playerId", games: { $sum: 1 }, wins: { $sum: { $cond: [{ $eq: ["$team", "$game.winner"] }, 1, 0] } } } },
+          { $sort: { _id: 1 } },
+          { $limit: 10001 },
+        ],
+        cursor: {},
+      },
+    },
+    {
       label: "leaderboard",
       command: {
         find: "PlayerStats",
@@ -98,8 +138,10 @@ export async function inspectQueryPlans() {
       }
       throw error;
     }
-    const planner = raw.queryPlanner as { winningPlan?: unknown } | undefined;
-    const stats = raw.executionStats as
+    const aggregationStages = Array.isArray(raw.stages) ? raw.stages as Record<string, unknown>[] : [];
+    const cursor = (aggregationStages.find(stage => stage.$cursor)?.$cursor ?? raw) as Record<string, unknown>;
+    const planner = cursor.queryPlanner as { winningPlan?: unknown } | undefined;
+    const stats = cursor.executionStats as
       | { totalDocsExamined?: number; totalKeysExamined?: number }
       | undefined;
     check(
@@ -117,6 +159,12 @@ export async function inspectQueryPlans() {
       typeof stats.totalDocsExamined === "number" ? stats.totalDocsExamined : 0;
     const keys =
       typeof stats.totalKeysExamined === "number" ? stats.totalKeysExamined : 0;
+    const lookup = aggregationStages.find(stage => stage.$lookup);
+    const lookupIndexes = Array.isArray(lookup?.indexesUsed) ? lookup.indexesUsed.filter(
+      (index): index is string => typeof index === "string" && /^[a-zA-Z0-9_-]+$/.test(index)
+    ).join(" ") : "";
+    const lookupSummary = lookup ? " lookup_indexes " + (lookupIndexes || "none") +
+      " lookup_docs " + (typeof lookup.totalDocsExamined === "number" ? lookup.totalDocsExamined : "unknown") : "";
     console.log(
       "IT INFO plan " +
         label +
@@ -127,7 +175,7 @@ export async function inspectQueryPlans() {
         " docs " +
         docs +
         " keys " +
-        keys
+        keys + lookupSummary
     );
   }
 }

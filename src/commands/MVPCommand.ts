@@ -36,6 +36,7 @@ export default class MVPCommand implements Command {
     if (subcommand === "vote") {
       const targetIdentifier = interaction.options.getString("player", true);
       const currentGame = CurrentGameManager.getCurrentGame();
+      const token = currentGame.getLifecycleToken();
 
       if (!currentGame.isFinished) {
         await interaction.reply({
@@ -77,6 +78,10 @@ export default class MVPCommand implements Command {
       const strippedID = targetIdentifier.replace(/<@([^>]+)>/g, "$1");
       const targetPlayer =
         await currentGame.findPlayerByNameOrDiscord(strippedID);
+      if (token !== currentGame.getLifecycleToken() || currentGame.isRestarting) {
+        await interaction.reply({ content: "The match changed or voting closed; no vote was recorded.", flags: MessageFlags.Ephemeral });
+        return;
+      }
       if (!targetPlayer) {
         await interaction.reply({
           content: "Player not found.",

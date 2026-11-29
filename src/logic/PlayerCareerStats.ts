@@ -28,7 +28,6 @@ export async function getSavedPlayerCareerStats(player: {
     mvps,
     captainGames,
     captainWins,
-    doubleEloWins,
     bestRanked,
     lastGame,
   ] = await Promise.all([
@@ -46,13 +45,6 @@ export async function getSavedPlayerCareerStats(player: {
     }),
     prismaClient.gameParticipation.count({
       where: { playerId: player.id, captain: true, ...won },
-    }),
-    prismaClient.gameParticipation.count({
-      where: {
-        playerId: player.id,
-        game: { is: { finished: true, doubleElo: true } },
-        OR: won.OR,
-      },
     }),
     prismaClient.playerStats.findFirst({
       where: {
@@ -74,7 +66,7 @@ export async function getSavedPlayerCareerStats(player: {
     return {
       status: "no_stats" as const,
       player: player.latestIGN ?? "Unknown",
-      scope: "saved bot records across all seasons",
+      scope: "FW career across all seasons",
     };
 
   const wins = totals._sum.wins ?? 0;
@@ -83,7 +75,7 @@ export async function getSavedPlayerCareerStats(player: {
   return {
     status: "ok" as const,
     player: player.latestIGN ?? "Unknown",
-    scope: "saved bot records across all seasons",
+    scope: "FW career across all seasons",
     wins,
     losses,
     gamesPlayed,
@@ -99,16 +91,15 @@ export async function getSavedPlayerCareerStats(player: {
       captainGames > 0
         ? Number(((captainWins / captainGames) * 100).toFixed(1))
         : null,
-    doubleEloWins,
     highestSavedRankedSeasonElo: bestRanked
       ? { season: bestRanked.season.number, elo: bestRanked.elo }
       : null,
     mostRecentFinishedGameAt: lastGame?.game.endTime.toISOString() ?? null,
     notes: [
-      "Cumulative bot PlayerStats, not REST_API-only records or live games.",
+      "Career totals cover FW seasons; separate historical archives and live games are excluded.",
       "Streak maxima are within individual seasons, not a cross-season continuous streak.",
-      "Highest Ranked Elo is a saved season rating, not the highest Elo reached mid-season.",
-      "Match achievements count saved finished games only.",
+      "Highest season rating is not a verified mid-season peak.",
+      "Match achievements count completed games only.",
     ],
   };
 }

@@ -19,7 +19,8 @@ import { RandomTeamPickingSession } from "../logic/teams/RandomTeamPickingSessio
 import { TeamPickingSession } from "../logic/teams/TeamPickingSession";
 import { DiscordUtil } from "../util/DiscordUtil";
 import { PermissionsUtil } from "../util/PermissionsUtil";
-import { escapeText } from "../util/Utils";
+import { escapeIgn } from "../util/Utils";
+import { addPlayerListFields } from "../util/PlayerListFields";
 import { createGameStartPrompt } from "./GameCommand";
 import { Channels } from "../Channels";
 import { GuildMembership } from "../logic/GuildMembership";
@@ -27,7 +28,7 @@ import { GameRecoveryCoordinator } from "../logic/ActiveGameRecovery";
 import { ScenarioTeamPickingSession } from "../logic/scenarios/ScenarioTeamPickingSession";
 import { ScenarioDraftSession, ScenarioDraftMode } from "../logic/scenarios/drafts/ScenarioDraftSession";
 import { ScenarioTeamProposal } from "../logic/scenarios/ScenarioTypes";
-import { withObsoleteMessageGuard, discordErrorCode, fetchGuildMember } from "../util/DiscordFailures";
+import { bestEffortPresentation, discordErrorCode, fetchGuildMember } from "../util/DiscordFailures";
 
 export default class TeamCommand implements Command {
   static instance?: TeamCommand;
@@ -65,6 +66,24 @@ export default class TeamCommand implements Command {
 
   async runRosterOperation<T>(task: () => Promise<T>): Promise<T> {
     return this.serialise(task);
+  }
+
+  private async initializeSession(
+    session: TeamPickingSession,
+    interaction: ChatInputCommandInteraction
+  ): Promise<void> {
+    this.teamPickingSession = session;
+    try {
+      await session.initialize(interaction);
+      if (session.getState() === "cancelled") await this.resetTeamPickingSession();
+    } catch (error) {
+      try {
+        if (this.teamPickingSession === session) await this.resetTeamPickingSession();
+      } catch (cleanupError) {
+        console.error("Failed to cancel incomplete team-generation session", cleanupError);
+      }
+      throw error;
+    }
   }
 
   /** Automatic starts use the same roster lock and reconciliation as /team generate. */
@@ -394,24 +413,19 @@ export default class TeamCommand implements Command {
 
           switch (method) {
             case "random":
-              this.teamPickingSession = new RandomTeamPickingSession("random");
-              await this.teamPickingSession.initialize(interaction);
+              await this.initializeSession(new RandomTeamPickingSession("random"), interaction);
               break;
             case "draft":
-              this.teamPickingSession = new DraftTeamPickingSession("draft");
-              await this.teamPickingSession.initialize(interaction);
+              await this.initializeSession(new DraftTeamPickingSession("draft"), interaction);
               break;
             case "snake":
-              this.teamPickingSession = new DraftTeamPickingSession("snake");
-              await this.teamPickingSession.initialize(interaction);
+              await this.initializeSession(new DraftTeamPickingSession("snake"), interaction);
               break;
             case "elo":
-              this.teamPickingSession = new RandomTeamPickingSession("elo");
-              await this.teamPickingSession.initialize(interaction);
+              await this.initializeSession(new RandomTeamPickingSession("elo"), interaction);
               break;
             case "balance":
-              this.teamPickingSession = new RandomTeamPickingSession("balance");
-              await this.teamPickingSession.initialize(interaction);
+              await this.initializeSession(new RandomTeamPickingSession("balance"), interaction);
               break;
           }
 
@@ -478,7 +492,7 @@ export default class TeamCommand implements Command {
           }
 
           await DiscordUtil.editReply(interaction, {
-            content: !this.teamPickingSession || this.teamPickingSession.state === "cancelled"
+            content: !this.isTeamPickingSessionActive()
               ? "Team generation was cancelled because the roster changed."
               : roleWarnings.length
                 ? `Team picking started, but role changes failed for ${roleWarnings.length} player(s). Check Discord roles before starting the match.`
@@ -499,17 +513,22 @@ export default class TeamCommand implements Command {
           await this.resetTeamPickingSession();
           game.changeHowTeamsDecided(null);
           game.resetTeams();
+          const redCaptainId = game.getCaptainOfTeam("RED")?.discordSnowflake;
+          const blueCaptainId = game.getCaptainOfTeam("BLUE")?.discordSnowflake;
           let rolesIncomplete = false;
           try {
             const members = await interaction.guild?.members.fetch();
 
             if (members) {
               for (const member of members.values()) {
-                if (member.roles.cache.has(config.roles.redTeamRole)) {
+                if (member.id !== redCaptainId && member.roles.cache.has(config.roles.redTeamRole)) {
                   await member.roles.remove(config.roles.redTeamRole);
                 }
-                if (member.roles.cache.has(config.roles.blueTeamRole)) {
+                if (member.id !== blueCaptainId && member.roles.cache.has(config.roles.blueTeamRole)) {
                   await member.roles.remove(config.roles.blueTeamRole);
+                }
+                if (member.id !== redCaptainId && member.id !== blueCaptainId && member.roles.cache.has(config.roles.captainRole)) {
+                  await member.roles.remove(config.roles.captainRole);
                 }
               }
             }
@@ -580,13 +599,6 @@ export default class TeamCommand implements Command {
         console.warn("Team command response expired; check actual game state before retrying");
         return;
       }
-      if (subcommand === "generate" && this.teamPickingSession?.state === "inProgress") {
-        try {
-          await this.resetTeamPickingSession();
-        } catch (cleanupError) {
-          console.error("Failed to cancel incomplete team-generation session", cleanupError);
-        }
-      }
       try {
         await DiscordUtil.reply(interaction, "The team operation failed. Some Discord changes may have been applied; check teams and roles before retrying.");
       } catch (replyError) {
@@ -605,19 +617,16 @@ export default class TeamCommand implements Command {
     const formatPlayers = (
       players: PlayerInstance[],
       captain: PlayerInstance | undefined
-    ): string => {
+    ): string[] => {
       const formatName = (text: string | undefined): string =>
-        text ? escapeText(text) : "Unknown Player";
-      if (players.length === 0) return "No players";
+        text ? escapeIgn(text) : "Unknown Player";
       const sortedPlayers = captain
         ? [captain, ...players.filter((player) => player !== captain)]
         : players;
-      return (
-        `**${formatName(sortedPlayers[0].ignUsed)}**\n` +
-        sortedPlayers
-          .slice(1)
-          .map((player) => formatName(player.ignUsed))
-          .join("\n")
+      return sortedPlayers.map((player, index) =>
+        index === 0 && captain
+          ? `**${formatName(player.ignUsed)}**`
+          : formatName(player.ignUsed)
       );
     };
 
@@ -626,19 +635,11 @@ export default class TeamCommand implements Command {
 
     const embed = new EmbedBuilder()
       .setColor("#0099ff")
-      .setTitle("Teams")
-      .addFields(
-        {
-          name: `🔵 Blue Team [${bluePlayers.length}] 🔵`,
-          value: bluePlayersString,
-          inline: true,
-        },
-        {
-          name: `🔴 Red Team [${redPlayers.length}] 🔴`,
-          value: redPlayersString,
-          inline: true,
-        }
-      );
+      .setTitle("Teams");
+    addPlayerListFields(embed, [
+      { name: `🔵 Blue Team [${bluePlayers.length}] 🔵`, entries: bluePlayersString, inline: true },
+      { name: `🔴 Red Team [${redPlayers.length}] 🔴`, entries: redPlayersString, inline: true },
+    ]);
 
     return { embeds: [embed] };
   }
@@ -680,7 +681,7 @@ export default class TeamCommand implements Command {
           const correctRole = team === "RED" ? config.roles.redTeamRole : config.roles.blueTeamRole;
           await member.roles.remove(wrongRole);
           await member.roles.add(correctRole);
-          if (syncCaptains) {
+          if (syncCaptains && member.roles.cache.has(config.roles.captainRole) !== Boolean(player.captain)) {
             if (player.captain) await member.roles.add(config.roles.captainRole);
             else await member.roles.remove(config.roles.captainRole);
           }
@@ -717,7 +718,11 @@ export default class TeamCommand implements Command {
       }
     }
     const ownedIds = [session.embedMessage?.id, session instanceof DraftTeamPickingSession || session instanceof ScenarioDraftSession ? session.finalizeMessage?.id : undefined].filter(Boolean);
-    if (interaction.message?.id && ownedIds.length && !ownedIds.includes(interaction.message.id)) {
+    const draftFinalization = session instanceof DraftTeamPickingSession || session instanceof ScenarioDraftSession;
+    if (interaction.message?.id &&
+        ((draftFinalization && interaction.customId === "draft-accept" &&
+          interaction.message.id !== session.finalizeMessage?.id) ||
+          (ownedIds.length > 0 && !ownedIds.includes(interaction.message.id)))) {
       await interaction.reply({ content: "That button belongs to an old team-picking session.", flags: MessageFlags.Ephemeral });
       return;
     }
@@ -729,19 +734,19 @@ export default class TeamCommand implements Command {
         case "finalized":
           //FIXME should update original "Team picking in progress.." message to say something else too
           if (session.embedMessage?.embeds?.[0]) {
-            const updatedEmbed = EmbedBuilder.from(
-              session.embedMessage.embeds[0]
-            ).setFooter({ text: "Teams have been locked." });
-            await withObsoleteMessageGuard("edit", session.embedMessage, () =>
-              session.embedMessage!.edit({ embeds: [updatedEmbed], components: [] })
-            );
+            await bestEffortPresentation("team.finalized.edit", async () => {
+              const updatedEmbed = EmbedBuilder.from(
+                session.embedMessage!.embeds[0]
+              ).setFooter({ text: "Teams have been locked." });
+              await session.embedMessage!.edit({ embeds: [updatedEmbed], components: [] });
+            });
           }
           if (previousState !== "finalized") {
             const warnings = session instanceof RandomTeamPickingSession ||
               session instanceof ScenarioTeamPickingSession ||
               session instanceof ScenarioDraftSession ||
               session instanceof DraftTeamPickingSession
-              ? await this.syncFinalizedTeamRoles(interaction.guild, session instanceof ScenarioTeamPickingSession)
+              ? await this.syncFinalizedTeamRoles(interaction.guild, session instanceof ScenarioTeamPickingSession || session instanceof RandomTeamPickingSession)
               : [];
             const finalizedGame = CurrentGameManager.getCurrentGame();
             await finalizedGame.scenarios.onTeamsFinalized(interaction.guild);
@@ -751,9 +756,9 @@ export default class TeamCommand implements Command {
                 content: `Teams were selected, but ${warnings.length} Discord role/member change(s) need attention. Do not start the game until roles and roster are checked. Use /team reset to recover.`,
               });
             } else {
-              await interaction.followUp(
+              await bestEffortPresentation("team.start.prompt", () => interaction.followUp(
                 createGameStartPrompt("Teams have been selected! Start game?")
-              );
+              ));
             }
           }
           break;

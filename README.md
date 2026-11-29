@@ -50,6 +50,7 @@ organiser sets a one-time override.
 
 - [Command and setup wiki](WIKI.md)
 - [Operations guide](docs/operations.md): organiser diagnostics, lifecycle logs, confirmations, and game-feed behaviour.
+- [Emergency live-game repairs](docs/fix-game.md): developer-operated `/fix-game` commands and safety limits.
 - [Standalone events](docs/events.md): event setup, forms, reserves, participant roles, and deployment.
 
 ## Known Issues

@@ -8,7 +8,7 @@ export type MentionedPlayer = {
 const MEMBER_MENTION = /<@!?(\d{17,20})>/g;
 const ANY_MENTION = /<@!?\d+>|<@&\d+>|<#\d+>/g;
 const PLAYER_QUESTION =
-  /\b(?:compare|comparison|better|stronger|best|difference|versus|vs\.?|draft|pick|choose|stats?|statistics|record|elo|wins?|losses?|mvps?|captain|rankings?|leaderboards?|performance|game sense|more|fewer|higher|lower|minecraft|ign|username|linked)\b/i;
+  /\b(?:compare|comparison|better|stronger|best|difference|versus|vs\.?|draft|pick|choose|stats?|statistics|record|elo|wins?|losses?|mvps?|captains?|rank(?:ed|ing)?s?|leaderboards?|performance|good|worth|decent|skilled|streaks?|win[ -]?rates?|games played|game sense|more|fewer|higher|lower|minecraft|ign|username|linked)\b/i;
 const COMPARISON =
   /\b(?:compare|comparison|better|stronger|difference|versus|vs\.?|draft|pick|choose|more|fewer|higher|lower)\b/i;
 const SELF_PAIR =
@@ -24,7 +24,7 @@ export async function resolveAiPlayerReferences(
   caller: MentionedPlayer,
   lookup?: (discordUserId: string) => Promise<MentionedPlayer>
 ): Promise<{ question: string; error?: string }> {
-  const playerQuestion = PLAYER_QUESTION.test(question);
+  const playerQuestion = PLAYER_QUESTION.test(question) || /^<@!?\d{17,20}>[?]?$/.test(question.trim());
   if (
     playerQuestion &&
     /(?:^|[\s(])@(?!everyone\b|here\b)[a-z][a-z0-9_.-]{1,31}\b/i.test(question)
@@ -87,7 +87,10 @@ export async function resolveAiPlayerReferences(
             ? "I couldn't find your linked Minecraft IGN, so I can't compare your stats yet."
             : "I couldn't check your linked Minecraft IGN right now.",
       };
-    resolved = resolved.replace(/\b(?:me|myself)\b/gi, caller.ign);
+    // Explicit metric comparisons use the server-bound self argument instead
+    // of turning the caller into a potentially ambiguous named lookup.
+    if (!/\b(?:win[ -]?rates?|captain (?:record|games|wins|losses)|mvps?|wins?|losses|elo|games played|streaks?)\b/i.test(resolved))
+      resolved = resolved.replace(/\b(?:me|myself)\b/gi, caller.ign);
   }
   return { question: resolved };
 }

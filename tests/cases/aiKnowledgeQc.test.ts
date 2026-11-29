@@ -432,6 +432,7 @@ test("AI tool schemas are bounded, described, audience gated and identity safe",
           maximum?: number;
           minLength?: number;
           maxLength?: number;
+          enum?: string[];
         }
       >;
       required?: string[];
@@ -447,9 +448,10 @@ test("AI tool schemas are bounded, described, audience gated and identity safe",
           (p.type === "integer" &&
             p.minimum !== undefined &&
             p.maximum !== undefined) ||
+          p.type === "boolean" ||
           (p.type === "string" &&
-            p.minLength !== undefined &&
-            p.maxLength !== undefined)
+            ((p.minLength !== undefined && p.maxLength !== undefined) ||
+              (p.enum !== undefined && p.enum.length > 0 && p.enum.every(v => typeof v === "string"))))
       ),
       `Unbounded AI input: ${name}`
     );
@@ -462,7 +464,7 @@ test("AI tool schemas are bounded, described, audience gated and identity safe",
       `MY tool must not accept model-supplied identity: ${name}`
     );
   }
-  assert(names.size === 26, "Review the tools inventory when it changes");
+  assert(names.size === 28, "Review the tools inventory when it changes");
   assert(
     !permittedAiTools(false, false).some(
       (t) =>

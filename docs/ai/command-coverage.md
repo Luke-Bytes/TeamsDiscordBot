@@ -20,6 +20,7 @@ This is a QC inventory, **not** an AI knowledge source. The offline test compare
 | `stats`            | full       | player-stats-and-history: saved seasonal stats                                                  |
 | `team`             | full       | player-actions: list; organiser-game-ops: generate, reset, cancel                               |
 | `recover-game`     | restricted | organiser-guide: blocked recovery escalates; reconstruction procedure excluded                  |
+| `fix-game`         | excluded   | emergency developer maintenance; not ordinary player guidance                                  |
 | `captain`          | full       | organiser-game-ops: captain appointment                                                         |
 | `test`             | excluded   | developer/debug utility; not player knowledge                                                   |
 | `cleanup`          | excluded   | internal maintenance/debug, unsafe to surface                                                   |

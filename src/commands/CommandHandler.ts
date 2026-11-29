@@ -14,6 +14,7 @@ import RegisterCommand from "./RegisterCommand";
 import StatsCommand from "./StatsCommand";
 import TeamCommand from "./TeamCommand";
 import RecoverGameCommand from "./RecoverGameCommand";
+import FixGameCommand from "./FixGameCommand";
 import TestCommand from "./TestCommand";
 import CleanupCommand from "./CleanUpCommand";
 import ScenarioCommand from "./ScenarioCommand";
@@ -81,6 +82,7 @@ export class CommandHandler {
   statsCommand = new StatsCommand();
   teamCommand = new TeamCommand();
   recoverGameCommand = new RecoverGameCommand(this.announcementCommand);
+  fixGameCommand = new FixGameCommand(this.teamCommand);
   needCommand = new NeedCommand(this.teamCommand, this.captainPlanDMManager);
   captainCommand = new CaptainCommand(this.teamCommand);
   testCommand = new TestCommand();
@@ -143,6 +145,7 @@ export class CommandHandler {
       this.statsCommand,
       this.teamCommand,
       this.recoverGameCommand,
+      this.fixGameCommand,
       this.captainCommand,
       this.testCommand,
       this.cleanupCommand,
@@ -212,8 +215,13 @@ export class CommandHandler {
         interaction.commandName === "recover-game") ||
       (interaction.isButton() &&
         interaction.customId.startsWith("recover-game-"));
+    // Fix-game confirmations own a synchronous idle boundary and must not
+    // count themselves as a normal operation. Previews remain normal operations.
+    const fixConfirmation = interaction.isButton() &&
+      (interaction.customId.startsWith("fix-game-confirm:") ||
+        interaction.customId.startsWith("fix-game-cancel:"));
     const done =
-      restart || eventInteraction || discordRecoveryInteraction
+      restart || eventInteraction || discordRecoveryInteraction || fixConfirmation
         ? () => {}
         : GameRecoveryCoordinator.enterOperation();
     if (!done) {
@@ -267,13 +275,14 @@ export class CommandHandler {
         if (command) {
           // Include supplied values (and nested subcommand paths), but never
           // resolved Discord objects, recognisable credentials or raw multiline text.
-          console.log(
-            commandAuditLog(
-              chatInteraction.user.tag,
-              chatInteraction.commandName,
-              chatInteraction.options.data
-            )
-          );
+          if (chatInteraction.commandName !== "ask")
+            console.log(
+              commandAuditLog(
+                chatInteraction.user.tag,
+                chatInteraction.commandName,
+                chatInteraction.options.data
+              )
+            );
 
           await command.execute(chatInteraction);
         }

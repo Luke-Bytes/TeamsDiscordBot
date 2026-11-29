@@ -658,7 +658,7 @@ test("/announce check is organiser-only and confirmation warns without blocking 
       .add(P.ViewChannel);
     const notifyWarned = await confirm("organiser-user", true);
     assert(
-      notifyWarned.includes("Announcement sent with ping") &&
+      notifyWarned.includes("Announcement sent and players notified") &&
         notifyWarned.includes("Game Notify role"),
       "Automatic confirmation warns on notification-role team access"
     );
@@ -690,8 +690,8 @@ test("/announce check is organiser-only and confirmation warns without blocking 
 
     const allowed = await confirm();
     assert(
-      allowed.includes("Pre-flight passed"),
-      "Clean settings allow confirmation"
+      allowed === "✅ Announcement sent!",
+      "Clean settings allow confirmation without unnecessary pre-flight details"
     );
     assertEqual(
       sentWithPing.length,

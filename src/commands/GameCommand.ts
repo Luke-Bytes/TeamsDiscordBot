@@ -35,7 +35,7 @@ import {
   TIMESTAMP_TIMEZONES,
 } from "../util/TimestampUtil";
 import { setTimeout as delay } from "timers/promises";
-import { fetchGuildMember } from "../util/DiscordFailures";
+import { discordErrorCode, fetchGuildMember } from "../util/DiscordFailures";
 import TeamCommand from "./TeamCommand";
 import { configureHexPool, reportUnavailableClass } from "../logic/scenarios/classHex/ClassHex";
 import { scenarioDashboard } from "../logic/scenarios/ScenarioDashboard";
@@ -376,7 +376,18 @@ export default class GameCommand implements Command {
           });
           return;
         }
-        if (gameInstance.isFinished) {
+        if (gameInstance.endWorkflowStatus === "running") {
+          await interaction.reply("Game end is already in progress.");
+          return;
+        }
+        const hasScenarioRuntime = gameInstance.scenarios.hasRuntime;
+        const retryOrdinaryEnd = gameInstance.endWorkflowStatus === "failed" &&
+          (!hasScenarioRuntime || !gameInstance.scenarios.runtimeShutdownBlock());
+        if (gameInstance.endWorkflowStatus === "failed" && !retryOrdinaryEnd) {
+          await interaction.reply("Game end is incomplete. Resolve scenario cleanup first, then retry /game end.");
+          return;
+        }
+        if (gameInstance.isFinished && !retryOrdinaryEnd) {
           await interaction.reply({
             content:
               "This game has already ended. Use `/game shutdown` to complete post-game cleanup.",
@@ -403,10 +414,21 @@ export default class GameCommand implements Command {
           return;
         }
 
+        const token = gameInstance.getLifecycleToken();
+        const startedAt = performance.now();
+        const assertCurrent = () => {
+          if (token !== gameInstance.getLifecycleToken())
+            throw new Error("The game changed during the end workflow.");
+        };
+        gameInstance.endWorkflowStatus = "running";
         const finishOrdinaryEnd = async () => {
-          await movePlayersToTeamPickingAfterGameEnd(guild);
+          assertCurrent();
+          await movePlayersToTeamPickingAfterGameEnd(guild, startedAt, assertCurrent, token);
+          assertCurrent();
+          const movementEndedAt = performance.now();
 
-          await captureTeamPlansFromChannels(guild, gameInstance);
+          await captureTeamPlansFromChannels(guild, gameInstance, assertCurrent);
+          assertCurrent();
 
           const config = ConfigManager.getConfig();
           const blueTeamRoleId = config.roles.blueTeamRole;
@@ -419,6 +441,7 @@ export default class GameCommand implements Command {
             );
           }
 
+          assertCurrent();
           if (Object.keys(gameInstance.mvpVotes.BLUE).length === 0) {
             await DiscordUtil.sendMessage(
               "blueTeamChat",
@@ -426,36 +449,63 @@ export default class GameCommand implements Command {
             );
           }
 
+          assertCurrent();
           gameInstance.calculateMeanEloAndExpectedScore();
+          console.info(`event=game.end game=${token} outcome=succeeded post_voice_ms=${Math.round(performance.now() - movementEndedAt)} duration_ms=${Math.round(performance.now() - startedAt)}`);
         };
-        if (gameInstance.scenarios.hasRuntime) {
-          const token = gameInstance.getLifecycleToken();
-          await interaction.deferReply();
-          const end = async () => {
-            if (token !== gameInstance.getLifecycleToken() || gameInstance.isFinished ||
-                gameInstance.getGameStartStatus() !== "started")
-              throw new Error("That game has changed or already ended.");
-            gameInstance.endTime ??= new Date();
-            gameInstance.isFinished = true;
-            await gameInstance.scenarios.endRuntime(finishOrdinaryEnd);
-          };
-          try {
+        try {
+          if (hasScenarioRuntime && !retryOrdinaryEnd) {
+            await interaction.deferReply();
+            const end = async () => {
+              assertCurrent();
+              if (gameInstance.isFinished || gameInstance.getGameStartStatus() !== "started")
+                throw new Error("That game has changed or already ended.");
+              gameInstance.endTime ??= new Date();
+              gameInstance.isFinished = true;
+              // The scenario owns its delayed continuation and reconciliation gate.
+              await gameInstance.scenarios.endRuntime(async () => {
+                await finishOrdinaryEnd();
+                // If initial scenario processing failed but an organiser later
+                // stopped it and the continuation succeeded, allow reconciliation.
+                if (token === gameInstance.getLifecycleToken() && gameInstance.endWorkflowStatus === "failed")
+                  gameInstance.endWorkflowStatus = "idle";
+              });
+            };
             if (TeamCommand.instance) await TeamCommand.instance.runRosterOperation(end);
             else await end();
-            await interaction.editReply("Match ended. Check the game feed for scenario discussion or cleanup.");
-          } catch {
-            await interaction.editReply("Unable to finish the scenario end workflow. Organisers should inspect scenario status before shutdown.");
+          } else {
+            gameInstance.endTime ??= new Date();
+            gameInstance.isFinished = true;
+            await interaction.reply("Moving players back to team picking and starting MVP votes..");
+            await finishOrdinaryEnd();
           }
-        } else {
-          gameInstance.endTime ??= new Date();
-          gameInstance.isFinished = true;
-          await interaction.reply("Moving players back to team picking and starting MVP votes..");
-          await finishOrdinaryEnd();
+        } catch (error) {
+          if (token === gameInstance.getLifecycleToken() && gameInstance.isFinished) {
+            gameInstance.endWorkflowStatus = "failed";
+          }
+          console.error(`event=game.end game=${token} outcome=failed error_type=${error instanceof Error ? error.name : "unknown"}`);
+          await DiscordUtil.reply(interaction, token !== gameInstance.getLifecycleToken()
+            ? "That game has changed. No further end operations were submitted."
+            : hasScenarioRuntime
+              ? "Unable to finish the scenario end workflow. Inspect scenario status and retry /game end after reconciliation."
+              : "Game end is incomplete. Inspect the failure and retry /game end before shutdown.", true);
+          return;
+        } finally {
+          if (token === gameInstance.getLifecycleToken() && gameInstance.endWorkflowStatus === "running")
+            gameInstance.endWorkflowStatus = "idle";
         }
+        if (hasScenarioRuntime && !retryOrdinaryEnd && token === gameInstance.getLifecycleToken())
+          await interaction.editReply("Match ended. Check the game feed for scenario discussion or cleanup.");
         break;
       }
 
       case "shutdown":
+        if (gameInstance.endWorkflowStatus !== "idle") {
+          await interaction.reply(gameInstance.endWorkflowStatus === "running"
+            ? "Game end is still in progress. Wait for it to complete before shutdown."
+            : "Game end is incomplete. An organiser must inspect the failed workflow before shutdown.");
+          return;
+        }
         if (!gameInstance.gameWinner) {
           await interaction.reply({
             content: "Please set a winner via /winner before ending the game.",
@@ -480,30 +530,45 @@ export default class GameCommand implements Command {
           await interaction.reply({ content: runtimeBlock, flags: MessageFlags.Ephemeral });
           return;
         }
-        GameInstance.getInstance().isRestarting = true;
-        await interaction.reply(
-          gameInstance.noElo || gameInstance.isRelaxedSeason
-            ? "Beginning post game clean up. This game is unrated."
-            : "Beginning post game clean up of channels and calculating elo.."
-        );
+        const shutdownToken = gameInstance.getLifecycleToken();
+        const shutdownMatchId = gameInstance.gameId ?? shutdownToken;
+        gameInstance.isRestarting = true;
+        try {
+          await interaction.reply(
+            gameInstance.noElo || gameInstance.isRelaxedSeason
+              ? "Game ended! No Elo changes this game."
+              : "Game ended! Calculating Elo and cleaning up channels."
+          );
+        } catch (error) {
+          // No cleanup was submitted; an acknowledgement failure is retryable.
+          if (gameInstance.getLifecycleToken() === shutdownToken) gameInstance.isRestarting = false;
+          throw error;
+        }
         try {
           // Keep persistence and cleanup isolated from late roster changes.
           // Queued commands can verify the game lifecycle after cleanup completes.
-          if (TeamCommand.instance) {
-            await TeamCommand.instance.runRosterOperation(() => cleanUpAfterGame(guild));
-          } else {
+          const shutdown = async () => {
+            if (gameInstance.getLifecycleToken() !== shutdownToken) {
+              console.warn(`event=match.cleanup game=${shutdownMatchId} outcome=skipped reason=lifecycle_changed`);
+              return;
+            }
             await cleanUpAfterGame(guild);
+          };
+          if (TeamCommand.instance) {
+            await TeamCommand.instance.runRosterOperation(shutdown);
+          } else {
+            await shutdown();
           }
         } catch (error) {
-          console.error(`event=match.cleanup game=${gameInstance.gameId ?? gameInstance.getLifecycleToken()} outcome=failed stage=save-or-cleanup error_type=${error instanceof Error ? error.name : "unknown"}`);
+          console.error(`event=match.cleanup game=${shutdownMatchId} outcome=failed stage=save-or-cleanup error_type=${error instanceof Error ? error.name : "unknown"}`);
           // Block new announcements in this process as well as on restart
           // (where persisted PENDING cleanup is discovered at startup).
           MatchRecoveryGate.block(
-            `Match ${gameInstance.gameId ?? gameInstance.getLifecycleToken()} shutdown is unresolved`
+            `Match ${shutdownMatchId} shutdown is unresolved`
           );
           await interaction.editReply({
             content:
-              `⚠️ Shutdown incomplete for match ${gameInstance.gameId ?? gameInstance.getLifecycleToken()}. Do not restart or start another game automatically. An organiser must inspect persistence and Discord cleanup before recovery.`,
+              `⚠️ Shutdown incomplete for match ${shutdownMatchId}. Do not restart or start another game automatically. An organiser must inspect persistence and Discord cleanup before recovery.`,
           });
         }
         break;
@@ -580,12 +645,11 @@ export default class GameCommand implements Command {
     console.info(`event=game.roles.assign game=${gameInstance.getLifecycleToken()} outcome=succeeded duration_ms=${Date.now() - rolesStart} players=${activePlayerCount}`);
 
     if (gameInstance.noElo) {
-      const reason = gameInstance.organiserNoElo
-        ? "the organiser selected No Elo"
-        : gameInstance.isRelaxedSeason
-          ? "this is a Relaxed season"
-          : `low player count (${activePlayerCount} players; minimum ${GameInstance.MIN_ELO_PLAYER_COUNT} required)`;
-      const noEloMessage = `⚠️ This is a **no elo game** because ${reason}.`;
+      const noEloMessage = gameInstance.isRelaxedSeason
+        ? "This is a **Relaxed season game - no Elo**."
+        : gameInstance.organiserNoElo
+          ? "This is a **No Elo game**."
+          : `⚠️ Not enough players for Elo this game (${activePlayerCount}/${GameInstance.MIN_ELO_PLAYER_COUNT}).`;
       await DiscordUtil.sendMessage("gameFeed", noEloMessage);
       await DiscordUtil.sendMessage("redTeamChat", noEloMessage);
       await DiscordUtil.sendMessage("blueTeamChat", noEloMessage);
@@ -593,12 +657,12 @@ export default class GameCommand implements Command {
 
     await DiscordUtil.sendMessage(
       "redTeamChat",
-      `Welcome to the red team! This is the planning phase. Please be ready to join the event server ⚔️`
+      `🔴 Welcome to the Red Team! Plan your strategy and get ready to join the event server.`
     );
 
     await DiscordUtil.sendMessage(
       "blueTeamChat",
-      `Welcome to the blue team! This is the planning phase. Please be ready to join the event server ⚔️`
+      `🔵 Welcome to the Blue Team! Plan your strategy and get ready to join the event server.`
     );
 
     await checkMissingPlayersInVC(guild, "RED", async (msg) => {
@@ -626,24 +690,24 @@ export default class GameCommand implements Command {
     if (gameInstance.getClassBanLimit() !== 0) {
       await DiscordUtil.sendMessage(
         "redTeamChat",
-        `⚠️ **Team captain** submit your class ban when ready with \`/class ban [class]\``
+        `**Captain:** Use \`/class ban\` to choose your class ban.`
       );
 
       await DiscordUtil.sendMessage(
         "blueTeamChat",
-        `⚠️ **Team captain** submit your class ban when ready with \`/class ban [class]\``
+        `**Captain:** Use \`/class ban\` to choose your class ban.`
       );
     }
 
     if (gameInstance.pickOtherTeamsSupportRoles) {
       await DiscordUtil.sendMessage(
         "redTeamChat",
-        "Team captain — please list out the support roles for the other team:\n```\nBunker:\nFarmer:\nGold Miner:\n```"
+        "Team captain - please list out the support roles for the other team:\n```\nBunker:\nFarmer:\nGold Miner:\n```"
       );
 
       await DiscordUtil.sendMessage(
         "blueTeamChat",
-        "Team captain — please list out the support roles for the other team:\n```\nBunker:\nFarmer:\nGold Miner:\n```"
+        "Team captain - please list out the support roles for the other team:\n```\nBunker:\nFarmer:\nGold Miner:\n```"
       );
     }
 
@@ -839,7 +903,8 @@ export default class GameCommand implements Command {
 
 async function captureTeamPlansFromChannels(
   guild: Guild,
-  gameInstance: GameInstance
+  gameInstance: GameInstance,
+  assertCurrent: () => void
 ): Promise<void> {
   const config = ConfigManager.getConfig();
   const redChannel = guild.channels.cache.get(config.channels.redTeamChat) as
@@ -854,6 +919,7 @@ async function captureTeamPlansFromChannels(
     extractLatestPlanFromChannel(blueChannel),
   ]);
 
+  assertCurrent();
   const mergedRed = mergePlans(gameInstance.redTeamPlan, redPlan);
   if (mergedRed) gameInstance.redTeamPlan = mergedRed;
   const mergedBlue = mergePlans(gameInstance.blueTeamPlan, bluePlan);
@@ -1037,48 +1103,64 @@ export async function assignTeamRolesAfterPicking(
   console.log("Roles assigned successfully for both teams.");
 }
 
-export async function movePlayersToTeamPickingAfterGameEnd(guild: Guild) {
-  try {
-    const config = ConfigManager.getConfig();
-    const teamPickingVCId = config.channels.teamPickingVC;
-    const BATCH_SIZE = 5;
-    const DELAY_MS = 250;
+export async function movePlayersToTeamPickingAfterGameEnd(
+  guild: Guild,
+  workflowStartedAt = performance.now(),
+  assertCurrent = () => {},
+  gameToken = "untracked"
+) {
+  const config = ConfigManager.getConfig();
+  const destination = config.channels.teamPickingVC;
+  const startedAt = performance.now();
+  const attempted = new Set<string>();
+  const totals = { eligible: 0, moved: 0, skipped: 0, failed: 0 };
+  let firstMove: number | undefined;
+  let missingSources = 0;
+  const ms = (value: number | undefined) => value === undefined ? "none" : Math.round(value);
 
-    const moveMembers = async (vcId: string) => {
-      const voiceChannel = guild.channels.cache.get(vcId);
-      if (voiceChannel && voiceChannel.isVoiceBased()) {
-        const members = Array.from(voiceChannel.members.values());
-        for (let i = 0; i < members.length; i += BATCH_SIZE) {
-          const batch = members.slice(i, i + BATCH_SIZE);
-          await Promise.allSettled(
-            batch.map(async (member) => {
-              try {
-                await member.voice.setChannel(teamPickingVCId);
-                console.log(
-                  `Moved ${member.user.tag} from ${voiceChannel.name} to Team Picking VC`
-                );
-              } catch (error) {
-                console.error(
-                  `Failed to move ${member.user.tag} from ${voiceChannel.name}: `,
-                  error
-                );
-              }
-            })
-          );
-          if (i + BATCH_SIZE < members.length) {
-            await delay(DELAY_MS);
-          }
+  // The installed REST manager serializes requests in the shared member PATCH
+  // bucket. Submit each move immediately after the previous acknowledgement,
+  // without application pacing, to recheck voice state as late as possible.
+  // A request can still wait inside REST after this check.
+  for (const team of ["BLUE", "RED"] as const) {
+    assertCurrent();
+    const source = team === "BLUE" ? config.channels.blueTeamVC : config.channels.redTeamVC;
+    const channel = guild.channels.cache.get(source);
+    const groupStartedAt = performance.now();
+    const counts = { eligible: 0, moved: 0, skipped: 0, failed: 0 };
+    let first: number | undefined;
+    let last: number | undefined;
+    let maxGap = 0;
+    const available = channel?.isVoiceBased() === true;
+    if (!available) missingSources++;
+    if (channel?.isVoiceBased()) {
+      const members = Array.from(channel.members.values());
+      counts.eligible = members.length;
+      for (const member of members) {
+        assertCurrent();
+        if (source === destination || attempted.has(member.id) || member.voice.channelId !== source) {
+          counts.skipped++;
+          continue;
+        }
+        attempted.add(member.id);
+        try {
+          await member.voice.setChannel(destination);
+          const now = performance.now();
+          firstMove ??= now;
+          first ??= now;
+          if (last !== undefined) maxGap = Math.max(maxGap, now - last);
+          last = now;
+          counts.moved++;
+        } catch (error) {
+          counts.failed++;
+          console.warn(`event=game.end.voice.move game=${gameToken} outcome=failed team=${team} member=${member.id} error_code=${discordErrorCode(error) ?? "unknown"}`);
         }
       }
-    };
-
-    await moveMembers(config.channels.blueTeamVC);
-    await moveMembers(config.channels.redTeamVC);
-
-    console.log("Completed cleaning up members.");
-  } catch (error) {
-    console.error("Failed to move members to vc:", error);
+    }
+    for (const key of Object.keys(counts) as (keyof typeof counts)[]) totals[key] += counts[key];
+    console.info(`event=game.end.voice.group game=${gameToken} team=${team} available=${available} eligible=${counts.eligible} moved=${counts.moved} skipped=${counts.skipped} failed=${counts.failed} first_move_ms=${ms(first === undefined ? undefined : first - groupStartedAt)} span_ms=${ms(first === undefined || last === undefined ? undefined : last - first)} max_gap_ms=${ms(maxGap)} duration_ms=${ms(performance.now() - groupStartedAt)}`);
   }
+  console.info(`event=game.end.voice game=${gameToken} outcome=${totals.failed || missingSources ? "partial" : "succeeded"} missing_sources=${missingSources} eligible=${totals.eligible} moved=${totals.moved} skipped=${totals.skipped} failed=${totals.failed} first_move_ms=${ms(firstMove === undefined ? undefined : firstMove - workflowStartedAt)} duration_ms=${ms(performance.now() - startedAt)}`);
 }
 
 async function buildMemberCache(

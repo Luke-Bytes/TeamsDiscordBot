@@ -42,18 +42,26 @@ test("match generated teams cleanup recovery correction and game limit rollover"
   };
   const effects: string[] = [];
   let fail = true;
-  DiscordUtil.batchRemoveRoleFromMembers = async () => {
-    effects.push("roles");
-    if (fail) throw new Error("Synthetic Discord role failure");
+  const config = ConfigManager.getConfig();
+  DiscordUtil.batchRemoveRoleFromMembers = async (_guild, roleId) => {
+    effects.push(`role:${roleId}`);
+    if (fail && roleId === config.roles.blueTeamRole)
+      throw Object.assign(new Error("Synthetic Discord role failure"), { code: 50013 });
   };
-  DiscordUtil.batchMoveMembersToChannel = async () => {
-    effects.push("voice");
+  DiscordUtil.batchMoveMembersToChannel = async (_guild, channelId) => {
+    effects.push(`voice:${channelId}`);
+    if (fail && channelId === config.channels.blueTeamVC)
+      throw Object.assign(new Error("Synthetic Discord voice failure"), { code: 50013 });
   };
   DiscordUtil.cleanUpAllChannelMessages = async () => {
     effects.push("messages");
   };
   Channels.gameFeed = {
-    send: async () => {
+    send: async (payload: any) => {
+      if (payload?.embeds) {
+        effects.push("leaderboard");
+        if (fail) throw Object.assign(new Error("Synthetic leaderboard delivery failure"), { code: 50013 });
+      }
       effects.push("feed");
       return { id: "synthetic-feed" };
     },
@@ -112,6 +120,14 @@ test("match generated teams cleanup recovery correction and game limit rollover"
       cleanUpAfterGame(guild),
       /cleanup requires operator reconciliation/
     );
+    equal(effects.filter((effect) => effect.startsWith("role:") || effect.startsWith("voice:")), [
+      `role:${config.roles.blueTeamRole}`,
+      `role:${config.roles.redTeamRole}`,
+      `voice:${config.channels.blueTeamVC}`,
+      `voice:${config.channels.redTeamVC}`,
+    ], "Each team cleanup attempted in order despite failures");
+    check(effects.includes("leaderboard"), "Optional leaderboard delivery attempted");
+    check(effects.includes("messages"), "Later mandatory cleanup attempted");
     const saved = await db.game.findUniqueOrThrow({ where: { id } });
     equal(
       saved.cleanupState,

@@ -16,7 +16,7 @@ import { MapVoteManager } from "../logic/MapVoteManager";
 import { RegistrationIdentity } from "./RegistrationIdentity";
 import { SeasonService } from "./SeasonService";
 import { MojangAPI } from "../api/MojangAPI";
-import { fetchGuildMember } from "../util/DiscordFailures";
+import { bestEffortPresentation, fetchGuildMember } from "../util/DiscordFailures";
 import { MinerushVoteManager } from "../logic/MinerushVoteManager";
 import { prismaClient } from "./prismaClient";
 import { ConfigManager } from "../ConfigManager";
@@ -48,6 +48,9 @@ export class GameInstance {
   recoveryPausedWorkflows: string[] = [];
   recoveryDraftProgress?: DraftRecoveryProgress;
   isRestarting = false;
+  // Independent of isFinished (which opens MVP voting). Recovered ended
+  // matches retain the existing idle status and shutdown admission checks.
+  endWorkflowStatus: "idle" | "running" | "failed" = "idle";
   isDoubleElo = false;
   isRelaxedSeason = false;
   noElo = false;
@@ -152,6 +155,7 @@ export class GameInstance {
     this.recoveryPausedWorkflows = [];
     this.recoveryDraftProgress = undefined;
     this.isRestarting = false;
+    this.endWorkflowStatus = "idle";
     this.isDoubleElo = false;
     this.isRelaxedSeason = false;
     this.noElo = false;
@@ -262,6 +266,17 @@ export class GameInstance {
     }
   }
 
+  /** Emergency pre-start restoration, after exclusive idle verification. */
+  public restorePreStartPhase(): void {
+    if (this.gameStartStatus === "starting" || this.endWorkflowStatus !== "idle" ||
+        this.isRestarting || this.gameWinner || this.endTime ||
+        this.mvpVoters.size || Object.keys(this.mvpVotes.RED).length ||
+        Object.keys(this.mvpVotes.BLUE).length || this.MVPPlayerRed || this.MVPPlayerBlue)
+      throw new Error("Start/end evidence or active workflow prevents reopening.");
+    this.gameStartStatus = "idle";
+    this.isFinished = false;
+  }
+
   public releaseGameStart(): void {
     if (this.gameStartStatus === "starting") {
       this.gameStartStatus = "idle";
@@ -283,6 +298,7 @@ export class GameInstance {
     this.recoveryPausedWorkflows = [];
     this.recoveryDraftProgress = undefined;
     this.isRestarting = false;
+    this.endWorkflowStatus = "idle";
     this.noElo = this.organiserNoElo || this.isRelaxedSeason;
     this.scenarios.confirmAnnouncement();
     this.gameStartStatus = "idle";
@@ -639,9 +655,17 @@ export class GameInstance {
       [...this.teams["UNDECIDED"], ...this.teams["RED"], ...this.teams["BLUE"]]
         .map((player) => [player.discordSnowflake, player])
     );
-    this.teams["UNDECIDED"] = Array.from(combined.values());
-    this.teams["RED"] = [];
-    this.teams["BLUE"] = [];
+    // Reset the picks, not the organiser's existing valid captain selections.
+    const redCaptain = this.getCaptainOfTeam("RED");
+    const blueCaptain = this.getCaptainOfTeam("BLUE");
+    const retained = new Set([redCaptain?.discordSnowflake, blueCaptain?.discordSnowflake]);
+    this.teams["UNDECIDED"] = Array.from(combined.values()).filter((player) => {
+      if (retained.has(player.discordSnowflake)) return false;
+      player.captain = false;
+      return true;
+    });
+    this.teams["RED"] = redCaptain ? [redCaptain] : [];
+    this.teams["BLUE"] = blueCaptain ? [blueCaptain] : [];
   }
 
   public createTeams(createMethod: "random" | "elo" | "balance") {
@@ -674,12 +698,29 @@ export class GameInstance {
     const registeredPlayers = [...new Map(
       this.getPlayers().map((player) => [player.discordSnowflake, player])
     ).values()];
-    const shuffled = registeredPlayers.sort(() => Math.random() - 0.5);
-    const half = Math.ceil(shuffled.length / 2);
+    const captains = registeredPlayers.filter((player) => player.captain);
+    if (captains.length > 2) {
+      throw new Error("Random generation requires at most two selected captains.");
+    }
+    const blue = captains.filter((player) => this.teams.BLUE.includes(player)).slice(0, 1);
+    const red = captains.filter((player) => this.teams.RED.includes(player)).slice(0, 1);
+    // Older or repaired rosters may have captains without distinct sides.
+    // Retain their identities, filling unoccupied captain slots.
+    for (const captain of captains) {
+      if (blue.includes(captain) || red.includes(captain)) continue;
+      (blue.length === 0 ? blue : red).push(captain);
+    }
 
+    const shuffled = registeredPlayers.filter((player) => !player.captain);
+    // Fisher–Yates gives every remaining player an unbiased assignment.
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+    }
+    const blueSlots = Math.ceil(registeredPlayers.length / 2) - blue.length;
     return {
-      BLUE: shuffled.slice(0, half),
-      RED: shuffled.slice(half),
+      BLUE: [...blue, ...shuffled.slice(0, blueSlots)],
+      RED: [...red, ...shuffled.slice(blueSlots)],
     };
   }
 
@@ -1199,6 +1240,9 @@ export class GameInstance {
   }
 
   public voteMvp(voterId: string, targetId: string): { error?: string } {
+    if (this.isRestarting || MatchRecoveryGate.getBlockReason()) {
+      return { error: "MVP voting is closed while shutdown or recovery is pending." };
+    }
     if (!this.isFinished) {
       return { error: "The game is not finished yet." };
     }
@@ -1248,6 +1292,19 @@ export class GameInstance {
     return {};
   }
 
+  public getMvpVoterIds(): string[] {
+    return [...this.mvpVoters];
+  }
+
+  /** Aggregate votes cannot identify which target a particular voter chose.
+   * Reset both ledgers together rather than guessing at individual reversals. */
+  public resetMvpVoting(): void {
+    this.mvpVoters.clear();
+    this.mvpVotes = { RED: {}, BLUE: {} };
+    this.MVPPlayerRed = "";
+    this.MVPPlayerBlue = "";
+  }
+
   public hasVotedMvp(voterId: string): boolean {
     return this.mvpVoters.has(voterId);
   }
@@ -1260,14 +1317,15 @@ export class GameInstance {
     const bluePlayer = await this.determineTeamMVP("BLUE");
     this.MVPPlayerBlue = bluePlayer?.ignUsed ?? "";
     console.log("Determined blue team MVP.");
-    const redMVP = await this.formatMvpDisplay(redPlayer);
-    const blueMVP = await this.formatMvpDisplay(bluePlayer);
-    console.log("Sending MVPees announcement");
-    await DiscordUtil.sendMessage("gameFeed", "\u200b");
-
-    const messageText = `🏆 **Game MVPs** 🏆\n🔴 **RED Team:** ${redMVP}\n🔵 **BLUE Team:** ${blueMVP}`;
-    await DiscordUtil.sendMessage("gameFeed", messageText);
-    await DiscordUtil.sendMessage("gameFeed", "\u200b");
+    await bestEffortPresentation("mvp.announce", async () => {
+      const redMVP = await this.formatMvpDisplay(redPlayer);
+      const blueMVP = await this.formatMvpDisplay(bluePlayer);
+      console.log("Sending MVPees announcement");
+      await DiscordUtil.sendMessage("gameFeed", "\u200b");
+      const messageText = `🏆 **Game MVPs** 🏆\n🔴 **RED Team:** ${redMVP}\n🔵 **BLUE Team:** ${blueMVP}`;
+      await DiscordUtil.sendMessage("gameFeed", messageText);
+      await DiscordUtil.sendMessage("gameFeed", "\u200b");
+    });
   }
 
   private async determineTeamMVP(team: Team): Promise<PlayerInstance | null> {
@@ -1291,10 +1349,10 @@ export class GameInstance {
       console.log(
         `Randomly selected ${selectedPlayerId} as the MVP in case of a tie.`
       );
-      await DiscordUtil.sendMessage(
+      await bestEffortPresentation("mvp.tie.announce", () => DiscordUtil.sendMessage(
         "gameFeed",
         `💥 There has been a tie for the MVP of ${team} team! There can only be one, one of them will be randomly selected.`
-      );
+      ));
     } else {
       selectedPlayerId = tiedPlayers[0];
     }
@@ -1337,6 +1395,15 @@ export class GameInstance {
     this.redMeanElo = redMeanElo;
     this.blueExpectedScore = blueExpectedScore;
     this.redExpectedScore = redExpectedScore;
+  }
+
+  /** Only safe before bans are announced; preserves organiser bans. */
+  public resetCaptainBans(): void {
+    if (this.classBansAnnounced) throw new Error("Class bans were already announced.");
+    this.settings.sharedCaptainBannedClasses = [];
+    this.settings.nonSharedCaptainBannedClasses = { RED: [], BLUE: [] };
+    this.captainBanCounts.clear();
+    this.captainBanLocked.clear();
   }
 
   public setClassBanLimit(limit: number): void {

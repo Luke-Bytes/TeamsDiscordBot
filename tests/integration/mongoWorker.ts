@@ -138,11 +138,13 @@ import "./mongoEvents.test";
 import "./mongoMatches.test";
 import "./mongoCleanup.test";
 import "./mongoSeasons.test";
+import "./mongoNaviRankings.test";
 import "./mongoRecovery.test";
 import "./mongoAdversarialRegression.test";
 import "./mongoLifecycleRegression.test";
 import "./mongoIdentityOverlap.test";
 import "./mongoAnnouncementAck.test";
+import "./mongoRepairedMatch.test";
 import { registerExploratoryTests } from "./mongoExploratory";
 
 const exploratory = process.env.TEAMS_IT_EXPLORATORY === "1";

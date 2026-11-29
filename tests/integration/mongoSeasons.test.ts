@@ -20,6 +20,33 @@ import { EmbedBuilder } from "discord.js";
 import { LeaderBoardFeed } from "../../src/logic/gameFeed/LeaderBoardFeed";
 import { executeAiTool } from "../../src/ai/AiTools";
 
+test("Navi personal season win-rate rank complete population ties and exact scope", async () => {
+  const ranked = await season(391);
+  const relaxed = await db.season.create({ data: { number: 392, type: "RELAXED", isActive: false, startDate: new Date("2026-01-01") } });
+  const players = Array.from({ length: 60 }, (_, i) => ({
+    id: "navi-rank-" + i, discordSnowflake: String(200000000000000000n + BigInt(i)),
+    minecraftAccounts: [], latestIGN: "NaviRank" + i,
+  }));
+  await db.player.createMany({ data: players });
+  const rankedRows = players.map((p, i) => ({
+    playerId: p.id, seasonId: ranked.id,
+    wins: i === 0 ? 2 : i === 1 ? 4 : i < 21 ? 9 : i === 59 ? 0 : 1,
+    losses: i === 0 ? 1 : i === 1 ? 2 : i < 21 ? 1 : i === 59 ? 0 : 9,
+    elo: i === 0 ? 2500 : 1000,
+  }));
+  await db.playerStats.createMany({ data: rankedRows });
+  await db.playerStats.createMany({ data: rankedRows.map((row, i) => ({ ...row, seasonId: relaxed.id, wins: i === 0 ? 1 : 0, losses: i === 0 ? 0 : 2 })) });
+  const caller = { guildId: "integration", discordUserId: players[0].discordSnowflake, verifyMembership: async () => ({ member: true, organiser: false }) };
+  const result = await executeAiTool("get_my_win_rate_rank", '{"season":391}', caller) as Record<string, unknown>;
+  equal([result.status, result.rank, result.population, result.winRatePercent, result.type], ["ok", 20, 59, 66.7, "RANKED"], "Exact full-population rank, not Elo");
+  const tie = await executeAiTool("get_my_win_rate_rank", '{"season":391}', { ...caller, discordUserId: players[1].discordSnowflake }) as Record<string, unknown>;
+  equal(tie.rank, 20, "Different sample sizes share an exact-ratio rank");
+  const zero = await executeAiTool("get_my_win_rate_rank", '{"season":391}', { ...caller, discordUserId: players[59].discordSnowflake }) as Record<string, unknown>;
+  equal(zero.status, "no_games", "Zero-game players are not ranked");
+  const other = await executeAiTool("get_my_win_rate_rank", '{"season":392}', caller) as Record<string, unknown>;
+  equal([other.rank, other.population, other.type], [1, 60, "RELAXED"], "Relaxed season has its own statistical population");
+});
+
 test("leaderboards ranked relaxed tie breaks and pagination", async () => {
   const ranked = await season(401);
   const relaxed = await db.season.create({

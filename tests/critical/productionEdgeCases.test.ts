@@ -212,6 +212,7 @@ test("massregister does not close during startup, play, or after finishing", asy
   guild.addMember(new FakeGuildMember("mass-late"));
   (prismaClient as any).player.findFirst = async () => ({
     discordSnowflake: "mass-late", latestIGN: "MassLate",
+    primaryMinecraftAccount: validUuid, minecraftAccounts: ["MassLate"],
   });
   (game as any).addPlayerByDiscordId = async (id: string, ign: string) => {
     const added = player(id);

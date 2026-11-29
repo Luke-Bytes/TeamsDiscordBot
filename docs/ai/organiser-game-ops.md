@@ -21,7 +21,7 @@ Custom modifiers use a selection editor; randomised modifiers can be rerolled be
 ## Map choice and voting
 
 For `map` use a named supported map, `random`, or `poll ` followed by comma-separated supported maps (for example, `poll ARID1V1,CANYON1V1`). Invalid names reject the proposal. A poll is meant to choose from those options; the map-vote workflow is scheduled before game time and depends on Discord votes and message access.
-A poll message reference or scheduled timer is **not** proof that the poll is open, votes were counted, or a final map was delivered. Check the visible poll and `/game diagnostics` before acting on uncertainty.
+The bot normally finalises the announcement map poll **10 minutes before the scheduled game start**, counting eligible registered voters. There is no supported slash command to close it early. Let the scheduled vote finish, then check the announced map and `/game diagnostics` if needed. Do not manually end or delete the Discord poll as a substitute for the bot's map finalisation, or cancel/reannounce a valid game just to close voting. A poll message reference or scheduled timer is not proof of successful finalisation.
 
 ## Organiser class bans and modifier modes
 

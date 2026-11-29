@@ -127,6 +127,7 @@ export const APPROVED: readonly ApprovedSource[] = [
       "Caller identity and organiser names",
       "Live slash-command catalog",
       "get_all_time_leaderboard — all saved-season wins",
+      "get_statistical_ranking — complete metric rankings",
       "get_player_performance_shortlist — multi-metric draft candidates",
       "get_my_all_time_stats and get_player_all_time_stats — lifetime records",
       "get_current_game_state — one public game snapshot",
@@ -155,6 +156,7 @@ export const APPROVED: readonly ApprovedSource[] = [
       "Organise a game from start to finish",
       "Announce a match: `/announce start`",
       "Announcement confirmation and edits",
+      "Map choice and voting",
       "Team generation: registered choices",
       "Team generation prerequisites",
       "Team review, reset and cancellation",
@@ -669,6 +671,7 @@ export function retrieveApprovedKnowledge(
     !/\bteam nexus\b/i.test(question);
   const selfQuestion = /\b(my|mine)\b/i.test(question);
   const organiserWalkthrough = asksForOrganiserWalkthrough(question);
+  const announcementMapPoll = /\b(?:map|maps)\b/i.test(question) && /\b(?:poll|vote|voting)\b/i.test(question) && /\b(?:announcement|announce|end|close|finish)\b/i.test(question);
   const tacticalClassQuestion =
     /\b(?:kits?|classes?|builds?)\b/i.test(question) &&
     /\b(?:rush(?:ing|ers?|es|ed)?|defend(?:ing|ers?|s|ed)?|defen[sc]e)\b/i.test(
@@ -736,6 +739,8 @@ export function retrieveApprovedKnowledge(
         tournamentResultsQuestion &&
         chunk.heading === "Annihilation tournament champions and runners-up"
       )
+        score += 35;
+      if (announcementMapPoll && ["Map choice and voting", "Map poll never appears or does not finish"].includes(chunk.heading))
         score += 35;
       // Generic end-to-end questions should lead with the complete approved
       // workflow, not unrelated fragments mentioning "game" or "start".

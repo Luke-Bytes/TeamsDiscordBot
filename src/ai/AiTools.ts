@@ -3,6 +3,7 @@ import type { MentionedPlayer } from "./AiPlayerReferences";
 import { prismaClient } from "../database/prismaClient";
 import { SeasonService } from "../database/SeasonService";
 import { getSavedPlayerCareerStats } from "../logic/PlayerCareerStats";
+import { getStatisticalRanking, rankingProperties, validRankArgs } from "./StatisticalRankings";
 import { getPlayerPerformanceShortlist } from "./PlayerPerformanceShortlist";
 import { AiFunctionTool } from "./AiProvider";
 import {
@@ -53,6 +54,14 @@ export type AiCaller = {
 };
 
 export const AI_TOOLS: AiFunctionTool[] = [
+  {
+    type: "function",
+    function: {
+      name: "get_statistical_ranking",
+      description: "Complete unofficial FW statistical ranking (top/bottom or exact individual position). For a named player set ign; for the caller set self=true, never invent their IGN. Default career across Ranked and Relaxed, except Elo defaults to current Ranked season. Use explicit scope=current/previous/season with season number for historical season; seasonType optionally narrows career. Filters are inclusive; fewer than N means max=N-1. Captain metrics exclude non-captains. Rates include sample sizes and population averages; ties share rank, tied is total tie size. Streaks are within seasons. Not an official leaderboard, external archive or skill ranking. For two-player comparisons add compareIgn to self=true or ign; both positions share one population. Report joint ranks, rate samples and population. Never invent thresholds; measured low rates do not establish poor skill.",
+      parameters: { type: "object", properties: rankingProperties, required: ["metric"], additionalProperties: false },
+    },
+  },
   {
     type: "function",
     function: {
@@ -110,7 +119,7 @@ export const AI_TOOLS: AiFunctionTool[] = [
     function: {
       name: "get_all_time_leaderboard",
       description:
-        "Top 10 by TOTAL saved wins across all bot seasons (Ranked and Relaxed combined), with losses and games. No universal 'best' player or highest all-time Elo claim; archived REST_API-only history is not included.",
+        "Legacy top 10 by total FW career wins (Ranked and Relaxed combined), with losses and games. Prefer get_statistical_ranking for complete metric populations, ties, filters and individual rank. No universal 'best' player or highest all-time Elo claim; archived REST_API-only history is not included.",
       parameters: {
         type: "object",
         properties: {},
@@ -123,7 +132,7 @@ export const AI_TOOLS: AiFunctionTool[] = [
     function: {
       name: "get_player_performance_shortlist",
       description:
-        "For best FW players or draft picks WITHOUT named candidates: bounded multi-metric career, current Ranked Elo/activity and finished-game MVP shortlist. Optional minGames/maxGames filter actual wins+losses within a sampled pool, NOT all players. focus=mvps provides the highest recorded MVP totals, NOT a skill ranking. Not an eligible live roster; use get_game_roster for current registrations. Do not claim universal completeness.",
+        "For best FW players or draft picks WITHOUT named candidates: bounded multi-metric career, current Ranked Elo/activity and finished-game MVP shortlist. Optional minGames/maxGames filter actual wins+losses within a sampled pool, NOT all players. focus=mvps selects recorded MVP candidates; for exact factual rankings or filters use get_statistical_ranking. NOT a skill ranking. Not an eligible live roster; use get_game_roster for current registrations. Do not claim universal completeness.",
       parameters: {
         type: "object",
         properties: {
@@ -140,7 +149,7 @@ export const AI_TOOLS: AiFunctionTool[] = [
     function: {
       name: "get_my_all_time_stats",
       description:
-        "Public lifetime saved bot stats for MY linked Discord player across ALL seasons: wins, losses, win rate, MVPs, captain games/wins, double Elo wins, largest within-season streaks, best saved Ranked season rating and last game. No season input or model-supplied identity; not external REST_API history or an in-progress match.",
+        "FW career stats for the requesting player across Ranked and Relaxed seasons: wins, losses, win rate, MVPs, captain record, longest within-season streaks and highest season rating (not historical peak). Not live or external archive history.",
       parameters: {
         type: "object",
         properties: {},
@@ -153,7 +162,7 @@ export const AI_TOOLS: AiFunctionTool[] = [
     function: {
       name: "get_player_all_time_stats",
       description:
-        "Public lifetime saved bot stats for a named player's latest exact Minecraft IGN across ALL seasons: wins/losses, win rate, MVPs, captain record, best within-season streaks and saved Ranked rating. Required exact ign; not current-season-only, old aliases, REST_API-only archive or live gameplay.",
+        "FW career stats for a named player (case-insensitive current IGN): wins/losses, win rate, MVPs, captain record, longest within-season streaks and highest season rating (not historical peak). Includes Ranked and Relaxed seasons, not external archive or live gameplay.",
       parameters: {
         type: "object",
         properties: {
@@ -174,7 +183,7 @@ export const AI_TOOLS: AiFunctionTool[] = [
     function: {
       name: "get_my_stats",
       description:
-        "Public saved season wins, losses, streaks and Ranked Elo/rank for MY Discord-linked player. Optional season (default active), with up to 10 recent saved season records for context when season is omitted. No MVP breakdown, live-match status or historical REST_API evidence. Missing player/season/stats is not zero.",
+        "FW season wins, losses, streaks and Ranked Elo position for the requesting player. Optional season (default active), with up to 10 recent saved season records for context when season is omitted. No MVP breakdown, live-match status or historical REST_API evidence. Missing player/season/stats is not zero.",
       parameters: {
         type: "object",
         properties: { season: { type: "integer", minimum: 1, maximum: 10000 } },
@@ -187,7 +196,7 @@ export const AI_TOOLS: AiFunctionTool[] = [
     function: {
       name: "get_player_stats",
       description:
-        "Public saved season wins, losses, streaks and Ranked Elo/rank for a named player's latest exact Minecraft IGN. Required ign, optional season (default active), with up to 10 saved seasons automatically checked when season is omitted. No old aliases, match details or live game state; missing or ambiguous records are not zero.",
+        "FW season wins, losses, streaks and Ranked Elo position for a named player (case-insensitive current IGN). Required ign, optional season (default active), with up to 10 saved seasons automatically checked when season is omitted. No old aliases, match details or live game state; missing or ambiguous records are not zero.",
       parameters: {
         type: "object",
         properties: {
@@ -207,9 +216,21 @@ export const AI_TOOLS: AiFunctionTool[] = [
   {
     type: "function",
     function: {
+      name: "get_my_win_rate_rank",
+      description: "Your linked player’s unofficial win-rate position in one FW season (active by default). All players with at least one completed game, exact ratio, shared ranks for ties. Not the official Elo/activity leaderboard or career ranking. State games played and population.",
+      parameters: {
+        type: "object",
+        properties: { season: { type: "integer", minimum: 1, maximum: 10000 } },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
       name: "get_leaderboard",
       description:
-        "Public saved leaderboard for an optional season (default active), optional limit 1-10 (default 10). Returns player entries with Elo order for Ranked, wins/streak activity for Relaxed (no Elo champion). Not full history; unknown season returns season_not_found.",
+        "Official FW leaderboard for an optional season (default active), optional limit 1-10 (default 10). Returns player entries with Elo order for Ranked, wins/streak activity for Relaxed (no Elo champion). Not full history; unknown season returns season_not_found.",
       parameters: {
         type: "object",
         properties: {
@@ -514,6 +535,10 @@ function parseArguments(name: string, raw: string): Record<string, unknown> {
   if (!args || typeof args !== "object" || Array.isArray(args))
     throw new AiToolDenied();
   const obj = args as Record<string, unknown>;
+  if (name === "get_statistical_ranking") {
+    if (!validRankArgs(obj)) throw new AiToolDenied();
+    return obj;
+  }
   const allowed =
     name === "search_tournament_matches"
       ? [
@@ -701,7 +726,7 @@ async function otherSeasonStats(playerId: string) {
       elo: record.season.type === SeasonType.RELAXED ? null : record.elo,
     })),
     moreSeasonsExist: records.length > 10,
-    note: "Recent saved bot seasons only; not necessarily complete career or REST_API history",
+    note: "Recent FW seasons; may not cover the full career or historical archive",
   };
 }
 
@@ -774,7 +799,8 @@ export async function executeAiTool(
   name: string,
   rawArguments: string,
   caller: AiCaller,
-  historicalClient?: HistoricalStatsClient
+  historicalClient?: HistoricalStatsClient,
+  onValidated?: (args: Record<string, unknown>, organiser: boolean) => void
 ): Promise<unknown> {
   if (!caller.guildId || !caller.discordUserId) throw new AiToolDenied();
   const args = parseArguments(name, rawArguments);
@@ -784,6 +810,7 @@ export async function executeAiTool(
     (ORGANISER_TOOLS.has(name) && !permission.organiser)
   )
     throw new AiToolDenied();
+  onValidated?.(args, permission.organiser);
   const requestedSeason = args.season as number | undefined;
   const history = historicalClient ?? new HistoricalStatsClient();
   const selfIgn = async () => {
@@ -794,6 +821,9 @@ export async function executeAiTool(
     return validHistoricalIgn(player?.latestIGN) ? player.latestIGN : null;
   };
   switch (name) {
+    case "get_statistical_ranking":
+      if (!validRankArgs(args)) throw new AiToolDenied();
+      return getStatisticalRanking(args, caller.discordUserId);
     case "search_tournament_matches":
       return searchTournamentMatches(args);
     case "get_command_catalog": {
@@ -850,7 +880,7 @@ export async function executeAiTool(
       const ignById = new Map(players.map((p) => [p.id, p.latestIGN]));
       return {
         status: "ok",
-        metric: "total saved wins across all bot seasons",
+        metric: "total FW career wins",
         caveat:
           "Ranked and Relaxed combined; excludes REST_API-only archives and does not determine an objective best player",
         entries: leaders.map((item, index) => ({
@@ -922,6 +952,29 @@ export async function executeAiTool(
         args.firstSeason as number,
         args.secondSeason as number
       );
+    case "get_my_win_rate_rank": {
+      const player = await prismaClient.player.findUnique({
+        where: { discordSnowflake: caller.discordUserId },
+        select: { id: true, latestIGN: true },
+      });
+      if (!player) return { status: "player_not_found" };
+      const season = await getSeason(requestedSeason);
+      if (!season) return { status: "season_not_found" };
+      const rows = await prismaClient.playerStats.findMany({
+        where: { seasonId: season.id },
+        select: { playerId: true, wins: true, losses: true },
+        take: 10001,
+      });
+      const scope = { season: season.number, type: season.type ?? SeasonType.RANKED };
+      if (rows.length > 10000) return { status: "population_too_large", ...scope };
+      const own = rows.find((row) => row.playerId === player.id);
+      if (!own) return { status: "no_stats", ...scope };
+      const gamesPlayed = own.wins + own.losses;
+      if (gamesPlayed === 0) return { status: "no_games", ...scope };
+      const eligible = rows.filter((row) => row.wins + row.losses > 0);
+      const rank = 1 + eligible.filter((row) => BigInt(row.wins) * BigInt(gamesPlayed) > BigInt(own.wins) * BigInt(row.wins + row.losses)).length;
+      return { status: "ok", ...scope, rank, population: eligible.length, wins: own.wins, losses: own.losses, gamesPlayed, winRatePercent: Number((100 * own.wins / gamesPlayed).toFixed(1)), ranking: "unofficial season win rate; ties share rank; all players with completed games" };
+    }
     case "get_my_stats": {
       const player = await prismaClient.player.findUnique({
         where: { discordSnowflake: caller.discordUserId },

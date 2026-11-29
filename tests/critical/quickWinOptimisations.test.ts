@@ -8,6 +8,7 @@ import { addTeamsGameFeed } from "../../src/logic/gameFeed/TeamsGameFeed";
 import PerformanceCommand from "../../src/commands/PerformanceCommand";
 import { MaintenanceLoggingUtil } from "../../src/util/MaintenanceLoggingUtil";
 import { prismaClient } from "../../src/database/prismaClient";
+import { parseRegistration, parseTeams } from "../../src/logic/DiscordGameRecovery";
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -61,7 +62,11 @@ test("roster feeds reflect same-count changes, reset, and Discord embed limits",
     await gameFeed.startFeed(channel);
     assertEqual(sends, 2, "Both feeds are published");
     assert(published.get("1")?.fields?.[0].value.includes("Delta"), "Late signup displayed");
-    assertEqual(published.get("2")?.fields?.[0].value, "Alpha\nBravo", "Captain first");
+    assertEqual(published.get("2")?.fields?.[0].value, "**Alpha**\nBravo", "Captain first");
+    const completeRegistration = parseRegistration({ embeds: [published.get("1")] } as any);
+    const completeTeams = parseTeams({ embeds: [published.get("2")] } as any);
+    assertEqual(completeRegistration.names.sort().join(","), "Alpha,Bravo,Charlie,Delta", "Generated registration evidence is complete");
+    assertEqual(completeTeams.captains.RED, "Alpha", "Generated team evidence keeps captain first");
     await update();
     assertEqual(edits, 0, "Unchanged embeds are not edited");
 
@@ -79,7 +84,7 @@ test("roster feeds reflect same-count changes, reset, and Discord embed limits",
     assert(!published.get("1")?.description?.includes("Bravo"), "Old player removed");
     assert(published.get("1")?.description?.includes("Renamed"), "IGN changes appear");
     assert(published.get("1")?.fields?.[0].value.includes("Foxtrot"), "Same-count late signup updated");
-    assertEqual(published.get("2")?.fields?.[0].value, "Echo\nAlpha", "New captain first");
+    assertEqual(published.get("2")?.fields?.[0].value, "**Echo**\nAlpha", "New captain first");
     assert(published.get("2")?.footer?.text.includes("Red Team: 1300"), "Red Elo updated");
     assert(published.get("2")?.footer?.text.includes("Blue Team: 1100"), "Blue Elo updated");
 
@@ -110,10 +115,21 @@ test("roster feeds reflect same-count changes, reset, and Discord embed limits",
     game.teams.BLUE = Array.from({ length: 100 }, (_, i) => player("LatePlayer" + i));
     for (const p of game.teams.BLUE) game.lateSignups.add(p.discordSnowflake);
     await update();
-    assertEqual(published.get("3")?.description?.length, 4096, "Description includes fences within limit");
-    assertEqual(published.get("3")?.fields?.[0].value.length, 1024, "Late signup field includes fences within limit");
-    assert(published.get("3")?.fields?.[0].value.endsWith("...\n```"), "Truncated field closes code block");
-    assertEqual(published.get("4")?.fields?.[0].value.length, 1024, "Team field respects limit");
+    const registration = published.get("3")!;
+    const teams = published.get("4")!;
+    assert(registration.description!.length <= 4096, "Description includes fences within limit");
+    assert(registration.fields!.every((f) => f.value.length <= 1024), "Late signup fields include fences within limit");
+    assert(/\.\.\. \(\d+ more players omitted\)\n```$/.test(registration.description!), "Truncated description closes code block");
+    assert(teams.fields!.every((f) => f.value.length <= 1024), "Team fields respect limit");
+    assert(teams.fields!.some((f) => /\.\.\. \(\d+ more players omitted\)$/.test(f.value)), "Team fields explicitly report omission");
+    for (const parse of [
+      () => parseRegistration({ embeds: [registration] } as any),
+      () => parseTeams({ embeds: [teams] } as any),
+    ]) {
+      let rejection = "";
+      try { parse(); } catch (error) { rejection = String(error); }
+      assert(rejection.includes("truncated"), "Actual truncated feed fails recovery closed");
+    }
   } finally {
     gameFeed.stopFeed(channel);
     game.reset();

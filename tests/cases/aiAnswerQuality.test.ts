@@ -186,11 +186,11 @@ test("Conversational comparisons preload both season and lifetime metrics", () =
   );
 });
 
-test("MVP leaders and games filters use existing performance evidence, not wins ranks", () => {
+test("MVP leaders use complete rankings and draft advice retains performance evidence", () => {
   assert(
-    autoReadsForAsk("Who has the most MVPs?")[0]?.arguments ===
-      '{"focus":"mvps"}',
-    "MVP leaders select the recorded-MVP cohort"
+    autoReadsForAsk("Who has the most MVPs?")[0]?.name === "get_statistical_ranking" &&
+      JSON.parse(autoReadsForAsk("Who has the most MVPs?")[0].arguments).metric === "mvps",
+    "MVP leaders select a complete ranking"
   );
   const filtered = autoReadsForAsk(
     "Who are the best players with fewer than 30 games?"

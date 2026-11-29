@@ -124,11 +124,13 @@ test("only late signups and empty teams serialize within limits",async()=>{
   const game=CurrentGameManager.getCurrentGame();game.reset();const embeds:any[]=[];
   const channel:any={id:"review-late-only",send:async({embeds:e}:any)=>{embeds.push(e[0].toJSON());return {id:String(embeds.length)};}};
   try {
-    game.teams.UNDECIDED=Array.from({length:100},(_,i)=>player("LatePlayer"+i));
+    game.teams.UNDECIDED=Array.from({length:60},(_,i)=>player("______________"+String(i).padStart(2,"0")));
     for(const p of game.getPlayers())game.lateSignups.add(p.discordSnowflake);
     await addRegisteredPlayersFeed(channel);await addTeamsGameFeed(channel);await gameFeed.startFeed(channel);
     assert.equal(embeds.length,2);assert.equal(embeds[0].title,"Registered Players (0)");
-    assert.equal(embeds[0].fields[0].value.length,1024);
+    assert.ok(embeds[0].fields.length > 1);
+    assert.ok(embeds[0].fields.every((f:any)=>f.value.length <= 1024));
+    assert.deepEqual(embeds[0].fields.flatMap((f:any)=>f.value.split("\n").slice(1,-1)),game.getPlayers().map(p=>p.ignUsed));
     assert.equal(embeds[1].fields[0].value,"No players");
   } finally {gameFeed.stopFeed(channel);game.reset();}
 });

@@ -10,6 +10,7 @@ import { handleScenarioDashboard } from "../../src/logic/scenarios/ScenarioDashb
 import GameCommand from "../../src/commands/GameCommand";
 import { MessageFlags } from "discord.js";
 import AnnouncementCommand from "../../src/commands/AnnouncementCommand";
+import { parseAnnouncement } from "../../src/logic/DiscordGameRecovery";
 import TeamCommand from "../../src/commands/TeamCommand";
 import { ConfigManager } from "../../src/ConfigManager";
 import { FakeGuild, FakeGuildMember } from "../framework/mocks";
@@ -408,7 +409,7 @@ test("Announcements default to no_elo=false, scenario none, and reject No Elo pl
   assertEqual(values(true)["🎭 **SCENARIO**"], "None", "preview scenario None");
   assertEqual(
     values(true)["🏅 **ELO**"],
-    `**Enabled** (requires ${GameInstance.MIN_ELO_PLAYER_COUNT}+ active players at game start)`,
+    `**Enabled** (${GameInstance.MIN_ELO_PLAYER_COUNT}+ players)`,
     "preview default rating eligibility"
   );
   game.reset();
@@ -418,19 +419,20 @@ test("Announcement rating wording covers all organiser, season and Double Elo ch
   const game = GameInstance.getInstance();
   game.reset();
   const command = new AnnouncementCommand() as any;
-  const attendance = `requires ${GameInstance.MIN_ELO_PLAYER_COUNT}+ active players at game start`;
+  const attendance = `${GameInstance.MIN_ELO_PLAYER_COUNT}+ players`;
   const cases = [
     { organiser: false, relaxed: false, double: false, expected: `**Enabled** (${attendance})` },
-    { organiser: false, relaxed: false, double: true, expected: `**Enabled — Double Elo** (${attendance})` },
-    { organiser: true, relaxed: false, double: false, expected: "**Disabled** (Organiser selected)" },
-    { organiser: true, relaxed: false, double: true, expected: "**Disabled** (Organiser selected)" },
+    { organiser: false, relaxed: false, double: true, expected: `**Double Elo** (${attendance})` },
+    { organiser: true, relaxed: false, double: false, expected: "**Disabled**" },
+    { organiser: true, relaxed: false, double: true, expected: "**Disabled**" },
     { organiser: false, relaxed: true, double: false, expected: "**Disabled** (Relaxed season)" },
     { organiser: false, relaxed: true, double: true, expected: "**Disabled** (Relaxed season)" },
-    { organiser: true, relaxed: true, double: false, expected: "**Disabled** (Organiser selected; Relaxed season)" },
-    { organiser: true, relaxed: true, double: true, expected: "**Disabled** (Organiser selected; Relaxed season)" },
+    { organiser: true, relaxed: true, double: false, expected: "**Disabled** (Relaxed season)" },
+    { organiser: true, relaxed: true, double: true, expected: "**Disabled** (Relaxed season)" },
   ];
   try {
     game.scenarios.configure("mystery-dungeon");
+    game.startTime = new Date("2026-11-29T20:00:00Z");
     for (const c of cases) {
       game.organiserNoElo = c.organiser;
       game.isRelaxedSeason = c.relaxed;
@@ -444,10 +446,16 @@ test("Announcement rating wording covers all organiser, season and Double Elo ch
         assertEqual(elo?.value, c.expected, "correct rating wording");
         assert(!embed.fields.some((f: any) => f.name.includes("NO ELO")), "no double-negative label");
         const eligibleDouble = c.double && !c.organiser && !c.relaxed;
-        assertEqual(embed.description.includes("Double Elo planned"), eligibleDouble, "conditional Double Elo banner");
-        assertEqual(embed.description.includes("Relaxed season"), c.relaxed, "relaxed season marker retained");
-        if (eligibleDouble) {
-          assert(embed.description.includes("attendance requirement"), "banner does not guarantee Double Elo");
+        assertEqual(embed.description.includes("A special Double Elo game!"), eligibleDouble, "conditional Double Elo banner");
+        assertEqual(embed.description.includes("Relaxed season - no Elo!"), c.relaxed, "relaxed season marker retained");
+        assert(!embed.description.includes("attendance requirement"), "attendance wording stays in Elo field");
+        assert(!embed.description.includes("This is a preview"), "preview title is sufficient");
+        assert(embed.description.includes("Sign up in"), "registration call to action");
+        assert(!embed.description.includes("—"), "hyphens instead of em dashes");
+        if (!preview) {
+          const recovered = parseAnnouncement({ embeds: [embed] } as any);
+          assertEqual(recovered.doubleElo, eligibleDouble, "generated Double Elo announcement round-trips");
+          assertEqual(recovered.relaxed, c.relaxed, "generated Relaxed season announcement round-trips");
         }
         assert(game.noElo, "rendering leaves effective rating state unchanged");
       }
@@ -505,7 +513,7 @@ test("Announcement start validates choices before modifying the game and saves e
     const embedFields = replies.at(-1).embeds[0].toJSON().fields;
     assertEqual(
       embedFields.find((f: any) => f.name === "🏅 **ELO**")?.value,
-      "**Disabled** (Organiser selected)",
+      "**Disabled**",
       "No Elo displayed clearly in preview"
     );
     game.beginConfirmedAnnouncement();

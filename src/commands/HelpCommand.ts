@@ -14,6 +14,7 @@ const MANUAL_OVERRIDES: Record<string, HelpCategory> = {
   performance: "dev",
   test: "dev",
   "debug-scenario": "dev",
+  "fix-game": "organiser",
   ask: "user",
   nickname: "user",
   plan: "user",

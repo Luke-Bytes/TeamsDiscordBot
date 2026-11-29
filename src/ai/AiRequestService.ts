@@ -16,6 +16,7 @@ import { answerAiQuestion, safeDiscordText } from "./AiAssistant";
 import { AiCaller } from "./AiTools";
 import { getGameDiscordDiagnostics } from "./GameDiscordRead";
 import { buildApprovedKnowledge, KnowledgeChunk } from "./Knowledge";
+import { NaviTrace } from "./NaviTrace";
 
 // These checks apply to both entry points, before admission or any provider read.
 const CREDENTIAL_INPUT =
@@ -65,6 +66,7 @@ export type AiRequest = {
   client: Client;
   scope: "dm" | "guild";
   invocation: "slash" | "mention";
+  hasAttachment?: boolean;
   /** Discord-specific initial acknowledgement (defer or typing). */
   onAdmitted: () => Promise<void>;
   /** Discord-specific delivery (ephemeral preflight or public reply). */
@@ -147,12 +149,16 @@ export class AiRequestService {
       return;
     }
 
-    const began = Date.now();
+    const trace = new NaviTrace(request.scope, request.invocation, question);
+    trace.stage = "acknowledgement";
     let acknowledged = false;
     let deliveryAttempted = false;
     const deliver = async (content: string) => {
       deliveryAttempted = true;
+      trace.reply = content;
+      trace.delivery = "failed";
       await request.respond(content, true);
+      trace.delivery = "delivered";
     };
     try {
       await request.onAdmitted();
@@ -173,14 +179,34 @@ export class AiRequestService {
           return { member: false, organiser: false };
         }
       };
+      trace.stage = "membership";
       const membership = await verifyMembership();
+      // Protected diagnostic reads suppress content logging inside the assistant.
       if (!membership.member) {
+        trace.outcome = "membership_failed";
+        trace.protect();
         await deliver("Unable to verify server membership. Try again later.");
         return;
       }
 
-      const selected = selectAiProvider({ settings: config });
+      if (request.hasAttachment && /\b(?:picture|image|screenshot|photo|attachment)\b/i.test(question)) {
+        trace.outcome = "unsupported_attachment";
+        await deliver("I can read your message, but not the attached image. Describe what it shows and I can help interpret it.");
+        return;
+      }
+      trace.stage = "provider_selection";
+      const selected = selectAiProvider({
+        settings: config,
+        fetchImpl: async (input, init) => {
+          const attempt: { round: number; status?: number } = { round: trace.inferenceRounds };
+          trace.httpAttempts.push(attempt);
+          const response = await fetch(input, init);
+          attempt.status = response.status;
+          return response;
+        },
+      });
       if (!selected.ok) {
+        trace.outcome = "provider_unconfigured";
         await deliver(
           selected.reason === "cloudflare-account"
             ? "AI setup is incomplete: ask an administrator to set ai.cloudflareAccountId for Cloudflare Workers AI."
@@ -188,6 +214,9 @@ export class AiRequestService {
         );
         return;
       }
+      trace.provider = selected.provider;
+      trace.model = selected.model;
+      trace.stage = "knowledge";
       this.knowledge ??= buildApprovedKnowledge(process.cwd());
       const caller: AiCaller = {
         discordUserId: request.userId,
@@ -275,33 +304,33 @@ export class AiRequestService {
         caller,
         knowledge: this.knowledge,
         infer: selected.infer,
+        trace,
       });
       const delivered =
         safeDiscordText(result.text, result.trustedLinks) ||
         "No verified answer was available.";
+      trace.outcome = result.failureKind ? "provider_failed" : result.kind ?? (trace.inferenceRounds ? "completed" : "deterministic");
+      trace.errorKind = result.failureKind;
+      trace.errorCode = result.failureCode;
+      if (!result.failureKind && result.kind !== "read_failed") trace.stage = "answer";
       await deliver(delivered);
-      // Only the sanitised delivered reply and bounded metadata enter logs.
-      // No prompt, provider body, tool payload or credentials are logged.
-      console.info(
-        `ai.ask outcome=${result.failureKind ? "provider_failed" : "completed"} scope=${request.scope} invocation=${request.invocation} provider=${selected.provider} duration_ms=${Date.now() - began} tools=${result.toolNames.length} sources_used=${result.sources.length}${result.failureKind ? ` error_kind=${result.failureKind} error_code=${result.failureCode ?? "unknown"}` : ""} reply=${JSON.stringify(delivered)}`
-      );
     } catch {
       if (!deliveryAttempted) {
         try {
-          await request.respond(
-            "AI is unavailable; /stats and /leaderboards still work.",
-            acknowledged
-          );
+          trace.reply = "AI is unavailable; /stats and /leaderboards still work.";
+          trace.delivery = "failed";
+          await request.respond(trace.reply, acknowledged);
+          trace.delivery = "delivered";
         } catch {
           // Discord message may be deleted or interaction expired; no fallback sends.
         }
       }
       // Never attempt a second reply if Discord already rejected the first.
-      console.warn(
-        `ai.ask outcome=failed scope=${request.scope} invocation=${request.invocation} duration_ms=${Date.now() - began}`
-      );
+      if (trace.delivery === "failed" && deliveryAttempted) trace.stage = "delivery";
+      else trace.outcome = "failed";
     } finally {
       admission.release();
+      trace.log();
     }
   }
 }

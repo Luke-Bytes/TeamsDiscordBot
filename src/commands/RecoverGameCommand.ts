@@ -26,6 +26,7 @@ import {
 import { GameInstance } from "../database/GameInstance";
 import { SeasonService } from "../database/SeasonService";
 import { escapeText } from "../util/Utils";
+import { addPlayerListFields } from "../util/PlayerListFields";
 import type { TeamPlanRecord } from "../util/PlanUtil";
 import { GameRecoveryCoordinator } from "../logic/ActiveGameRecovery";
 
@@ -207,12 +208,10 @@ export default class RecoverGameCommand implements Command {
     repair?: ReturnType<typeof previewDiscordRecoveryRepair>
   ): EmbedBuilder {
     const names = (team: "RED" | "BLUE" | "UNDECIDED") =>
-      result.teams[team]
-        .map(
-          (p) =>
-            `${p.captain ? "👑 " : ""}${escapeText(p.ignUsed ?? "?")}${result.lateSignups.includes(p.discordSnowflake) ? " (late)" : ""}`
-        )
-        .join("\n") || "None";
+      result.teams[team].map(
+        (p) =>
+          `${p.captain ? "👑 " : ""}${p.ignUsed ?? "?"}${result.lateSignups.includes(p.discordSnowflake) ? " (late)" : ""}`
+      );
     const planText = (plan?: TeamPlanRecord): string => {
       if (!plan) return "No recoverable plan";
       return `Mid Blocks:\n${escapeText(plan.midBlocks ?? "(missing)")}\nGame Plan:\n${escapeText(plan.gamePlan ?? "(missing)")}${plan.raw ? `\nRaw:\n${escapeText(plan.raw)}` : ""}`;
@@ -222,27 +221,19 @@ export default class RecoverGameCommand implements Command {
       const players = new Map(
         result.teams[team].map((player) => [
           player.discordSnowflake,
-          escapeText(player.ignUsed ?? "?"),
+          player.ignUsed ?? "?",
         ])
       );
-      return (
-        result.mvpVotes
-          .filter((vote) => vote.team === team)
-          .map(
-            (vote) =>
-              `${players.get(vote.voterId) ?? "Unknown"} → ${players.get(vote.targetId) ?? "Unknown"}`
-          )
-          .join("\n") || "No verified votes"
-      );
+      return result.mvpVotes
+        .filter((vote) => vote.team === team)
+        .map(
+          (vote) =>
+            `${players.get(vote.voterId) ?? "Unknown"} → ${players.get(vote.targetId) ?? "Unknown"}`
+        );
     };
     if (
       [
-        names("RED"),
-        names("BLUE"),
-        names("UNDECIDED"),
         ...plans,
-        voteText("RED"),
-        voteText("BLUE"),
         result.sourceSummary.join("\n"),
         result.warnings.join("\n"),
       ].some((item) => item.length > 1024)
@@ -250,7 +241,7 @@ export default class RecoverGameCommand implements Command {
       throw new Error(
         "Recovery preview exceeds Discord field limits; cannot display all evidence for confirmation."
       );
-    return new EmbedBuilder()
+    const embed = new EmbedBuilder()
       .setColor(0xf59e0b)
       .setTitle(
         repair
@@ -275,21 +266,6 @@ export default class RecoverGameCommand implements Command {
       )
       .addFields(
         {
-          name: `🔴 Red (${result.teams.RED.length})`,
-          value: names("RED"),
-          inline: true,
-        },
-        {
-          name: `🔵 Blue (${result.teams.BLUE.length})`,
-          value: names("BLUE"),
-          inline: true,
-        },
-        {
-          name: `Unassigned (${result.teams.UNDECIDED.length})`,
-          value: names("UNDECIDED"),
-          inline: true,
-        },
-        {
           name: "Discord evidence",
           value: result.sourceSummary.join("\n"),
         },
@@ -297,19 +273,27 @@ export default class RecoverGameCommand implements Command {
           name: "Limitations / review",
           value: result.warnings.join("\n"),
         },
-        {
-          name: `🔴 Verified MVP votes (${result.mvpVotes.filter((vote) => vote.team === "RED").length})`,
-          value: voteText("RED"),
-          inline: true,
-        },
-        {
-          name: `🔵 Verified MVP votes (${result.mvpVotes.filter((vote) => vote.team === "BLUE").length})`,
-          value: voteText("BLUE"),
-          inline: true,
-        },
         { name: "Red plan (as recovered)", value: plans[0] },
         { name: "Blue plan (as recovered)", value: plans[1] }
       );
+
+    // Recovery names were validated as Minecraft IGNs by the evidence parser.
+    // Fenced lists avoid repeated Markdown escapes when the evidence is long.
+    const list = (name: string, entries: string[], empty: string) => {
+      const escaped = entries.map(escapeText);
+      const codeBlock = escaped.join("\n").length > 1024;
+      return { name, entries: entries.length ? (codeBlock ? entries : escaped) : [empty], inline: true, codeBlock };
+    };
+    const redVotes = voteText("RED");
+    const blueVotes = voteText("BLUE");
+    addPlayerListFields(embed, [
+      list(`🔴 Red (${result.teams.RED.length})`, names("RED"), "None"),
+      list(`🔵 Blue (${result.teams.BLUE.length})`, names("BLUE"), "None"),
+      list(`Unassigned (${result.teams.UNDECIDED.length})`, names("UNDECIDED"), "None"),
+      list(`🔴 Verified MVP votes (${redVotes.length})`, redVotes, "No verified votes"),
+      list(`🔵 Verified MVP votes (${blueVotes.length})`, blueVotes, "No verified votes"),
+    ], true);
+    return embed;
   }
 
   async execute(interaction: ChatInputCommandInteraction): Promise<void> {

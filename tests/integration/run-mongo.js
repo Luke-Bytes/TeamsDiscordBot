@@ -173,7 +173,8 @@ async function main() {
           "tests/integration/mongoWorker.ts",
         ],
         env,
-        210000,
+        // The complete-community ranking fixture adds a larger multi-season dataset.
+        270000,
         true
       );
     }

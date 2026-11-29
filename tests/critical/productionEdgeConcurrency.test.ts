@@ -213,6 +213,7 @@ test("expired massregister response never retries a successful mutation", async 
   try {
     (prismaClient as any).player.findFirst = async () => ({
       discordSnowflake: "registered", latestIGN: "Verified",
+      primaryMinecraftAccount: uuid, minecraftAccounts: ["Verified"],
     });
     (game as any).addPlayerByDiscordId = async () => {
       mutations++;

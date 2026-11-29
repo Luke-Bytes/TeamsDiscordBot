@@ -7,6 +7,8 @@ import {
 import { Command } from "./CommandInterface.js";
 import { CurrentGameManager } from "../logic/CurrentGameManager";
 import { PlayerInstance } from "../database/PlayerInstance";
+import { formatPlayerList } from "../logic/gameFeed/RegisteredGameFeed";
+import { addPlayerListFields } from "../util/PlayerListFields";
 
 export default class RegisteredCommand implements Command {
   name = "registered";
@@ -43,28 +45,22 @@ export default class RegisteredCommand implements Command {
       lateSignups.has(p.discordSnowflake)
     );
 
-    const regularList = regularPlayers
-      .map((p) => `${p.ignUsed ?? "Unknown Player"}`)
-      .join("\n");
-    const lateList = latePlayers
-      .map((p) => `${p.ignUsed ?? "Unknown Player"}`)
-      .join("\n");
-
     const embed = new EmbedBuilder()
       .setTitle(`Registered Players (${regularPlayers.length})`)
       .setColor(0x00ae86);
 
     if (allPlayers.length > 0) {
-      embed.setDescription(`\`\`\`\n${regularList}\n\`\`\``);
+      embed.setDescription(formatPlayerList(regularPlayers, 4096));
     } else {
       embed.setDescription("No players have registered yet.");
     }
 
     if (latePlayers.length > 0) {
-      embed.addFields({
+      addPlayerListFields(embed, [{
         name: `Late Signups (${latePlayers.length})`,
-        value: `\`\`\`\n${lateList}\n\`\`\``,
-      });
+        entries: latePlayers.map((p) => p.ignUsed ?? "Unknown Player"),
+        codeBlock: true,
+      }]);
     }
 
     await interaction.reply({ embeds: [embed] });

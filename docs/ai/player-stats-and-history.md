@@ -4,7 +4,7 @@ Use this reference for Friendly Wars results, Elo and older seasons. State which
 
 ## Lifetime versus seasonal player statistics
 
-`/stats` and `/wrapped` normally describe one season, and `/season-recap` evaluates one season's games. For a saved-bot **all-time** question, `/ask` can combine `PlayerStats` and finished game participation records across all saved seasons: total wins and losses, win percentage, MVPs, captain appearances and wins, double-Elo wins, and the largest single-season streaks. Highest saved Ranked season Elo is not necessarily peak in-match Elo. This excludes independent REST_API-only historical data and does not establish who was objectively the best player.
+`/stats` and `/wrapped` normally describe one season, and `/season-recap` evaluates one season's games. For a saved-bot **all-time** question, `/ask` can combine `PlayerStats` and finished game participation records across all saved seasons: total wins and losses, win percentage, MVPs, captain appearances and wins, and the largest single-season streaks. Navi does not retrieve double-Elo win counts in career summaries; double-Elo game mechanics remain supported. Highest saved Ranked season Elo is not necessarily peak in-match Elo. This excludes independent REST_API-only historical data and does not establish who was objectively the best player.
 
 ## /stats: player record and options
 

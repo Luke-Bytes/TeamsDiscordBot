@@ -1,16 +1,19 @@
 import { gameFeed } from "../../logic/gameFeed/GameFeed";
 import { CurrentGameManager } from "../../logic/CurrentGameManager";
 import { EmbedBuilder, TextChannel } from "discord.js";
+import { formatBoundedPlayerList } from "../../util/Utils";
+import { addPlayerListFields } from "../../util/PlayerListFields";
 
-function formatPlayerList(
+export function formatPlayerList(
   players: { ignUsed?: string | null }[],
   limit: number
 ): string {
-  const list = players.map((p) => p.ignUsed ?? "Unknown Player").join("\n");
   // The fenced code block uses eight characters of the Discord limit.
-  const max = limit - 8;
-  const truncated = list.length > max ? list.slice(0, max - 3) + "..." : list;
-  return `\`\`\`\n${truncated}\n\`\`\``;
+  const list = formatBoundedPlayerList(
+    players.map((p) => p.ignUsed ?? "Unknown Player"),
+    limit - 8
+  );
+  return `\`\`\`\n${list}\n\`\`\``;
 }
 
 const createRegisteredPlayersFeed = async (): Promise<EmbedBuilder> => {
@@ -37,10 +40,11 @@ const createRegisteredPlayersFeed = async (): Promise<EmbedBuilder> => {
   }
 
   if (latePlayers.length > 0) {
-    embed.addFields({
+    addPlayerListFields(embed, [{
       name: `Late Signups (${latePlayers.length})`,
-      value: formatPlayerList(latePlayers, 1024),
-    });
+      entries: latePlayers.map((p) => p.ignUsed ?? "Unknown Player"),
+      codeBlock: true,
+    }]);
   }
 
   return embed;

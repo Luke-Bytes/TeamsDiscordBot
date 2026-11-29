@@ -279,10 +279,11 @@ test("Finalization accept updates teams and finalizes game", async () => {
   const undecided = [mkPlayer("U1", "UndecidedOne")];
   const fakeGame = {
     teams: {
-      RED: [],
-      BLUE: [],
-      UNDECIDED: [...undecided],
+      RED: [redCaptain],
+      BLUE: [blueCaptain],
+      UNDECIDED: [...undecided, redPlayers[1], bluePlayers[1]],
     },
+    getPlayers() { return Object.values(this.teams).flat(); },
     getCaptainOfTeam: (team: string) =>
       team === "RED" ? redCaptain : blueCaptain,
     changeHowTeamsDecided: () => {},
@@ -327,6 +328,8 @@ test("Finalization accept updates teams and finalizes game", async () => {
     BLUE: bluePlayers.slice(),
     UNDECIDED: [],
   };
+  session.redCaptain = redCaptain;
+  session.blueCaptain = blueCaptain;
   session.finishedPicking = true;
   session.finalizeMessage = {
     edit: async (payload: any) => {
@@ -335,6 +338,7 @@ test("Finalization accept updates teams and finalizes game", async () => {
   } as any;
   session.embedMessage = { delete: async () => {} } as any;
 
+  try {
   await session.handleInteraction(interaction as any);
 
   assert(deferred.length === 1, "Interaction should defer update");
@@ -359,8 +363,10 @@ test("Finalization accept updates teams and finalizes game", async () => {
     "Finalize message buttons removed"
   );
 
-  (ConfigManager as any).getConfig = originalConfig;
-  (CurrentGameManager as any).getCurrentGame = originalGet;
+  } finally {
+    (ConfigManager as any).getConfig = originalConfig;
+    (CurrentGameManager as any).getCurrentGame = originalGet;
+  }
 });
 
 test("Draft cancel button removes embed and cancels session", async () => {

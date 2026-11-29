@@ -21,6 +21,7 @@ import { GameRecoveryCoordinator, GameSnapshotStore, recoverPendingGame, GameSna
 import { DiscordUtil } from "./util/DiscordUtil";
 import { Message, TextChannel } from "discord.js";
 import { discordErrorCode } from "./util/DiscordFailures";
+import { attachDiscordRateLimitLogging } from "./util/DiscordRateLimitLog";
 
 type RecoveryMessageResult =
   | { status: "found"; message: Message<boolean> }
@@ -52,9 +53,7 @@ export class TeamsBot {
       partials: [Partials.Channel, Partials.Message],
     });
 
-    this.client.on("rateLimit", (warn) => {
-      console.warn("Rate limit hit:", warn);
-    });
+    attachDiscordRateLimitLogging(this.client.rest);
 
     this.commandHandler = new CommandHandler();
     this.messageHandler = new MessageHandler(this.client);

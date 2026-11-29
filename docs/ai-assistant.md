@@ -172,43 +172,103 @@ source files, private event forms and operational logs are not indexed.
 Future additions require a file-and-heading review, not directory scanning.
 
 Retrieval refuses symlinks and files outside the project root, limits chunks
-(maximum four), and records headings, line spans and content hashes. It ranks
-the reviewed guidance by question relevance, favouring player instructions
-for general questions so organiser procedures do not crowd them out.
-Organiser-only **live tool schemas** remain withheld from players, and every
-tool rechecks role and membership. The assistant rechecks permissions around each provider turn;
-revocation prevents delivery of a privileged answer. The model has no
-filesystem browsing tool. Provenance remains server-side and the number of reviewed excerpts used is
-recorded as `sources_used` in the /ask outcome log. Document paths, hashes,
-line numbers and data-source category labels are **not appended** to Discord
-answers. Knowledge refresh is on process restart.
+(maximum four), and records headings, line spans and content hashes. Public
+guides are accessible to all; organiser-only live tools enforce fresh role and
+membership checks. Knowledge refreshes on restart. No provenance footer is
+shown to players.
 
-The bot answers publicly in the approved guild channel, or privately in a
-DM, suppresses Discord mentions, limits output length, and strips external
-links and credential-shaped strings. The **final user-visible /ask reply**
-(without source or data-provenance footers) is logged as a single JSON-escaped
-field **only after a successful Discord edit**, alongside provider, DM/guild
-scope, latency, tool count and number of approved excerpts used. Provider failures are identified as
-`outcome=provider_failed` with safe `error_kind` and `error_code` values
-such as `finish_length` or `http_400`; they are not counted as successful
-answers. No raw provider response/error body is logged. Groq now has a
-larger maximum completion allowance, but short answers are enforced by the
-prompt style instructions rather than a small token budget. The generic
-slash-command audit also logs the **submitted parameter values**, including
-the `/ask question`, under `args={"question":"..."}`. Subcommand arguments
-retain their full paths, while recognised credentials, secret-named options,
-resolved Discord objects and excessive text are redacted, omitted or capped.
-Context-menu commands log the target ID. Unrecognised free-form secrets or
-personal details **can still enter the logs**: redaction is best-effort, not
-an assurance of privacy. Provider request bodies, read-only tool JSON and
-source excerpts are not logged.
+### Navi request logs and quality review
 
-**PM2 stdout now contains user-supplied questions and potentially personal
-command parameters and player-facing answers**, including in DMs. Restrict
-operator access, review player consent/privacy policy, and configure log
-retention and rotation. Inspect output using `pm2 logs` as an authorised
-operator. Avoid posting raw logs publicly. Existing input safety filtering
-still rejects unsafe slash inputs before command execution.
+Both accepted public mentions and /ask requests emit one correlated
+`ai.ask outcome=... scope=... invocation=... provider=... {JSON}` entry
+through the existing logger. A random request ID correlates the question,
+resolved reference, selected provider/model, revision, retrieval, tool attempts,
+answer and delivery. `knowledge_retrieved` identifies approved excerpts;
+`knowledge_supplied` means an inference was attempted with those excerpts,
+not that the model relied on them. Each tool records selection (automatic or
+model), result status, observation status, source category, partial flag and
+whether its observation was supplied to an inference or used deterministically.
+Only validated, allowlisted stat arguments and numeric evidence summaries are
+included, not arbitrary tool JSON. Ranking logs include validated metric, direction, scope and filters, resolved scope/type, eligible population, completeness and bounded public entries (rank, tie size, value and sample), distinguishing deterministic from model-supplied evidence. Other tool categories log metadata only.
+Inference rounds differ from actual HTTP attempts; `provider_calls` and
+`http_attempts` include existing bounded retries with round and status.
+Failures identify the stage and safe transport classification. Delivery is
+independent of inference: a failed send has `delivery=failed` and the logged
+reply, if present, is only the attempted content. Deterministic answers can
+have zero provider calls. Pre-admission denials remain metadata-only.
+
+DMs, protected game diagnostic reads and recognisably sensitive/scenario
+questions are metadata-only. The generic command audit excludes /ask entirely
+to avoid duplicating its question or logging DM content. Public question/reply
+text is bounded, credentials and URLs are redacted, snowflakes and control
+characters removed. Never treat this as a guarantee that arbitrary personal
+information or unknown secret formats are removed. No raw provider bodies,
+system prompts, private scenario answers, protected organiser payloads or
+database documents are intentionally recorded.
+
+Restrict access to authorised operators, inform the community that public
+questions and answers may be reviewed for quality improvement, and document
+the purpose and retention in the community privacy notice. Review redacted
+samples only; do not publish raw logs. Winston rotates logs at 20 MB and
+retains 14 days. PM2 also captures stdout; the repository start commands do
+not establish PM2's actual rotation policy. Verify server-side PM2 logrotate
+or equivalent retention, restrict both copies and avoid retaining duplicates
+indefinitely. No deployment settings are changed by this feature.
+
+To extract only Navi entries locally, use:
+
+```sh
+grep -h ' ai.ask ' logs/teams_bot-*.log
+```
+
+For JSON-only review of accepted requests:
+
+```sh
+grep -h ' ai.ask ' logs/teams_bot-*.log | sed -n 's/.* ai.ask [^{]*\({.*}\)$/\1/p'
+```
+
+Review question, resolved identity, scope, available evidence and response
+together; distinguish model phrasing errors from incorrect/missing source data
+and delivery errors. A tool read or retrieved guide is not proof of factual use.
+
+For periodic manual quality evaluation, use controlled fixtures rather than
+hard-coded live player totals. Representative prompts and acceptance criteria:
+
+| Question | Expected evidence and response |
+| --- | --- |
+| SmallSpoon / backmobe / alyX0x | Unique current IGN, career overview; no invented identity or figures. |
+| Cutebutevil stats / stats for CuteButEvil | Same case-insensitive career overview; no default double-Elo count. |
+| who has the lowest captain winrate? | Complete career captain population, actual zero-rate captains eligible, ties and samples visible. |
+| top 5 winrates with at least 30 games | Exact career ranking with stated minimum; no rounded-ratio ties. |
+| where do I rank for MVPs / where does SmallSpoon rank by winrate | Verified identity, full population position even outside top ten. |
+| compare my captain record to Deshigh | Both positions in the same eligible population; contextualise game counts. |
+| who has the most MVPs this season | Current season only; finished-match awards. |
+| is my win rate above the community average | Distinguish player mean and participation-weighted rate. |
+| how many MVP does SmallSpoon have | Career MVP count first; no unrelated full overview. |
+| biggest losing streak for xNolva | Longest within-season streak across the career, not a cross-season streak. |
+| where am i on the leaderboard considering winrate | Linked caller, full eligible season population, unofficial rank and sample size, not Elo. |
+| is @SmallSpoon good player? | Verified mentioned identity, proportionate assessment from actual results, no invented individual skills. |
+| whats the % odds of the current teams winning? | Current game stage and available balance evidence; no fabricated probability. |
+| how do i end the announcement poll for maps | Approved map-vote workflow; no invented close command. |
+| Give me a controversial take | Annihilation-grounded opinion, no unnecessary statistical lookup. |
+| interpret this screenshot (attachment) | Honest text-only limitation, no invented image contents. |
+
+Compare meaning, scope, evidence and tone, not exact wording. Mocked provider
+tests establish routing and handling, not hosted-model quality. Obtain
+authorisation before running paid hosted-model evaluations.
+
+### Statistical scope and limits
+
+A verified standalone current IGN (case-insensitive, unique), including common `IGN stats` forms, produces a career overview directly. Old names are not guessed from UUID links. Double-Elo win counts are excluded from Navi career evidence and queries, not from gameplay or `/stats`.
+
+`get_statistical_ranking` supports games, wins, losses, win rate, MVP awards, captain games/wins/losses/win rate, longest single-season win/loss streak, and current or historical single-season Ranked Elo. Counts/rates default to career (both season types); current, previous, numbered season and Ranked/Relaxed restrictions are available. Elo requires a Ranked season. Official leaderboard questions default to active season; the established personal seasonal win-rate path retains its active-season default.
+
+Eligible players have positive completed-game seasonal totals; captain metrics additionally require recorded captain games. MVP zero counts are valid. Filters are inclusive minimum/maximum games or captain games, bounded to 0–5000. Ratios compare exact integers before display rounding; competition ties share rank, and omitted tied entries are counted. Player mean and participation-weighted rates are distinct. No minimum sample is imposed automatically.
+
+The tool uses bounded grouped population reads plus selected identity lookups, not per-player career reads. The cap is 10,000 grouped rows per read and ten returned entries (or two requested players). Oversized, missing or inconsistent evidence is not a complete rank. Queries are not a transactional snapshot during concurrent corrections. No cache or additional indexes are required. The separate REST_API archive is not merged. MVP rate and historical peak-Elo rankings are deferred: coverage/denominator semantics are not established; highest stored season rating is not a historical peak. Current team snapshots distinguish proposed and
+confirmed allocations, but no calibrated win probability exists. Navi receives
+text only; explicit attachment interpretation requests get an honest limitation.
+No persistent conversational history or arbitrary attachment fetching is added.
 
 ## Historical REST_API integration (read-only, disabled by default)
 

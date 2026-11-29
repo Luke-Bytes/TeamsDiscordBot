@@ -7,6 +7,7 @@ import { GameInstance } from "../../database/GameInstance";
 import { PlayerInstance } from "../../database/PlayerInstance";
 import { Channels } from "../../Channels";
 import { escapeIgn } from "../../util/Utils";
+import { addPlayerListFields } from "../../util/PlayerListFields";
 import { EloUtil } from "../../util/EloUtil";
 import { withObsoleteMessageGuard } from "../../util/DiscordFailures";
 import { TeamPickingSession, TeamPickingSessionState } from "../teams/TeamPickingSession";
@@ -70,18 +71,20 @@ export class ScenarioTeamPickingSession extends TeamPickingSession {
   private embed(): { embeds: EmbedBuilder[]; components: ActionRowBuilder<ButtonBuilder>[] } {
     const teams = this.validate();
     const text = (players: PlayerInstance[]) =>
-      players.map((p) => escapeIgn(p.ignUsed ?? p.discordSnowflake)).join("\n").slice(0, 1024) || "None";
+      players.map((p) => escapeIgn(p.ignUsed ?? p.discordSnowflake));
     const embed = new EmbedBuilder()
       .setTitle(`Scenario team preview - ${this.game.scenarios.definition?.name ?? "Scenario"}`)
       .setDescription("Organiser confirmation required. No game teams or roles change until accepted.")
       .addFields(
-        { name: `🔴 RED (${teams.RED.length})`, value: text(teams.RED), inline: true },
-        { name: `🔵 BLUE (${teams.BLUE.length})`, value: text(teams.BLUE), inline: true },
-        { name: "Unassigned", value: text(teams.UNDECIDED) },
         { name: "Mean Elo", value: `RED ${EloUtil.calculateMeanElo(teams.RED).toFixed(1)} · BLUE ${EloUtil.calculateMeanElo(teams.BLUE).toFixed(1)}` }
       );
     const detail = this.game.scenarios.definition?.implementation?.organiserSummary?.(this.game);
     if (detail) embed.addFields({ name: "Scenario analysis", value: detail.slice(0, 1024) });
+    addPlayerListFields(embed, [
+      { name: `🔴 RED (${teams.RED.length})`, entries: text(teams.RED), inline: true },
+      { name: `🔵 BLUE (${teams.BLUE.length})`, entries: text(teams.BLUE), inline: true },
+      { name: "Unassigned", entries: text(teams.UNDECIDED) },
+    ]);
     const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder().setCustomId("scenario-team-accept").setLabel("Confirm Teams").setStyle(ButtonStyle.Success),
       new ButtonBuilder().setCustomId("scenario-team-cancel").setLabel("Cancel Preview").setStyle(ButtonStyle.Danger)

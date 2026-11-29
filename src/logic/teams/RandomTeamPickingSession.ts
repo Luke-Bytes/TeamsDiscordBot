@@ -18,7 +18,8 @@ import { CurrentGameManager } from "../../logic/CurrentGameManager";
 import { Team } from "@prisma/client";
 import { EloUtil } from "../../util/EloUtil";
 import { escapeIgn } from "../../util/Utils";
-import { withObsoleteMessageGuard } from "../../util/DiscordFailures";
+import { addPlayerListFields } from "../../util/PlayerListFields";
+import { bestEffortPresentation, withObsoleteMessageGuard } from "../../util/DiscordFailures";
 
 export class RandomTeamPickingSession extends TeamPickingSession {
   state: TeamPickingSessionState = "inProgress";
@@ -176,15 +177,10 @@ export class RandomTeamPickingSession extends TeamPickingSession {
           });
           return;
         }
-        const { embeds, components } = this.createTeamGenerateEmbed(game, nextTeams);
-        // A failed component acknowledgement or unexpected message edit must
-        // not commit half-finished teams.
+        const { embeds } = this.createTeamGenerateEmbed(game, nextTeams);
+        // A failed acknowledgement must not commit teams. Presentation after
+        // acknowledgement is not authoritative.
         await interaction.update({});
-        if (this.embedMessage) {
-          await withObsoleteMessageGuard("edit", this.embedMessage, () =>
-            this.embedMessage!.edit({ embeds, components })
-          );
-        }
         game.teams.RED = nextTeams.RED;
         game.teams.BLUE = nextTeams.BLUE;
         game.teams.UNDECIDED = nextTeams.UNDECIDED;
@@ -198,6 +194,11 @@ export class RandomTeamPickingSession extends TeamPickingSession {
           this.mode === "elo" ? "ELO" : "BALANCE"
         );
         this.state = "finalized";
+        if (this.embedMessage) {
+          await bestEffortPresentation("random.accept.edit", () =>
+            this.embedMessage!.edit({ embeds, components: [] })
+          );
+        }
         break;
       }
 
@@ -207,22 +208,23 @@ export class RandomTeamPickingSession extends TeamPickingSession {
           return;
         }
         const simulatedTeams = game.simulateShuffledTeams();
-        this.proposedTeams = {
-          RED: [...simulatedTeams.RED],
-          BLUE: [...simulatedTeams.BLUE],
-          UNDECIDED: [],
-        };
         const { embeds, components } = this.createTeamGenerateEmbed(
           game,
           simulatedTeams
         );
-        if (this.embedMessage) {
-          await withObsoleteMessageGuard("edit", this.embedMessage, () =>
-            this.embedMessage!.edit({ embeds, components })
-          );
-        }
-
+        // Keep the last visible proposal if acknowledgement or editing fails.
         await interaction.update({});
+        if (this.embedMessage) {
+          await withObsoleteMessageGuard("edit", this.embedMessage, async () => {
+            const message = await this.embedMessage!.edit({ embeds, components });
+            this.proposedTeams = {
+              RED: [...simulatedTeams.RED],
+              BLUE: [...simulatedTeams.BLUE],
+              UNDECIDED: [],
+            };
+            return message;
+          });
+        }
         break;
       }
 
@@ -254,17 +256,22 @@ export class RandomTeamPickingSession extends TeamPickingSession {
   ) {
     const teams = simulatedTeams || game.teams;
 
-    const formatTeamString = (players: PlayerInstance[]) =>
-      players.length
-        ? players
-            .map((player, index) => {
-              const playerString = `${EloUtil.getEloEmoji(player.elo)} ${escapeIgn(
-                player.ignUsed ?? "Unknown Player"
-              )}`;
-              return index === 0 ? `**${playerString}**` : playerString;
-            })
-            .join("\n")
-        : "No players";
+    const isCaptain = (player: PlayerInstance) =>
+      this.mode !== "random" && simulatedTeams
+        ? this.previewCaptains.has(player.discordSnowflake)
+        : player.captain;
+    const formatTeamString = (players: PlayerInstance[]) => {
+      const ordered = [
+        ...players.filter(isCaptain),
+        ...players.filter((player) => !isCaptain(player)),
+      ];
+      return ordered.map((player) => {
+        const playerString = `${EloUtil.getEloEmoji(player.elo)} ${escapeIgn(
+          player.ignUsed ?? "Unknown Player"
+        )}`;
+        return isCaptain(player) ? `**${playerString}**` : playerString;
+      });
+    };
 
     const bluePlayersString = formatTeamString(teams.BLUE);
     const redPlayersString = formatTeamString(teams.RED);
@@ -278,21 +285,11 @@ export class RandomTeamPickingSession extends TeamPickingSession {
             ? "Balanced Teams"
             : "Randomised Teams"
       )
-      .addFields(
-        //         {
-        //           name: "🔵 Blue Team 🔵  ",
-        //           value: getString(bluePlayers),
-        //           inline: true,
-        //         },
-        //         {
-        //           name: "🔴 Red Team 🔴   ",
-        //           value: getString(redPlayers),
-        //           inline: true,
-        //         }
-        { name: "🔵 Blue Team 🔵", value: bluePlayersString, inline: true },
-        { name: "🔴 Red Team 🔴", value: redPlayersString, inline: true }
-      )
       .setFooter({ text: "This is a preview. Confirm to lock teams." });
+    addPlayerListFields(embed, [
+      { name: "🔵 Blue Team 🔵", entries: bluePlayersString, inline: true },
+      { name: "🔴 Red Team 🔴", entries: redPlayersString, inline: true },
+    ]);
 
     const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder()

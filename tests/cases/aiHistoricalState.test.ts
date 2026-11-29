@@ -755,7 +755,7 @@ test("Historical tool follows admission-like role rechecks and provider never se
       },
     });
     assert(
-      failedRounds === 1 && failure.text.includes("cannot verify"),
+      failedRounds === 1 && failure.text.includes("historical stats right now"),
       "No extra inference after unavailable upstream data"
     );
   } finally {

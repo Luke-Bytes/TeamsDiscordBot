@@ -576,7 +576,7 @@ test("Modifier editing and rerolling lock after announcement confirmation", asyn
   );
   await custom.command.handleButtonPress(customClick as any);
   assert(
-    /locked/.test(customClick.replies[0].content),
+    customClick.replies[0].content === "Modifiers cannot be changed after announcing.",
     "Custom editor should be locked after confirmation"
   );
 
@@ -586,7 +586,7 @@ test("Modifier editing and rerolling lock after announcement confirmation", asyn
   const reroll = makeInteraction("announcement-edit-modifiers", "org", guild);
   await random.handleButtonPress(reroll as any);
   assert(
-    reroll.replies.some((reply) => /locked/.test(String(reply))),
+    reroll.replies.some((reply) => String(reply).includes("Modifiers cannot be changed after announcing.")),
     "Random reroll should be locked after confirmation"
   );
 

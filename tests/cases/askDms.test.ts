@@ -84,7 +84,7 @@ function mockDm(
   };
 }
 
-test("DM /ask uses its configured guild even in dev mode and logs only the sanitised delivered answer", async () => {
+test("DM /ask uses its configured guild even in dev mode and logs metadata only", async () => {
   const mock = mockDm();
   const oldFetch = globalThis.fetch;
   const oldInfo = console.info;
@@ -160,16 +160,17 @@ test("DM /ask uses its configured guild even in dev mode and logs only the sanit
         logs[0].includes("provider=groq"),
       "DM response is logged with safe metadata"
     );
-    const rawLogReply = logs[0].split(" reply=")[1];
+    const event = JSON.parse(logs[0].slice(logs[0].indexOf("{")));
     assert(
-      JSON.parse(rawLogReply) === delivered,
-      "PM2 log contains exactly the user-visible answer, without source footer"
+      event.privacy === "metadata_only" && event.delivery === "delivered" &&
+        event.provider_calls === 1 && !("reply" in event) && !("question" in event),
+      "DM text never enters the outcome log"
     );
     assert(
       !logs[0].includes("How do I register?") &&
         !logs[0].includes("gsk_") &&
-        logs[0].includes("\\n"),
-      "No raw question, secret or multiline log injection"
+        !logs[0].includes("Use /register."),
+      "No private question, answer or credential"
     );
   } finally {
     Object.assign(dev, previousDev);

@@ -5,6 +5,7 @@ import { prismaClient } from "../database/prismaClient";
 import { CurrentGameManager } from "../logic/CurrentGameManager";
 import { gameFeed } from "../logic/gameFeed/GameFeed";
 import { DiscordUtil } from "../util/DiscordUtil";
+import { bestEffortPresentation } from "../util/DiscordFailures";
 import { LeaderBoardFeed } from "../logic/gameFeed/LeaderBoardFeed";
 import { Channels } from "../Channels";
 import RestartCommand from "../commands/RestartCommand";
@@ -36,40 +37,33 @@ export async function cleanUpAfterGame(guild: Guild) {
   const DELAY_MS = 200;
   const cleanupFailures: string[] = [];
 
-  try {
-    for (const roleId of roleIds) {
+  for (const roleId of roleIds) {
+    try {
       await DiscordUtil.batchRemoveRoleFromMembers(
         guild,
         roleId,
         BATCH_SIZE,
         DELAY_MS
       );
+    } catch (error) {
+      console.error(`[match-shutdown] role cleanup failed match=${game.gameId ?? token} role=${roleId}`, error);
+      cleanupFailures.push(`team role ${roleId}`);
     }
-    console.log("Completed cleaning up roles.");
-  } catch (error) {
-    console.error(`[match-shutdown] role cleanup failed match=${game.gameId ?? token}`, error);
-    cleanupFailures.push("team roles");
   }
 
-  try {
-    await DiscordUtil.batchMoveMembersToChannel(
-      guild,
-      blueTeamVCId,
-      teamPickingVCId,
-      BATCH_SIZE,
-      DELAY_MS
-    );
-    await DiscordUtil.batchMoveMembersToChannel(
-      guild,
-      redTeamVCId,
-      teamPickingVCId,
-      BATCH_SIZE,
-      DELAY_MS
-    );
-    console.log("Completed moving members to Team Picking VC.");
-  } catch (error) {
-    console.error(`[match-shutdown] voice cleanup failed match=${game.gameId ?? token}`, error);
-    cleanupFailures.push("voice channels");
+  for (const channelId of [blueTeamVCId, redTeamVCId]) {
+    try {
+      await DiscordUtil.batchMoveMembersToChannel(
+        guild,
+        channelId,
+        teamPickingVCId,
+        BATCH_SIZE,
+        DELAY_MS
+      );
+    } catch (error) {
+      console.error(`[match-shutdown] voice cleanup failed match=${game.gameId ?? token} channel=${channelId}`, error);
+      cleanupFailures.push(`voice channel ${channelId}`);
+    }
   }
   gameFeed.removeAllFeedMessages();
   const messageText = `🎉 **The Game is Over!** 🎉\n🏅 **Winning Team:** ${game.gameWinner}\n👏 Thanks for playing everyone, and a special thanks to ${game.host} for hosting!`;
@@ -79,9 +73,13 @@ export async function cleanUpAfterGame(guild: Guild) {
   // Do not reset the only in-memory cleanup context yet.
   // Failure handling below must retain the original match token and result.
   await DiscordUtil.sendMessage("gameFeed", "\u200b");
-  const leaderboardFeed = new LeaderBoardFeed();
-  const leaderboardEmbed = await leaderboardFeed.generateEmbed();
-  await Channels.gameFeed.send({ embeds: [leaderboardEmbed] });
+  // Leaderboard publication is not a mandatory cleanup checkpoint. A send
+  // failure can be ambiguous, so do not blindly send a duplicate.
+  await bestEffortPresentation("shutdown.leaderboard", async () => {
+    const leaderboardFeed = new LeaderBoardFeed();
+    const leaderboardEmbed = await leaderboardFeed.generateEmbed();
+    await Channels.gameFeed.send({ embeds: [leaderboardEmbed] });
+  });
 
   const captainRoleId = config.roles.captainRole;
 

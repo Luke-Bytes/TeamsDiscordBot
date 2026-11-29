@@ -1014,6 +1014,14 @@ export class GameRecoveryCoordinator {
       this.discordInstalling = false;
     }
   }
+  /** Immediate synchronous repair or synchronous admission into the normal counted queue.
+   * Never wait for or invalidate a live operation. Caller must not already own an operation. */
+  static runIdleRepair<T>(repair: () => T): T {
+    if (this.isFrozen() || this.claimed || this.active !== 0)
+      throw new Error("A game operation is active; retry when it finishes.");
+    return repair();
+  }
+
   static enterOperation(): (() => void) | null {
     if (this.isFrozen()) return null;
     this.active++;

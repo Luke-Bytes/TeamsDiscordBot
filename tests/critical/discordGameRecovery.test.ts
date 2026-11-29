@@ -50,6 +50,35 @@ test("discord recovery parses announced time, map, bans, modifier and double elo
   assertEqual(result.host, "Meramii");
 });
 
+test("discord recovery understands old and new announcement rating wording", () => {
+  const cases = [
+    { description: "Get ready to fight!", elo: undefined, double: false, relaxed: false },
+    { description: "Double Elo planned, subject to the attendance requirement!", elo: "**Enabled — Double Elo** (requires 20+ active players at game start)", double: true, relaxed: false },
+    { description: "A special Double Elo game!", elo: "**Double Elo** (20+ players)", double: true, relaxed: false },
+    { description: "Relaxed season: this game is unranked and Double Elo is unavailable.", elo: "**Disabled** (Relaxed season)", double: false, relaxed: true },
+    { description: "Relaxed season - no Elo!", elo: "**Disabled** (Relaxed season)", double: false, relaxed: true },
+    { description: "Sign up in #registration to join!", elo: "**Double Elo** (20+ players)", double: true, relaxed: false },
+    { description: "Sign up in #registration to join!", elo: "**Enabled** (20+ players)", double: false, relaxed: false },
+    { description: "Sign up in #registration to join!", elo: "**Disabled**", double: false, relaxed: false },
+    { description: "Double Elo is unavailable", elo: "**Disabled**", double: false, relaxed: false },
+    { description: "Relaxed season: Double Elo is unavailable.", elo: undefined, double: false, relaxed: true },
+  ];
+  for (const c of cases) {
+    const result = parseAnnouncement(embed({
+      title: "🎉 FRIENDLY WAR ANNOUNCEMENT",
+      description: c.description,
+      fields: [
+        { name: "🕒 **TIME**", value: "<t:1795212000:F>" },
+        { name: "🗺️ **MAP**", value: "Map vote" },
+        ...(c.elo ? [{ name: "🏅 **ELO**", value: c.elo }] : []),
+      ],
+    }));
+    assertEqual(result.doubleElo, c.double);
+    assertEqual(result.relaxed, c.relaxed);
+    assertEqual(result.map, null);
+  }
+});
+
 test("discord recovery parses registration feed and late signups", () => {
   const result = parseRegistration(
     embed({

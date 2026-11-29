@@ -148,9 +148,11 @@ test("Guild /ask replies publicly with verified organiser tools and approved org
       assert(
         logs.length === 1 &&
           logs[0].includes("outcome=completed scope=guild") &&
-          logs[0].includes("reply=") &&
-          /sources_used=[1-9]/.test(logs[0]),
-        "Sources remain auditable as a count, without showing citation metadata"
+          logs[0].includes('"reply":') &&
+          logs[0].includes('"knowledge_retrieved":[') &&
+          logs[0].includes('"knowledge_supplied":true') &&
+          logs[0].includes('"delivery":"delivered"'),
+        "Public reply and retrieved knowledge remain auditable without a citation footer"
       );
     },
     () =>
@@ -294,7 +296,7 @@ test("Groq truncated completions are safely classified rather than logged as suc
       );
       assert(
         mock.edits.length === 1 &&
-          mock.edits[0].content.includes("AI is unavailable right now"),
+          mock.edits[0].content.includes("trouble answering right now"),
         "Truncated completion cannot masquerade as a verified answer"
       );
       assert(
@@ -310,7 +312,9 @@ test("Groq truncated completions are safely classified rather than logged as suc
       assert(
         logs.length === 1 &&
           logs[0].includes("outcome=provider_failed") &&
-          logs[0].includes("error_kind=invalid error_code=finish_length") &&
+          logs[0].includes('"error_kind":"invalid"') &&
+          logs[0].includes('"error_code":"finish_length"') &&
+          logs[0].includes('"provider_calls":2') &&
           !logs[0].includes("sensitive-model-text"),
         "Only sanitised error classifications are logged"
       );
@@ -356,7 +360,8 @@ test("Groq recovers truncated organiser walkthroughs without extra live tool cal
         logs.length === 1 &&
           logs[0].includes("outcome=completed") &&
           !logs[0].includes("sensitive-partial-text") &&
-          /sources_used=[1-9]/.test(logs[0]),
+          logs[0].includes('"knowledge_supplied":true') &&
+          logs[0].includes('"provider_calls":2'),
         "Recovered answers count as completed, without leaking partial model content"
       );
     },
@@ -385,6 +390,32 @@ test("Groq recovers truncated organiser walkthroughs without extra live tool cal
   );
 });
 
+test("Successful inference and failed Discord delivery remain distinct", async () => {
+  const mock = guildInteraction("Give me a controversial take", false);
+  let deliveries = 0;
+  mock.interaction.editReply = async () => {
+    deliveries++;
+    throw new Error("private-discord-error");
+  };
+  await withOfflineGroq(
+    async (requests, logs) => {
+      await new AskCommand(settings).execute(mock.interaction as any);
+      assert(requests.length === 1 && deliveries === 1, "No retry after failed delivery");
+      assert(
+        logs.length === 1 &&
+          logs[0].includes('"outcome":"completed"') &&
+          logs[0].includes('"delivery":"failed"') &&
+          logs[0].includes('"stage":"delivery"') &&
+          !logs[0].includes("private-discord-error"),
+        "Successful inference is not a successful delivery"
+      );
+    },
+    () => new Response(JSON.stringify({
+      choices: [{ finish_reason: "stop", message: { content: "Defending the nexus wins games." } }],
+    }), { status: 200 })
+  );
+});
+
 test("HTTP provider failures log safe status codes without response bodies", async () => {
   const mock = guildInteraction("What happened in this match?", false);
   await withOfflineGroq(
@@ -392,13 +423,15 @@ test("HTTP provider failures log safe status codes without response bodies", asy
       await new AskCommand(settings).execute(mock.interaction as any);
       assert(
         mock.edits.length === 1 &&
-          mock.edits[0].content.includes("AI is unavailable right now"),
+          mock.edits[0].content.includes("trouble answering right now"),
         "Provider HTTP failures get a safe user message"
       );
       assert(
         logs.length === 1 &&
           logs[0].includes("outcome=provider_failed") &&
-          logs[0].includes("error_kind=unavailable error_code=http_400") &&
+          logs[0].includes('"error_kind":"unavailable"') &&
+          logs[0].includes('"error_code":"http_400"') &&
+          logs[0].includes('"status":400') &&
           !logs[0].includes("secret-provider-error"),
         "Error logs contain status category, not raw provider response"
       );

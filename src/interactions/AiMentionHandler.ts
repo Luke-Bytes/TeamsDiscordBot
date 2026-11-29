@@ -104,6 +104,7 @@ export class AiMentionHandler {
 
     await this.assistant.handle({
       question,
+      hasAttachment: message.attachments?.size > 0,
       userId: message.author.id,
       guild: message.guild,
       client: message.client,

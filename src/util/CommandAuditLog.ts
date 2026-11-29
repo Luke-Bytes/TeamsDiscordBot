@@ -1,3 +1,5 @@
+import { ApplicationCommandOptionType } from "discord.js";
+
 /**
  * PM2 command audit logs are operator-visible and can outlive an interaction.
  * Keep typed slash-command parameters useful, but never dump resolved Discord
@@ -5,6 +7,7 @@
  */
 export type AuditableOption = {
   name: string;
+  type?: number;
   value?: unknown;
   options?: readonly AuditableOption[];
 };
@@ -42,11 +45,12 @@ export function commandAuditArguments(
     for (const item of items) {
       if (count >= MAX_ARGUMENTS || remaining <= 0) return;
       if (!item || typeof item.name !== "string") continue;
-      const name = item.name.slice(0, 80);
+      const name = redactAuditValue(item.name).slice(0, 80);
       const path = [...parents, name];
       if (Array.isArray(item.options)) {
         visit(item.options, path, depth + 1);
-      } else {
+      } else if (item.type !== ApplicationCommandOptionType.Subcommand &&
+        item.type !== ApplicationCommandOptionType.SubcommandGroup) {
         count++;
         const key = path.join(".").slice(0, 260);
         const sensitive = path.some((part) => SENSITIVE_NAME.test(part));
@@ -70,7 +74,7 @@ export function commandAuditArguments(
     }
   }
 
-  visit(options, [], 0);
+  if (Array.isArray(options)) visit(options, [], 0);
   return JSON.stringify(values);
 }
 
@@ -83,5 +87,21 @@ export function commandAuditLog(
     .replace(/[\r\n\u0000-\u001f\u007f]/g, "")
     .slice(0, 96);
   const safeCommand = commandName.replace(/[^a-z0-9_-]/gi, "").slice(0, 70);
-  return `[${safeTag}] ran /${safeCommand} args=${commandAuditArguments(options)}`;
+  // Discord's application command option types: subcommand = 1, group = 2.
+  // Only follow a valid, unambiguous command path, never infer it from values.
+  const path: string[] = [];
+  const validName = (name: unknown): name is string =>
+    typeof name === "string" && /^[a-z0-9_-]{1,32}$/i.test(name) &&
+    !SENSITIVE_NAME.test(name) && redactAuditValue(name) === name;
+  if (Array.isArray(options) && options.length === 1) {
+    const option = options[0];
+    if (option?.type === ApplicationCommandOptionType.Subcommand && validName(option.name)) {
+      path.push(option.name);
+    } else if (option?.type === ApplicationCommandOptionType.SubcommandGroup && validName(option.name) &&
+      Array.isArray(option.options) && option.options.length === 1) {
+      const child = option.options[0];
+      if (child?.type === ApplicationCommandOptionType.Subcommand && validName(child.name)) path.push(option.name, child.name);
+    }
+  }
+  return `[${safeTag}] ran /${[safeCommand, ...path].join(" ")} args=${commandAuditArguments(options)}`;
 }

@@ -1,4 +1,5 @@
 import { test } from "../framework/test";
+import { ApplicationCommandOptionType as Option } from "discord.js";
 import { assert } from "../framework/assert";
 import {
   commandAuditLog,
@@ -28,6 +29,27 @@ test("Slash command audit contains full /ask question on one JSON-escaped line",
       JSON.parse(multiline.split(" args=")[1]).question.includes("\n"),
     "JSON encoding avoids multiline or tab log injection"
   );
+});
+
+test("Audit includes typed argument-free subcommands and groups without changing JSON keys", () => {
+  assert(commandAuditLog("organiser", "game", []) === '[organiser] ran /game args={}', "No subcommand");
+  for (const name of ["end", "shutdown"]) {
+    assert(commandAuditLog("organiser", "game", [{ name, type: Option.Subcommand, options: [] }]) ===
+      `[organiser] ran /game ${name} args={}`, "Argument-free subcommand is distinguishable");
+  }
+  assert(commandAuditLog("organiser", "winner", [{ name: "set", type: Option.Subcommand,
+    options: [{ name: "team", type: Option.String, value: "BLUE" }] }]) ===
+    '[organiser] ran /winner set args={"set.team":"BLUE"}', "Existing dotted argument key");
+  assert(commandAuditLog("organiser", "game", [{ name: "scenario", type: Option.SubcommandGroup,
+    options: [{ name: "start", type: Option.Subcommand }] }]) === "[organiser] ran /game scenario start args={}",
+    "Group plus subcommand even when options omitted");
+  assert(commandAuditLog("organiser", "game", [{ name: "end", options: [] }]) ===
+    '[organiser] ran /game args={}', "Do not infer from untyped containers");
+  assert(commandAuditLog("organiser", "game", undefined as any) === '[organiser] ran /game args={}', "Missing data");
+  const malformed = commandAuditLog("organiser\nforged", "game", [{ name: "end\nforged", type: Option.Subcommand, options: [] }]);
+  assert(!malformed.includes("\n") && malformed.endsWith("/game args={}"), "Malformed command path rejected");
+  assert(commandAuditLog("organiser", "context menu", [{ name: "targetId", value: "123" }]) ===
+    '[organiser] ran /contextmenu args={"targetId":"123"}', "Context menu unchanged");
 });
 
 test("Slash command audit captures nested subcommand paths and typed values", () => {

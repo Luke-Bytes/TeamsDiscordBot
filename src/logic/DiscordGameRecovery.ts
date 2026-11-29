@@ -135,6 +135,35 @@ const extractIgns = (text: string, allowElo = false): string[] => {
   return names;
 };
 
+// Continuations must be explicitly numbered and carry the original total.
+// Unnumbered duplicate fields remain ambiguous (including legacy messages).
+function readRosterFields(
+  fields: readonly { name: string; value: string }[],
+  allowElo = false,
+  duplicateMessage = "Duplicate player list fields."
+): { name: string; names: string[] } {
+  if (!fields.length) return { name: "", names: [] };
+  const suffix = /^(.*?) \(part (\d+)\/(\d+), total (\d+)\)$/;
+  const first = suffix.exec(fields[0].name);
+  if (!first) {
+    if (fields.length !== 1) throw new Error(duplicateMessage);
+    return { name: fields[0].name, names: extractIgns(fields[0].value, allowElo) };
+  }
+  const [, name, , parts, total] = first;
+  if (Number(parts) < 2 || Number(parts) !== fields.length)
+    throw new Error("Player list parts are missing or duplicated.");
+  const names = fields.flatMap((field, index) => {
+    const part = suffix.exec(field.name);
+    if (!part || part[1] !== name || Number(part[2]) !== index + 1 ||
+        part[3] !== parts || part[4] !== total)
+      throw new Error("Player list parts are missing, duplicated or ambiguous.");
+    return extractIgns(field.value, allowElo);
+  });
+  if (names.length !== Number(total))
+    throw new Error("Player list count does not match its names (possibly truncated).");
+  return { name, names };
+}
+
 export function parseRegistration(message: Pick<Message, "embeds">): {
   names: string[];
   late: string[];
@@ -147,20 +176,13 @@ export function parseRegistration(message: Pick<Message, "embeds">): {
   const lateFields = embed.fields.filter((field) =>
     /Late Signups/i.test(field.name)
   );
-  if (lateFields.length > 1)
-    throw new Error(
-      "Multiple Late Signups fields make registration ambiguous."
-    );
-  const late = lateFields.flatMap((field) => {
-    const declared = /^\s*Late Signups\s*\((\d+)\)\s*$/i.exec(field.name);
+  const { name: lateName, names: late } = readRosterFields(lateFields, false, "Multiple Late Signups fields make registration ambiguous.");
+  if (lateFields.length) {
+    const declared = /^\s*Late Signups\s*\((\d+)\)\s*$/i.exec(lateName);
     if (!declared) throw new Error("Malformed Late Signups count.");
-    const parsed = extractIgns(field.value);
-    if (parsed.length !== Number(declared[1]) || field.value.includes("..."))
-      throw new Error(
-        "Late Signups count does not match its names (possibly truncated)."
-      );
-    return parsed;
-  });
+    if (late.length !== Number(declared[1]))
+      throw new Error("Late Signups count does not match its names (possibly truncated).");
+  }
   const count = Number(/\((\d+)\)/.exec(embed.title ?? "")?.[1]);
   if (names.length !== count || (embed.description ?? "").includes("..."))
     throw new Error(
@@ -184,27 +206,29 @@ export function parseTeams(message: Pick<Message, "embeds">): {
   );
   if (!embed) throw new Error("Not a recognised teams embed.");
   const result = emptyNames();
-  const fieldsSeen = new Set<TeamKey>();
-  for (const field of embed.fields) {
-    const team: TeamKey | null = /Red Team/i.test(field.name)
-      ? "RED"
-      : /Blue Team/i.test(field.name)
-        ? "BLUE"
-        : /Up for Grabs/i.test(field.name)
-          ? "UNDECIDED"
-          : null;
-    if (!team) continue;
-    if (fieldsSeen.has(team))
-      throw new Error(`Duplicate ${team} field in teams embed.`);
-    fieldsSeen.add(team);
-    result[team] = extractIgns(field.value, team === "UNDECIDED");
-    const claimed = /\[(\d+)\]/.exec(field.name);
-    if (claimed && result[team].length !== Number(claimed[1])) {
-      throw new Error(
-        `Teams embed ${team} count does not match listed players.`
-      );
-    }
+  for (const [team, label] of [
+    ["RED", /Red Team/i],
+    ["BLUE", /Blue Team/i],
+    ["UNDECIDED", /Up for Grabs/i],
+  ] as const) {
+    const { name, names } = readRosterFields(
+      embed.fields.filter((field) => label.test(field.name)),
+      team === "UNDECIDED",
+      `Duplicate ${team} field in teams embed.`
+    );
+    result[team] = names;
+    const claimed = /\[(\d+)\]/.exec(name);
+    if (claimed && names.length !== Number(claimed[1]))
+      throw new Error(`Teams embed ${team} count does not match listed players.`);
   }
+  const late = readRosterFields(embed.fields.filter((field) => /Late Signups/i.test(field.name)));
+  const lateCount = /\[(\d+)\]/.exec(late.name);
+  if (lateCount && late.names.length !== Number(lateCount[1]))
+    throw new Error("Late Signups count does not match listed players.");
+  uniqueNames(result);
+  const allNames = [...Object.values(result).flat(), ...late.names].map(ignKey);
+  if (new Set(allNames).size !== allNames.length)
+    throw new Error("The recovered roster cannot be final: duplicate usernames including late signups.");
   const title = embed.title ?? "";
   return {
     names: result,
@@ -286,13 +310,19 @@ export function parseAnnouncement(
   const footer = embed.footer?.text ?? "";
   const nameMatch = /^Organised by (.*?)(?: - Hosted by (.*))?$/.exec(footer);
   const hostMatch = /^Hosted by (.*)$/.exec(footer);
+  const description = embed.description ?? "";
+  const relaxed = /Relaxed season/i.test(description);
+  const elo = field("ELO")?.replace(/\*/g, "").trim() ?? "";
+  // Older announcements mention Double Elo even when it is unavailable in a Relaxed season.
+  const doubleElo = !relaxed && !/^Disabled\b/i.test(elo) &&
+    (/Double Elo/i.test(elo) || /Double Elo/i.test(description));
   return {
     startTime,
     map,
     bans: bansRaw ? parseBans(bansRaw) : null,
     modifiers: modifierRaw ? parseModifiers(modifierRaw) : null,
-    doubleElo: /DOUBLE ELO/i.test(embed.description ?? ""),
-    relaxed: /Relaxed season/i.test(embed.description ?? ""),
+    doubleElo,
+    relaxed,
     organiser: nameMatch?.[1],
     host: nameMatch?.[2] ?? hostMatch?.[1],
   };

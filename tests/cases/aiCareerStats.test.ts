@@ -8,7 +8,7 @@ import {
   permittedAiTools,
 } from "../../src/ai/AiTools";
 import { autoReadsForAsk } from "../../src/ai/AiAutoReads";
-import { needsVerifiedServerData } from "../../src/ai/AiAssistant";
+import { answerAiQuestion, needsVerifiedServerData } from "../../src/ai/AiAssistant";
 
 const caller: AiCaller = {
   guildId: "offline-fw",
@@ -132,7 +132,7 @@ test("Career tools reuse saved seasonal totals and completed-match achievements 
           result.captainGames === 15 &&
           result.captainWins === 9 &&
           result.captainWinRatePercent === 60 &&
-          result.doubleEloWins === 4 &&
+          !("doubleEloWins" in result) &&
           result.bestSingleSeasonWinStreak === 6 &&
           result.highestSavedRankedSeasonElo.elo === 1314 &&
           result.mostRecentFinishedGameAt === "2026-07-11T12:00:00.000Z" &&
@@ -141,13 +141,21 @@ test("Career tools reuse saved seasonal totals and completed-match achievements 
       );
     }
     assert(
-      seen.length === 8,
-      "Four detailed season-metric-equivalent reads per career query"
+      seen.length === 6,
+      "Three relevant completed-match count reads per career query"
     );
     assert(
       seen.every((w) => !!w.OR || w.game?.is?.finished === true),
       "All achievements require a saved finished match"
     );
+    const overview = await answerAiQuestion({
+      question: "backmobe", caller, organiser: false, knowledge: [],
+      infer: async () => { throw new Error("Standalone verified player should not need a model"); },
+    });
+    assert(overview.kind === "deterministic" && overview.text.includes("Backmobe") &&
+      overview.text.includes("60 games") && overview.text.includes("42 wins") &&
+      overview.text.includes("8 MVPs") && overview.text.includes("70%"),
+      "Verified case-insensitive standalone IGN yields a consistent career overview without inference");
   } finally {
     prismaClient.player.findUnique = oldSelf;
     prismaClient.player.findMany = oldNamed;

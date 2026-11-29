@@ -7,6 +7,7 @@ import type { GameInstance } from "../../../database/GameInstance";
 import { GameInstance as Game } from "../../../database/GameInstance";
 import { Channels } from "../../../Channels";
 import { escapeIgn } from "../../../util/Utils";
+import { addPlayerListFields } from "../../../util/PlayerListFields";
 import TeamCommand from "../../../commands/TeamCommand";
 import { TeamPickingSession, TeamPickingSessionState } from "../../teams/TeamPickingSession";
 import type { ScenarioValue } from "../ScenarioTypes";
@@ -86,33 +87,24 @@ export class ScenarioDraftSession extends TeamPickingSession {
   }
   private summaryEmbed(finished = false) {
     const progress = this.requireProgress();
-    const labels = (ids: string[], showClues = false) => {
-      const lines = ids.map((id) => showClues && this.mode === "masked" &&
+    const labels = (ids: string[], showClues = false) =>
+      ids.map((id) => showClues && this.mode === "masked" &&
         id !== progress.redCaptain && id !== progress.blueCaptain
         ? this.cardLabel(id) : this.name(id));
-      if (this.mode === "roulette") return lines.join("\n").slice(0, 1024) || "None";
-      let result = "";
-      for (let i = 0; i < lines.length; i++) {
-        const next = result ? `${result}\n${lines[i]}` : lines[i];
-        if (next.length > 990) return `${result}\n+ ${lines.length - i} more`;
-        result = next;
-      }
-      return result || "None";
-    };
-    return new EmbedBuilder()
+    const embed = new EmbedBuilder()
       .setTitle(this.mode === "masked" ? "🎭 The Masked Draft" : "🎲 Draft Roulette")
       .setDescription(finished ? "All selections made. Organiser confirmation required before team roles change." :
         this.mode === "masked"
           ? "Snake draft. Choose by match history, teammate records and map results, not Elo. Some cards are a complete mystery. Only the active captain can pick; identities stay hidden until confirmation."
-          : "Snake draft. Only the active captain may select. A timed-out pick comes from the displayed offer.")
-      .addFields(
-        { name: `🔴 RED (${progress.red.length + 1})`, value: labels([progress.redCaptain, ...progress.red], true), inline: true },
-        { name: `🔵 BLUE (${progress.blue.length + 1})`, value: labels([progress.blueCaptain, ...progress.blue], true), inline: true },
-        { name: `Unpicked (${progress.remaining.length})`, value: labels(progress.remaining), inline: false },
-        { name: "Rerolls", value: this.mode === "roulette"
-          ? `RED ${progress.rerolls.RED ? "used" : "1"} · BLUE ${progress.rerolls.BLUE ? "used" : "1"}`
-          : "Not available" },
-      );
+          : "Snake draft. Only the active captain may select. A timed-out pick comes from the displayed offer.");
+    addPlayerListFields(embed, [
+      { name: `🔴 RED (${progress.red.length + 1})`, entries: labels([progress.redCaptain, ...progress.red], true), inline: true },
+      { name: `🔵 BLUE (${progress.blue.length + 1})`, entries: labels([progress.blueCaptain, ...progress.blue], true), inline: true },
+      { name: `Unpicked (${progress.remaining.length})`, entries: labels(progress.remaining), inline: false },
+    ]);
+    return embed.addFields({ name: "Rerolls", value: this.mode === "roulette"
+      ? `RED ${progress.rerolls.RED ? "used" : "1"} · BLUE ${progress.rerolls.BLUE ? "used" : "1"}`
+      : "Not available" });
   }
   private turnControls() {
     const progress = this.requireProgress();

@@ -225,12 +225,13 @@ export default class CaptainPlanDMManager {
       .catch(() => null as User | null);
 
     if (user) {
-      await this.safeSend(user, {
+      const sent = await this.safeSend(user, {
         content: `${intro}${context}\n\n${template}\n\n${instructions}`,
       });
-      return;
+      if (sent) return;
     }
 
+    console.warn(`event=captain.plan_dm outcome=failed captain=${captainId} team=${team}`);
     const channelKey = team === "RED" ? "redTeamChat" : "blueTeamChat";
     await DiscordUtil.sendMessage(
       channelKey,

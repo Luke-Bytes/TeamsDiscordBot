@@ -30,6 +30,21 @@ export async function fetchGuildMember(
   }
 }
 
+/** Only for optional presentation after (or independent of) a domain mutation.
+ * Never use for acknowledgement, permissions, role/voice cleanup or persistence. */
+export async function bestEffortPresentation(
+  context: string,
+  action: () => Promise<unknown>
+): Promise<void> {
+  try {
+    await action();
+  } catch (error) {
+    console.warn(
+      `event=discord.presentation outcome=failed operation=${context} code=${discordErrorCode(error) ?? "other"}`
+    );
+  }
+}
+
 export async function withObsoleteMessageGuard(
   operation: "edit" | "delete",
   message: { id?: string; channelId?: string },

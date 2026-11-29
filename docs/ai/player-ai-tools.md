@@ -38,7 +38,13 @@ Ranked order is by Elo; Relaxed order is wins then largest win streak and is exp
 
 ## get_all_time_leaderboard — all saved-season wins
 
-For "who has the most career wins?", consult the read-only cumulative wins leaderboard. It totals wins and losses across Ranked and Relaxed saved bot seasons, not an all-time peak Elo ranking or a complete external archive. This is a wins leaderboard, **not** a skill ranking.
+For exact metric questions such as "who has the most career wins?", prefer `get_statistical_ranking`. The older cumulative wins leaderboard remains available. It totals wins and losses across Ranked and Relaxed saved bot seasons, not an all-time peak Elo ranking or a complete external archive. This is a wins leaderboard, **not** a skill ranking.
+
+## get_statistical_ranking — complete metric rankings
+
+Use for objective top/bottom lists, personal positions, and two-player comparisons. Metrics: games, wins, losses, win rate, MVPs, captain games/wins/losses/win rate, longest within-season win/loss streak, and seasonal Ranked Elo. Career is the default for counts and rates; Elo requires one Ranked season. Scope can be current, previous, numbered season or career, optionally limited to Ranked or Relaxed. The established personal seasonal win-rate question retains its active-season default. Official standings use the separate leaderboard tool.
+
+Only players with completed-game seasonal totals qualify; captain metrics require captain participation. Rates include numerator and denominator; exact ties share competition rank, and bounded lists report the total tie size. Optional inclusive minimum/maximum games and captain games (0–5000) apply before ranking. No invented sample threshold. Results contain at most ten entries, or one/two exact player positions. `self` binds the caller; `ign` and `compareIgn` identify named players. Averages distinguish individual mean from combined participation-weighted rate. Missing, inconsistent or oversized evidence cannot establish a complete ranking. MVP rate, historical peak Elo and archive-wide ranks are unsupported.
 
 ## get_player_performance_shortlist — multi-metric draft candidates
 
@@ -50,7 +56,7 @@ This is **not** an exhaustive list, universal top-10 ranking, verified live sign
 
 Use these for "How many MVPs have I earned ever?", "What is Backmobe's career win rate?", "How many games have I played across all seasons?" and detailed comparisons of a player's **saved** FW career. Self lookups bind the verified Discord caller; named lookups accept only an exact latest IGN, not a Discord ID or partial alias. These tools share the underlying saved `PlayerStats` and finished-game participation records used by `/stats detailed:true`, `/wrapped`, `/season-recap` and lifetime title calculations; they do **not** execute those commands or load a full season recap.
 
-Returns lifetime wins/losses, games, win percentage, number of season-stat records, MVP count, captain games and wins (and captain win percentage), double-Elo wins, largest **single-season** win and loss streaks, highest **saved Ranked season rating** with season number, and date of the latest saved finished match. A per-season streak is not a guaranteed cross-season streak, and a saved season rating is not the highest mid-season Elo. If there is no saved record, say so, not "zero career games"; the separate REST_API archive is not silently merged. A lifetime total is distinct from the active season's Elo leaderboard.
+Returns lifetime wins/losses, games, win percentage, number of season-stat records, MVP count, captain games and wins (and captain win percentage), largest **single-season** win and loss streaks, highest **saved Ranked season rating** with season number, and date of the latest saved finished match. A per-season streak is not a guaranteed cross-season streak, and a saved season rating is not the highest mid-season Elo. If there is no saved record, say so, not "zero career games"; the separate REST_API archive is not silently merged. A lifetime total is distinct from the active season's Elo leaderboard.
 
 ## get_season_summary — the bot's season and limits
 
