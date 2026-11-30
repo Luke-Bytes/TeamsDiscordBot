@@ -32,9 +32,9 @@ type PlanSession = {
     | "sending"
     | "idle";
   lastContent?: string;
-  hasSentPlan: boolean;
   pendingLateMembers: Set<string>;
   latePromptMessage?: Message;
+  lateTemplateMessage?: Message;
   debugDeliveryHook?: (memberId: string, content: string) => void;
 };
 
@@ -51,6 +51,7 @@ export default class CaptainPlanDMManager {
   private static readonly instances = new Set<CaptainPlanDMManager>();
 
   private sessions = new Map<string, PlanSession>();
+  private confirmedTeamPlans = new Map<TeamKey, string>();
 
   private buttonIdSet = new Set<string>();
   private debugHooks = new Map<
@@ -74,6 +75,7 @@ export default class CaptainPlanDMManager {
 
   public resetAllSessions(): void {
     this.sessions.clear();
+    this.confirmedTeamPlans.clear();
     this.buttonIdSet.clear();
     this.deliveryLog.clear();
   }
@@ -101,7 +103,7 @@ export default class CaptainPlanDMManager {
       content: session.lastContent,
       client: {} as Client,
     });
-    session.hasSentPlan = true;
+    this.confirmedTeamPlans.set(session.team, session.lastContent);
     return result;
   }
 
@@ -182,7 +184,7 @@ export default class CaptainPlanDMManager {
         captainId,
         team,
         members,
-        teamList: members.map((p) => p.ign).join("\n"),
+        teamList: this.formatTeamList(members),
       });
     } catch (error) {
       // The captain and roles are already committed. Notification failure must
@@ -207,14 +209,13 @@ export default class CaptainPlanDMManager {
       team,
       members: dedupedMembers,
       stage: "awaitMessage",
-      hasSentPlan: false,
       pendingLateMembers: new Set(),
       debugDeliveryHook: this.debugHooks.get(captainId),
     });
 
     const template = this.buildTemplate(teamList);
     const context = this.getGameContextText();
-    const intro = `Hi ${team} Captain! Reply to this DM with your team's plan filled in with the below format. I will then forward it to your team members.
+    const intro = `Hi ${team} Captain! Copy the entire next message, paste it into this DM and fill in your team's plan. I will then forward it to your team members.
 
 `;
     const instructions =
@@ -226,9 +227,9 @@ export default class CaptainPlanDMManager {
 
     if (user) {
       const sent = await this.safeSend(user, {
-        content: `${intro}${context}\n\n${template}\n\n${instructions}`,
+        content: `${intro}${context}\n\n${instructions}`,
       });
-      if (sent) return;
+      if (sent && (await this.safeSend(user, { content: template }))) return;
     }
 
     console.warn(`event=captain.plan_dm outcome=failed captain=${captainId} team=${team}`);
@@ -329,7 +330,7 @@ export default class CaptainPlanDMManager {
       }
 
       session.stage = "sending";
-      await interaction.deferUpdate().catch(() => {});
+      if (!interaction.deferred) await interaction.deferUpdate().catch(() => {});
 
       const { failed, sentCount } = await this.sendPlanToMembers({
         captainId,
@@ -349,7 +350,7 @@ export default class CaptainPlanDMManager {
         })
         .catch(() => {});
 
-      session.hasSentPlan = true;
+      this.confirmedTeamPlans.set(session.team, session.lastContent ?? "");
       const dmPlan = buildTeamPlanRecord(session.lastContent ?? "", "DM");
       if (dmPlan) {
         GameInstance.getInstance().setTeamPlan(session.team, dmPlan);
@@ -383,7 +384,7 @@ export default class CaptainPlanDMManager {
       }
 
       session.stage = "sending";
-      await interaction.deferUpdate().catch(() => {});
+      if (!interaction.deferred) await interaction.deferUpdate().catch(() => {});
 
       const targetIds = id.startsWith("plan-confirm-new:")
         ? session.members
@@ -409,7 +410,7 @@ export default class CaptainPlanDMManager {
         })
         .catch(() => {});
 
-      session.hasSentPlan = true;
+      this.confirmedTeamPlans.set(session.team, session.lastContent ?? "");
       const dmPlan = buildTeamPlanRecord(session.lastContent ?? "", "DM");
       if (dmPlan) {
         GameInstance.getInstance().setTeamPlan(session.team, dmPlan);
@@ -434,15 +435,12 @@ export default class CaptainPlanDMManager {
     if (id.startsWith("plan-resend:")) {
       const captainId = id.split(":")[1];
       const session = this.sessions.get(captainId);
-      if (!session) {
+      if (!session || (session.stage !== "awaitConfirm" && session.stage !== "awaitLateConfirm")) {
         await interaction.deferUpdate().catch(() => {});
         return;
       }
 
-      session.stage =
-        session.pendingLateMembers.size > 0 && session.hasSentPlan
-          ? "awaitLateMessage"
-          : "awaitMessage";
+      session.stage = session.stage === "awaitLateConfirm" ? "awaitLateMessage" : "awaitMessage";
       session.lastContent = undefined;
       this.removeButtonsFor(captainId);
 
@@ -463,7 +461,7 @@ export default class CaptainPlanDMManager {
   }): Promise<void> {
     const { captainId, team, members, newJoiners, client } = params;
     const session = this.sessions.get(captainId);
-    if (!session) return;
+    if (!session || session.team !== team) return;
 
     const previousMembers = new Map(session.members.map((m) => [m.id, m.ign]));
     session.members = this.mergeMembers([], members);
@@ -474,62 +472,77 @@ export default class CaptainPlanDMManager {
     }
 
     const trulyNew = newJoiners.filter(
-      (m) => !previousMembers.has(m.id) && m.id !== captainId
+      (m) =>
+        !previousMembers.has(m.id) &&
+        m.id !== captainId &&
+        session.members.some((member) => member.id === m.id)
     );
     if (!trulyNew.length) {
       return;
     }
 
-    if (!session.hasSentPlan) {
-      return;
-    }
+    const confirmedContent = this.confirmedTeamPlans.get(team);
+    if (confirmedContent === undefined) return;
 
     trulyNew.forEach((m) => session.pendingLateMembers.add(m.id));
+    const { failed } = await this.sendPlanToMembers({
+      captainId,
+      members: trulyNew.map((m) => m.id),
+      content: confirmedContent,
+      client,
+    });
+    if (failed.length) {
+      const channelKey = team === "RED" ? "redTeamChat" : "blueTeamChat";
+      const mentions = failed.map((memberId) => `<@${memberId}>`).join(" ");
+      await DiscordUtil.sendMessage(
+        channelKey,
+        `I couldn't DM the plan to: ${mentions} - Please enable DMs from server members.`
+      );
+    }
+    if (this.sessions.get(captainId) !== session) return;
+    // A replacement captain may already be preparing an initial plan.
+    if (session.stage === "awaitMessage" || session.stage === "awaitConfirm") return;
 
     const user = await client.users
       .fetch(captainId)
       .catch(() => null as User | null);
     if (!user) return;
 
-    const teamList = this.buildTemplate(this.formatTeamList(session.members));
-    const newIgns = trulyNew.map((m) => escapeText(m.ign)).join(", ");
+    const template = this.buildTemplate(this.formatTeamList(session.members));
+    const newIgns = session.members
+      .filter((m) => session.pendingLateMembers.has(m.id))
+      .map((m) => escapeText(m.ign))
+      .join(", ");
     const context = this.getGameContextText();
 
-    const promptContent = `New teammate(s) joined your ${team} team: ${newIgns}\n\n${context}\n\nReply with your updated plan below.\n${teamList}\n\nWhen you reply, you can send it to everyone or only the new joiners.`;
+    const promptContent = `New teammate(s) joined your ${team} team: ${newIgns}\n\n${context}\n\nThe last confirmed plan is automatically sent to new teammates who have DMs enabled. No action is needed unless you want to update it.\n\nTo update your plan, copy the entire next message, paste it into this DM and fill it in. You can send the update to everyone or only the new joiners.`;
 
     if (
-      session.stage === "awaitLateMessage" ||
-      session.stage === "awaitLateConfirm"
+      session.stage !== "awaitLateMessage" &&
+      session.stage !== "awaitLateConfirm"
     ) {
-      if (session.latePromptMessage) {
-        const edited = await session.latePromptMessage
-          .edit({ content: promptContent })
-          .catch(() => null);
-        if (!edited) {
-          const msg = await this.safeSend(user, {
-            content: promptContent,
-          });
-          if (msg) {
-            session.latePromptMessage = msg;
-          }
-        }
-      } else {
-        const msg = await this.safeSend(user, {
-          content: promptContent,
-        });
-        if (msg) {
-          session.latePromptMessage = msg;
-        }
-      }
-      return;
+      session.stage = "awaitLateMessage";
+      session.latePromptMessage = undefined;
+      session.lateTemplateMessage = undefined;
     }
 
-    session.stage = "awaitLateMessage";
-    const prompt = await this.safeSend(user, {
-      content: promptContent,
-    });
-    if (prompt) {
-      session.latePromptMessage = prompt;
+    const edited = await session.latePromptMessage
+      ?.edit({ content: promptContent })
+      .catch(() => null);
+    if (!edited) {
+      session.latePromptMessage =
+        (await this.safeSend(user, { content: promptContent })) ?? undefined;
+      // A replacement prompt needs a fresh template after it.
+      session.lateTemplateMessage = undefined;
+    }
+    if (!session.latePromptMessage) return;
+
+    const editedTemplate = await session.lateTemplateMessage
+      ?.edit({ content: template })
+      .catch(() => null);
+    if (!editedTemplate) {
+      session.lateTemplateMessage =
+        (await this.safeSend(user, { content: template })) ?? undefined;
     }
   }
 
@@ -545,7 +558,7 @@ export default class CaptainPlanDMManager {
   }
 
   private formatTeamList(members: PlanMember[]): string {
-    return members.map((member) => member.ign).join("\n");
+    return members.map((member) => `${member.ign} = `).join("\n");
   }
 
   private buildTemplate(teamList: string): string {

@@ -18,7 +18,8 @@ import { PlayerInstance } from "../../database/PlayerInstance";
 import { Team } from "@prisma/client";
 import { ConfigManager } from "../../ConfigManager";
 import { EloUtil } from "../../util/EloUtil";
-import { escapeIgn, escapeText } from "../../util/Utils";
+import { escapeIgn } from "../../util/Utils";
+import { resolveDraftPickFallback, normalizeDraftIgn } from "./DraftPickFeedback";
 import { addPlayerListFields } from "../../util/PlayerListFields";
 import { PrismaUtils } from "../../util/PrismaUtils";
 import { bestEffortPresentation, withObsoleteMessageGuard } from "../../util/DiscordFailures";
@@ -848,39 +849,31 @@ export class DraftTeamPickingSession extends TeamPickingSession {
     }
 
     const firstMention = message.mentions.users.values().next().value;
-    let player: PlayerInstance | undefined;
-
-    if (firstMention) {
-      player = pool.find((p) => p.discordSnowflake === firstMention.id);
-      if (!player) {
-        await message.channel.send(
-          this.pendingVeto?.affected === this.turn && this.pendingVeto?.target === firstMention.id
-            ? "That player is vetoed for this pick. Choose someone else."
-            : `Invalid player ping: <@${firstMention.id}> - Did that player register?`
-        );
-        await message.delete().catch(() => {});
-        return;
-      }
-    } else {
-      player = pool.find(
-        (p) => p.ignUsed?.toLowerCase() === message.content.toLowerCase()
-      );
-
-      if (!player) {
-        const safeContent = escapeText(message.content);
-        await message.channel.send(
-          this.pendingVeto?.affected === this.turn && this.proposedTeams.UNDECIDED.some((p) =>
-            p.discordSnowflake === this.pendingVeto?.target && p.ignUsed?.toLowerCase() === message.content.toLowerCase())
-            ? "That player is vetoed for this pick. Choose someone else."
-            : `Invalid player pick: **${safeContent}** - Did that player register?`
-        );
-        await message.delete().catch(() => {});
-        return;
-      }
-    }
+    const ign = normalizeDraftIgn(message.content);
+    let player = pool.find((p) =>
+      firstMention
+        ? p.discordSnowflake === firstMention.id
+        : p.ignUsed?.toLowerCase() === ign
+    );
 
     if (!player) {
-      return;
+      const result = resolveDraftPickFallback(ign, firstMention?.id, pool, {
+        teams: this.proposedTeams,
+        lateSignups: this.lateSignups,
+        lateDraftable: this.getLateDraftablePlayers(),
+        latePickingStarted: this.latePickingStarted,
+        registered: CurrentGameManager.getCurrentGame().getPlayers(),
+        vetoTarget:
+          this.pendingVeto?.affected === currentTeam
+            ? this.pendingVeto.target
+            : undefined,
+      });
+      if ("feedback" in result) {
+        await message.channel.send(result.feedback);
+        await message.delete().catch(() => {});
+        return;
+      }
+      player = result.player;
     }
 
     const existingTeam = Object.keys(this.proposedTeams).find((team) =>

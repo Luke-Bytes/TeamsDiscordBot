@@ -92,6 +92,7 @@ export type SeasonRecapGame = {
   winner: Team;
   type?: gameType | null;
   doubleElo?: boolean | null;
+  eloRated?: boolean | null;
   organiser: string;
   host: string;
   gameParticipations: SeasonRecapParticipation[];

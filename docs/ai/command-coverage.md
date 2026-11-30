@@ -18,6 +18,7 @@ This is a QC inventory, **not** an AI knowledge source. The offline test compare
 | `register`         | full       | player-actions: register and linked-account correction                                          |
 | `need`             | full       | player-actions: replacement request                                                             |
 | `stats`            | full       | player-stats-and-history: saved seasonal stats                                                  |
+| `history`          | brief      | player-stats-and-history: browse completed seasonal matches                                     |
 | `team`             | full       | player-actions: list; organiser-game-ops: generate, reset, cancel                               |
 | `recover-game`     | restricted | organiser-guide: blocked recovery escalates; reconstruction procedure excluded                  |
 | `fix-game`         | excluded   | emergency developer maintenance; not ordinary player guidance                                  |

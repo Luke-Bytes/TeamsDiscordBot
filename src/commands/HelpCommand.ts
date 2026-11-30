@@ -77,6 +77,7 @@ const USER_SECTIONS = [
       "profile",
       "profilecreate",
       "stats",
+      "history",
       "leaderboards",
       "titles",
       "wrapped",

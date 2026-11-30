@@ -316,8 +316,8 @@ test("season concurrent bootstrap rollover deferral and stale closure", async ()
   } as any;
   try {
     const outcomes = await Promise.allSettled([
-      SeasonService.bootstrap("RANKED", 420),
-      SeasonService.bootstrap("RANKED", 420),
+      SeasonService.bootstrap("RELAXED", 420),
+      SeasonService.bootstrap("RELAXED", 420),
     ]);
     equal(
       outcomes.filter((r) => r.status === "fulfilled").length,
@@ -339,16 +339,25 @@ test("season concurrent bootstrap rollover deferral and stale closure", async ()
       pending.state === "PENDING" && pending.attempts > 0,
       "Failed delivery remains pending"
     );
+    // Reproduce a delayed Relaxed announcement after the organiser changes
+    // the unused season to Ranked. The real outbox must use current settings.
+    await SeasonService.configure({
+      currentType: "RANKED",
+      gameLimit: 20,
+      monthLimit: 2,
+    });
     fail = false;
     await SeasonService.deliverPendingAnnouncements();
-    equal(
-      (
-        await db.seasonAnnouncement.findUniqueOrThrow({
-          where: { id: pending.id },
-        })
-      ).state,
-      "DELIVERED",
-      "Announcement retry delivered"
+    const delivered = await db.seasonAnnouncement.findUniqueOrThrow({
+      where: { id: pending.id },
+    });
+    equal(delivered.state, "DELIVERED", "Announcement retry delivered");
+    check(
+      delivered.content.includes("Season 420 is now live - Ranked!") &&
+        delivered.content.includes("20 games") &&
+        delivered.content.includes("2 calendar month(s)") &&
+        messages.includes(delivered.content),
+      "Delayed announcement uses current season type and limits"
     );
     // Legacy missing lifecycle state and scheduled rollover with active game.
     await db.$runCommandRaw({
@@ -404,10 +413,46 @@ test("season concurrent bootstrap rollover deferral and stale closure", async ()
     );
     equal([ranked.number, ranked.type], [422, "RANKED"], "Ranked successor");
     check(
-      messages.some((m) => m.includes("Season 421")) &&
-        messages.some((m) => m.includes("Season 422")),
-      "Successor announcements delivered"
+      messages.some((m) => m.includes("Season 421 is now live - Relaxed!")) &&
+        messages.some((m) => m.includes("Season 422 is now live - Ranked!")),
+      "Both successors have their own delivered new-season announcement"
     );
+  } finally {
+    Channels.announcements = original;
+  }
+});
+
+test("restore exact previous season safely and permit its successor number to be reused", async () => {
+  GameInstance.getInstance().reset();
+  const latest = await db.season.findFirstOrThrow({ orderBy: { number: "desc" } });
+  const previous = await season(latest.number + 1);
+  const member = await player(99001);
+  const stats = await db.playerStats.create({
+    data: { playerId: member.id, seasonId: previous.id, elo: 1234, wins: 10 },
+  });
+  const original = Channels.announcements;
+  Channels.announcements = { send: async () => ({ id: "activation-message" }) } as any;
+  try {
+    const current = await SeasonService.closeActiveSeason("MANUAL", undefined, previous.id);
+    const request = await SeasonService.previewActivation(previous.number);
+    const unused = await db.playerStats.create({
+      data: { playerId: member.id, seasonId: current.id, wins: 1 },
+    });
+    await rejects(SeasonService.activate(request), /non-default/);
+    equal((await SeasonService.requireActiveSeason()).id, current.id, "Rejected activation retains current season");
+    await db.playerStats.update({ where: { id: unused.id }, data: { wins: 0 } });
+    const result = await SeasonService.activate(request);
+    equal([result.id, result.isActive, result.lifecycleState], [previous.id, true, "ACTIVE"], "Same previous season restored");
+    equal([result.gameLimit, result.monthLimit, result.firstRolloverAt, result.rolloverDeadline, result.closureReason, result.successorSeasonId, result.closedAt, result.titlesProcessedAt, result.recapProcessedAt], Array(9).fill(null), "Closure and automatic rollover state cleared");
+    equal(await db.playerStats.findUnique({ where: { id: stats.id } }), stats, "Original Elo and stats untouched");
+    equal(await db.season.count({ where: { id: current.id } }), 0, "Unused successor removed");
+    equal(await db.playerStats.count({ where: { seasonId: current.id } }), 0, "Only baseline rows removed");
+    equal(await db.seasonAnnouncement.count({ where: { seasonId: { in: [previous.id, current.id] } } }), 0, "Obsolete delivery records removed");
+    equal(await SeasonService.evaluateRollover(false), { closed: false, pending: false }, "No immediate rollover");
+    await rejects(SeasonService.activate(request), /preceding/);
+    const again = await SeasonService.closeActiveSeason("MANUAL", undefined, previous.id);
+    equal(again.number, current.number, "Next rollover reuses the removed season number");
+    await rejects(SeasonService.activate(request), /preceding/);
   } finally {
     Channels.announcements = original;
   }

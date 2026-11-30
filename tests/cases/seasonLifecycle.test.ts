@@ -807,9 +807,64 @@ test("season command exposes the organiser lifecycle surface", () => {
   const names = (json.options ?? []).map((option) => option.name).sort();
   assert(
     JSON.stringify(names) ===
-      JSON.stringify(["configure", "end", "start", "status", "view"]),
-    "Season command has view, status, configure, end, and start"
+      JSON.stringify(["activate", "configure", "end", "start", "status", "view"]),
+    "Season command includes confirmed activation"
   );
+});
+
+test("season activation captures the exact season pair and requires organiser confirmation", async () => {
+  const originalAuthorised = PermissionsUtil.isUserAuthorised;
+  const originalPreview = SeasonService.previewActivation;
+  const originalReply = DiscordUtil.replyWithMessage;
+  const originalRole = PermissionsUtil.hasRole;
+  const originalActivate = SeasonService.activate;
+  const request = { activeId: "seven", targetId: "six", number: 6 };
+  let authorised = false;
+  let previews = 0;
+  let activations = 0;
+  try {
+    PermissionsUtil.isUserAuthorised = async () => authorised;
+    PermissionsUtil.hasRole = () => true;
+    SeasonService.previewActivation = async (number) => {
+      assert(number === 6, "Exact number requested");
+      previews++;
+      return request;
+    };
+    (DiscordUtil as any).replyWithMessage = async () => ({ id: "activation" });
+    SeasonService.activate = async (value) => {
+      assert(value === request, "Confirmation passes captured season IDs");
+      activations++;
+      return { number: 6, type: SeasonType.RANKED } as any;
+    };
+    const command = new SeasonCommand();
+    const interaction = {
+      user: { id: "organiser" },
+      options: { getSubcommand: () => "activate", getInteger: () => 6 },
+    } as any;
+    await command.execute(interaction);
+    assert(previews === 0, "Unauthorised request does not reach service");
+    authorised = true;
+    await command.execute(interaction);
+    assert(Number(previews) === 1 && activations === 0, "Preview does not mutate");
+    const button = {
+      user: interaction.user,
+      guildId: "guild",
+      member: {},
+      message: { id: "activation" },
+      customId: "season-confirm",
+      update: async () => {},
+      editReply: async () => {},
+      reply: async () => {},
+    } as any;
+    await Promise.all([command.handleButtonPress(button), command.handleButtonPress(button)]);
+    assert(Number(activations) === 1, "Only one confirmation mutates");
+  } finally {
+    PermissionsUtil.isUserAuthorised = originalAuthorised;
+    PermissionsUtil.hasRole = originalRole;
+    SeasonService.previewActivation = originalPreview;
+    DiscordUtil.replyWithMessage = originalReply;
+    SeasonService.activate = originalActivate;
+  }
 });
 
 test("scripts command no longer exposes season-update", () => {

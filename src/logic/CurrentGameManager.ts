@@ -131,13 +131,12 @@ export class CurrentGameManager {
 
   public static scheduleClassBanTimers(): void {
     const game = this.getCurrentGame();
+    // Clear existing timers even if an announcement edit disables bans.
+    this.clearClassBanTimers();
     if (!game.startTime) return;
     const token = game.getLifecycleToken();
     if (typeof game.getClassBanLimit !== "function") return;
     if (game.getClassBanLimit() <= 0) return;
-
-    // Clear existing
-    this.clearClassBanTimers();
 
     const warningTime = new Date(game.startTime.getTime() - 60 * 1000);
     const now = Date.now();
@@ -151,26 +150,7 @@ export class CurrentGameManager {
         }
         try {
           if (game.getLifecycleToken() !== token) return;
-          const redCaptain = game.getCaptainOfTeam("RED");
-          const blueCaptain = game.getCaptainOfTeam("BLUE");
-          if (
-            redCaptain &&
-            game.getCaptainBanCount(redCaptain.discordSnowflake) < 1
-          ) {
-            await DiscordUtil.sendMessage(
-              "redTeamChat",
-              "**Last-minute reminder:** Red Captain has not banned a class yet. Use `/class ban <class>` before the game starts."
-            );
-          }
-          if (
-            blueCaptain &&
-            game.getCaptainBanCount(blueCaptain.discordSnowflake) < 1
-          ) {
-            await DiscordUtil.sendMessage(
-              "blueTeamChat",
-              "**Last-minute reminder:** Blue Captain has not banned a class yet. Use `/class ban <class>` before the game starts."
-            );
-          }
+          await this.sendClassBanReminders(game, true);
         } catch (e) {
           console.error("Error sending class ban reminders:", e);
         } finally { done(); }
@@ -193,6 +173,42 @@ export class CurrentGameManager {
         } finally { done(); }
       };
       this.classBanDeadlineTimeout = setTimeout(enforceClassBan, game.startTime.getTime() - now);
+    }
+  }
+
+  public static async sendClassBanReminders(
+    game: GameInstance,
+    lastMinute = false
+  ): Promise<void> {
+    const token = game.getLifecycleToken();
+    for (const team of [Team.RED, Team.BLUE] as const) {
+      if (
+        game.getLifecycleToken() !== token ||
+        !game.announced ||
+        game.isFinished ||
+        game.areClassBansAnnounced() ||
+        game.getClassBanLimit() <= 0 ||
+        game.getTotalCaptainBans() >= game.getClassBanLimit() ||
+        (game.startTime && Date.now() >= game.startTime.getTime())
+      ) {
+        return;
+      }
+      const captain = game.getCaptainOfTeam(team);
+      if (!captain) continue;
+      const id = captain.discordSnowflake;
+      if (game.isCaptainBanLocked(id) || game.hasCaptainReachedBanLimit(id)) {
+        continue;
+      }
+      const prefix = lastMinute
+        ? "**Last-minute reminder:**"
+        : "**Class ban reminder:**";
+      await DiscordUtil.sendMessage(
+        team === Team.RED ? "redTeamChat" : "blueTeamChat",
+        {
+          content: `${prefix} <@${id}>, use \`/class ban <class>\` to choose your class ban before the game starts.`,
+          allowedMentions: { parse: [], users: [id] },
+        }
+      );
     }
   }
 

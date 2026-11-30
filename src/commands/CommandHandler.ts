@@ -10,6 +10,7 @@ import AnnouncementCommand from "./AnnouncementCommand";
 import CaptainCommand from "./CaptainCommand";
 import IgnsCommand from "./IgnsCommand";
 import LeaderboardsCommand from "./LeaderboardsCommand";
+import HistoryCommand from "./HistoryCommand";
 import RegisterCommand from "./RegisterCommand";
 import StatsCommand from "./StatsCommand";
 import TeamCommand from "./TeamCommand";
@@ -79,6 +80,7 @@ export class CommandHandler {
   announcementCommand = new AnnouncementCommand();
   ignsCommand = new IgnsCommand();
   leaderboardsCommand = new LeaderboardsCommand();
+  historyCommand = new HistoryCommand();
   statsCommand = new StatsCommand();
   teamCommand = new TeamCommand();
   recoverGameCommand = new RecoverGameCommand(this.announcementCommand);
@@ -140,6 +142,7 @@ export class CommandHandler {
       this.announcementCommand,
       this.ignsCommand,
       this.leaderboardsCommand,
+      this.historyCommand,
       this.registerCommand,
       this.needCommand,
       this.statsCommand,
@@ -246,14 +249,15 @@ export class CommandHandler {
           interaction.isStringSelectMenu() ||
           interaction.isModalSubmit()) &&
         interaction.customId.startsWith("sign_");
-      // Valid leaderboard navigation has its own short, session-bound
+      // Valid leaderboard and history navigation have their own short, session-bound
       // throttle. Keep the generic limiter for slash commands and stale/foreign buttons.
-      const leaderboardNavigation =
+      const ownedNavigation =
         interaction.isButton() &&
-        this.leaderboardsCommand.isOwnedNavigation(interaction);
+        (this.leaderboardsCommand.isOwnedNavigation(interaction) ||
+          this.historyCommand.isOwnedNavigation(interaction));
       if (
         !signComponent &&
-        !leaderboardNavigation &&
+        !ownedNavigation &&
         !(await this.interactionGuard.checkRateLimit(interaction))
       ) {
         return;

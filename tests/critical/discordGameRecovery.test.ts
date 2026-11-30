@@ -75,6 +75,7 @@ test("discord recovery understands old and new announcement rating wording", () 
     }));
     assertEqual(result.doubleElo, c.double);
     assertEqual(result.relaxed, c.relaxed);
+    assertEqual(result.organiserNoElo, !c.relaxed && c.elo === "**Disabled**");
     assertEqual(result.map, null);
   }
 });

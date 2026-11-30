@@ -1,5 +1,5 @@
 import { test } from "../framework/test";
-import { assert } from "../framework/assert";
+import { assert, assertEqual } from "../framework/assert";
 import { CurrentGameManager } from "../../src/logic/CurrentGameManager";
 import { DiscordUtil } from "../../src/util/DiscordUtil";
 import { createChatInputInteraction, FakeGuild, FakeGuildMember } from "../framework/mocks";
@@ -784,6 +784,7 @@ fastTest("Class-ban 1m reminders and deadline summary", async () => {
   const base = Date.now();
   const game = CurrentGameManager.getCurrentGame();
   game.reset();
+  game.announced = true;
   game.setClassBanLimit(2); // one per captain
   // Set captains so reminder targets exist
   const redP = {
@@ -820,16 +821,34 @@ fastTest("Class-ban 1m reminders and deadline summary", async () => {
     });
     const redReminder = sent.find(
       (s) =>
-        s.channelKey === "redTeamChat" && /reminder/i.test(String(s.content))
+        s.channelKey === "redTeamChat" &&
+        /last-minute reminder/i.test(s.content?.content)
     );
     const blueReminder = sent.find(
       (s) =>
-        s.channelKey === "blueTeamChat" && /reminder/i.test(String(s.content))
+        s.channelKey === "blueTeamChat" &&
+        /last-minute reminder/i.test(s.content?.content)
     );
     assert(
       !!redReminder && !!blueReminder,
       "Should send last-minute class-ban reminders to both teams"
     );
+    for (const [reminder, id] of [[redReminder, "R1"], [blueReminder, "B1"]]) {
+      assert(
+        reminder.content.content.includes(`<@${id}>`),
+        "Mentions own captain"
+      );
+      assertEqual(
+        reminder.content.allowedMentions.users.join(","),
+        id,
+        "Only own captain can be pinged"
+      );
+      assertEqual(
+        reminder.content.allowedMentions.parse.length,
+        0,
+        "No broad mention parsing"
+      );
+    }
   } finally {
     (Date as any).now = origNow;
   }
@@ -861,6 +880,72 @@ fastTest("Class-ban 1m reminders and deadline summary", async () => {
   } finally {
     (DiscordUtil as any).sendMessage = origSend;
     (Date as any).now = origNow;
+  }
+});
+
+test("Class-ban planning reminders only ping eligible captains", async () => {
+  const game = CurrentGameManager.getCurrentGame();
+  const originalSend = DiscordUtil.sendMessage;
+  const sent: { channel: string; content: any }[] = [];
+  (DiscordUtil as any).sendMessage = async (channel: string, content: any) => {
+    sent.push({ channel, content });
+  };
+  try {
+    game.reset();
+    game.announced = true;
+    game.startTime = new Date(Date.now() + 600_000);
+    game.setClassBanLimit(4);
+    game.teams.RED.push({ discordSnowflake: "R1", captain: true } as any);
+    game.teams.BLUE.push({ discordSnowflake: "B1", captain: true } as any);
+    game.markCaptainHasBanned("R1");
+    game.markCaptainHasBanned("B1");
+    game.markCaptainHasBanned("B1");
+
+    await CurrentGameManager.sendClassBanReminders(game);
+    assertEqual(sent.length, 1, "Only captain with unused quota is reminded");
+    assertEqual(sent[0].channel, "redTeamChat", "Reminder stays in own team chat");
+    assert(
+      sent[0].content.content.includes("<@R1>"),
+      "Planning prompt mentions captain"
+    );
+    assert(sent[0].content.content.includes("/class ban"), "Includes command");
+    assertEqual(
+      sent[0].content.allowedMentions.users.join(","),
+      "R1",
+      "Restricts mention"
+    );
+
+    sent.length = 0;
+    game.lockCaptainBan("R1");
+    await CurrentGameManager.sendClassBanReminders(game, true);
+    assertEqual(
+      sent.length,
+      0,
+      "Locked and completed captains are not reminded"
+    );
+
+    game.resetCaptainBans();
+    game.setClassBanLimit(0);
+    await CurrentGameManager.sendClassBanReminders(game);
+    assertEqual(sent.length, 0, "Disabled bans are not reminded");
+
+    game.setClassBanLimit(2);
+    game.teams.BLUE.length = 0;
+    await CurrentGameManager.sendClassBanReminders(game);
+    assertEqual(sent.length, 1, "Missing captain is skipped");
+
+    sent.length = 0;
+    game.startTime = new Date(Date.now() - 1000);
+    await CurrentGameManager.sendClassBanReminders(game);
+    assertEqual(sent.length, 0, "Expired ban window is not reminded");
+
+    game.startTime = new Date(Date.now() + 600_000);
+    game.markClassBansAnnounced();
+    await CurrentGameManager.sendClassBanReminders(game);
+    assertEqual(sent.length, 0, "Announced bans are not reminded");
+  } finally {
+    DiscordUtil.sendMessage = originalSend;
+    game.reset();
   }
 });
 

@@ -225,8 +225,8 @@ export default class NeedCommand implements Command {
         `${r.team} request filled by ${escapeText(p.ignUsed ?? i.user.username)}.`
       );
       await i.editReply(`You joined ${r.team}.`);
+      const captain = g.getCaptainOfTeam(r.team);
       try {
-        const captain = g.getCaptainOfTeam(r.team);
         await (
           r.team === "RED" ? Channels.redTeamChat : Channels.blueTeamChat
         ).send({
@@ -239,6 +239,10 @@ export default class NeedCommand implements Command {
             ],
           },
         });
+      } catch (e) {
+        console.warn("Need team notification failed after assignment", e);
+      }
+      try {
         if (captain)
           await this.plans.handleRosterUpdate({
             captainId: captain.discordSnowflake,

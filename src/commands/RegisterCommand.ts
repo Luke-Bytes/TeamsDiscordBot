@@ -2,6 +2,15 @@ import {
   SlashCommandBuilder,
   ChatInputCommandInteraction,
   MessageFlags,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonInteraction,
+  ButtonStyle,
+  ModalBuilder,
+  ModalSubmitInteraction,
+  TextInputBuilder,
+  TextInputStyle,
+  User,
 } from "discord.js";
 import { Command } from "./CommandInterface.js";
 import { PermissionsUtil } from "../util/PermissionsUtil.js";
@@ -11,16 +20,37 @@ import { RegistrationIdentity } from "../database/RegistrationIdentity";
 import { fetchGuildMember } from "../util/DiscordFailures";
 import TeamCommand from "../commands/TeamCommand";
 import { DraftTeamPickingSession } from "../logic/teams/DraftTeamPickingSession";
-import { escapeText } from "../util/Utils";
+import { escapeText, withTimeout } from "../util/Utils";
 import { PrismaUtils } from "../util/PrismaUtils";
 import { syncRegistrationNickname } from "../util/AutoNickname";
 import { deliverScenarioRegistrationPrompt } from "../logic/scenarios/ScenarioPromptDelivery";
+
+const REGISTER_BUTTON = "fw-register:";
+const REGISTER_MODAL = "fw-register-ign:";
+const IGN_FIELD = "ign";
+
+type RegistrationInteraction =
+  | ChatInputCommandInteraction
+  | ButtonInteraction
+  | ModalSubmitInteraction;
+
+export function registrationButton(
+  gameToken: string
+): ActionRowBuilder<ButtonBuilder> {
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(REGISTER_BUTTON + gameToken)
+      .setLabel("Register")
+      .setStyle(ButtonStyle.Success)
+  );
+}
 
 export default class RegisterCommand implements Command {
   public data: SlashCommandBuilder;
   public name = "register";
   public description = "Register for friendly war!";
-  public buttonIds: string[] = [];
+  public buttonIds = [REGISTER_BUTTON];
+  public modalIds = [REGISTER_MODAL];
   private readonly teamCommand: TeamCommand;
 
   constructor(teamCommand: TeamCommand) {
@@ -43,29 +73,116 @@ export default class RegisterCommand implements Command {
   }
 
   async execute(interaction: ChatInputCommandInteraction): Promise<void> {
-    if (!PermissionsUtil.isChannel(interaction, "registration")) {
+    await this.register(
+      interaction,
+      interaction.options.getString("ingamename"),
+      interaction.options.getUser("discorduser") || interaction.user
+    );
+  }
+
+  async handleButtonPress(interaction: ButtonInteraction): Promise<void> {
+    const token = interaction.customId.slice(REGISTER_BUTTON.length);
+    if (!(await this.checkRegistrationContext(interaction, token))) return;
+    const game = CurrentGameManager.getCurrentGame();
+    if (game.getPlayers().some((p) => p.discordSnowflake === interaction.user.id)) {
       await interaction.reply({
-        content: "You can only register in the registration channel.",
+        content: "You have already registered for the announced game!",
         flags: MessageFlags.Ephemeral,
       });
       return;
     }
 
+    // A modal must be the initial response; leave time to acknowledge Discord.
+    let player;
+    try {
+      player = await withTimeout(
+        prismaClient.player.byDiscordSnowflake(interaction.user.id),
+        1500
+      );
+    } catch {
+      await interaction.reply({
+        content: "Unable to check your saved Minecraft account right now. Please try again or use /register.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    if (!(await this.checkRegistrationContext(interaction, token))) return;
+    if (player?.primaryMinecraftAccount) {
+      await this.register(interaction, null, interaction.user, token);
+      return;
+    }
+
+    await interaction.showModal(
+      new ModalBuilder()
+        .setCustomId(REGISTER_MODAL + token)
+        .setTitle("Register for Friendly Wars")
+        .addComponents(
+          new ActionRowBuilder<TextInputBuilder>().addComponents(
+            new TextInputBuilder()
+              .setCustomId(IGN_FIELD)
+              .setLabel("Minecraft in-game name (IGN)")
+              .setStyle(TextInputStyle.Short)
+              .setRequired(true)
+              .setMaxLength(16)
+          )
+        )
+    );
+  }
+
+  async handleModalSubmit(interaction: ModalSubmitInteraction): Promise<void> {
+    await this.register(
+      interaction,
+      interaction.fields.getTextInputValue(IGN_FIELD).trim(),
+      interaction.user,
+      interaction.customId.slice(REGISTER_MODAL.length)
+    );
+  }
+
+  private async checkRegistrationContext(
+    interaction: RegistrationInteraction,
+    expectedToken?: string
+  ): Promise<boolean> {
+    if (!PermissionsUtil.isChannel({ channelId: interaction.channelId ?? undefined }, "registration")) {
+      await interaction.reply({
+        content: "You can only register in the registration channel.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return false;
+    }
+
     const game = CurrentGameManager.getCurrentGame();
+    if (
+      expectedToken !== undefined &&
+      game.getLifecycleToken() !== expectedToken
+    ) {
+      await interaction.reply({
+        content: "This announcement is no longer active. Please use the latest announcement or /register.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return false;
+    }
     if (!game.announced) {
       await interaction.reply({
         content: "No game has been announced yet!",
         flags: MessageFlags.Ephemeral,
       });
-      return;
+      return false;
     }
+    return true;
+  }
 
-    const gameToken = game.getLifecycleToken();
-    await interaction.deferReply();
+  private async register(
+    interaction: RegistrationInteraction,
+    inGameNameOption: string | null,
+    targetUser: User,
+    expectedToken?: string
+  ): Promise<void> {
+    const game = CurrentGameManager.getCurrentGame();
+    const gameToken = expectedToken ?? game.getLifecycleToken();
+    if (!(await this.checkRegistrationContext(interaction, gameToken))) return;
+    if (expectedToken === undefined) await interaction.deferReply();
+    else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
-    const inGameNameOption = interaction.options.getString("ingamename");
-    const targetUser =
-      interaction.options.getUser("discorduser") || interaction.user;
     const discordUserId = targetUser.id;
     const discordUserName = targetUser.username;
     const safeDiscordUserName = escapeText(discordUserName);
@@ -73,7 +190,7 @@ export default class RegisterCommand implements Command {
     const member = interaction.guild?.members.cache.get(interaction.user.id);
     if (
       !PermissionsUtil.hasRole(member, "organiserRole") &&
-      !PermissionsUtil.isSameUser(interaction, targetUser.id)
+      interaction.user.id !== targetUser.id
     ) {
       await interaction.editReply({
         content: "You do not have permission to register other users.",
@@ -225,13 +342,13 @@ export default class RegisterCommand implements Command {
     const shouldNudgeIgn =
       Boolean(inGameNameOption) &&
       hasStoredIgn &&
-      PermissionsUtil.isSameUser(interaction, targetUser.id);
+      interaction.user.id === targetUser.id;
     const ignNudge = shouldNudgeIgn
       ? " You don't need to type your IGN next time."
       : "";
 
     if (this.teamCommand.isTeamPickingSessionActive()) {
-      if (PermissionsUtil.isSameUser(interaction, targetUser.id)) {
+      if (interaction.user.id === targetUser.id) {
         await interaction.editReply({
           content: `You have successfully registered as \`${resolvedUsername}\` but please note this is a late sign-up as team picking is currently ongoing. You may be unable to play.${ignNudge}${nicknameNote}`,
         });
@@ -245,7 +362,7 @@ export default class RegisterCommand implements Command {
     }
 
     if (CurrentGameManager.getCurrentGame().teamsDecidedBy !== null) {
-      if (PermissionsUtil.isSameUser(interaction, targetUser.id)) {
+      if (interaction.user.id === targetUser.id) {
         await interaction.editReply({
           content: `You have successfully registered as \`${resolvedUsername}\` but please note this is a late sign-up as team picking has been completed. You may be unable to play.${ignNudge}${nicknameNote}`,
         });
@@ -264,7 +381,7 @@ export default class RegisterCommand implements Command {
         : " The captain election has already reached its voting or review stage; late registrations may require organiser review."
       : "";
     // success messages
-    if (PermissionsUtil.isSameUser(interaction, targetUser.id)) {
+    if (interaction.user.id === targetUser.id) {
       await interaction.editReply({
         content: `You have successfully registered as \`${resolvedUsername}\`!${ignNudge}${nicknameNote}${electionNote}`,
       });

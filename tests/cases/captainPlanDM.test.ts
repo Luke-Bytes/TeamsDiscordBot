@@ -2,6 +2,7 @@ import { test } from "../framework/test";
 import { assert } from "../framework/assert";
 import CaptainPlanDMManager from "../../src/logic/CaptainPlanDMManager";
 import { MessageSafetyUtil } from "../../src/util/MessageSafetyUtil";
+import { DiscordUtil } from "../../src/util/DiscordUtil";
 import { ButtonInteraction, Client, Message, User } from "discord.js";
 
 function createFakeUser(id: string, dmLog: any[]): User {
@@ -90,6 +91,85 @@ function createTransport(
     return true;
   };
 }
+
+test("CaptainPlanDMManager sends instructions and a standalone copyable template in order", async () => {
+  const dmLog: any[] = [];
+  const user = createFakeUser("cap-template", dmLog);
+  const manager = new CaptainPlanDMManager();
+  const teamList = "_Alice_ = \nBob = ";
+  await manager.startForCaptain({
+    client: createFakeClient(user),
+    captainId: user.id,
+    team: "RED",
+    teamList,
+    members: [
+      { id: user.id, ign: "_Alice_" },
+      { id: "bob", ign: "Bob" },
+    ],
+  });
+
+  assert(dmLog.length === 2, "Captain should receive exactly two DMs");
+  const intro = dmLog[0].content;
+  assert(
+    intro.includes("Copy the entire next message") &&
+      intro.includes("**Map:") &&
+      intro.includes("**Class Bans:") &&
+      intro.includes("preview") &&
+      !intro.includes("```"),
+    "First DM should contain context and instructions only"
+  );
+  const template = `**Mid Blocks Plan**\n\`\`\`\n${teamList}\n\`\`\`\n**Game Plan**\n\`\`\`\n${teamList}\n\`\`\``;
+  assert(
+    dmLog[1].content === template,
+    "Second DM should contain only both fenced plans"
+  );
+
+  const filled = template.replace(/_Alice_ = /g, "_Alice_ = defend");
+  assert(
+    await manager.handleDM(createDM(user, filled)),
+    "Copied plan should be accepted"
+  );
+  assert(
+    dmLog[2].content.includes(filled),
+    "Preview should preserve the copied formatting"
+  );
+  assert(dmLog[2].components?.length === 1, "Preview should offer confirmation");
+});
+
+test("CaptainPlanDMManager reports a failed second DM", async () => {
+  const dmLog: any[] = [];
+  const user = createFakeUser("cap-failed-template", dmLog);
+  const send = user.send.bind(user);
+  user.send = async (payload) => {
+    if (dmLog.length) throw new Error("DM unavailable");
+    return send(payload);
+  };
+  const manager = new CaptainPlanDMManager();
+  const originalSendMessage = DiscordUtil.sendMessage;
+  const warnings: string[] = [];
+  DiscordUtil.sendMessage = async (channel, content) => {
+    warnings.push(`${channel}: ${content}`);
+  };
+  try {
+    await manager.startForCaptain({
+      client: createFakeClient(user),
+      captainId: user.id,
+      team: "BLUE",
+      teamList: "Alice = ",
+      members: [{ id: user.id, ign: "Alice" }],
+    });
+    assert(
+      warnings.length === 1 && warnings[0].includes("blueTeamChat: **FAILED**"),
+      "Partial delivery should trigger the existing team-chat fallback"
+    );
+    assert(
+      manager.hasPendingSession(user.id),
+      "Captain can still submit a plan manually"
+    );
+  } finally {
+    DiscordUtil.sendMessage = originalSendMessage;
+  }
+});
 
 test("CaptainPlanDMManager rejects empty or low-effort plans", async () => {
   const dmLog: any[] = [];
@@ -272,16 +352,58 @@ test("CaptainPlanDMManager prompts for late joiners and can send only to them", 
     `Captain should receive late joiner prompt (log: ${JSON.stringify(dmLog["cap-late"])})`
   );
 
+  assert(
+    deliveries["p-late"]?.length === 1 &&
+      deliveries["p-late"][0].includes("Initial coordinated push plan."),
+    "Late joiner should immediately receive the confirmed plan"
+  );
   await manager.handleDM(
     createDM(directory["cap-late"], "Updated plan for new member", 1)
   );
-  await manager.__testSendLate("cap-late");
+  const nextRoster = {
+    captainId: "cap-late",
+    team: "BLUE" as const,
+    members: [
+      { id: "cap-late", ign: "Alpha" },
+      { id: "p10", ign: "Beta" },
+      { id: "p-late", ign: "Gamma" },
+      { id: "p-later", ign: "Delta" },
+    ],
+    newJoiners: [{ id: "p-later", ign: "Delta" }],
+    client,
+  };
+  await manager.handleRosterUpdate(nextRoster);
+  await manager.handleRosterUpdate(nextRoster);
+  assert(
+    deliveries["p-later"]?.length === 1 &&
+      deliveries["p-later"][0].includes("Initial coordinated push plan."),
+    "Duplicate roster notifications must not resend or expose unconfirmed revisions"
+  );
+  await manager.handleButtonPress({
+    ...initialConfirm,
+    customId: "plan-confirm-new:cap-late",
+  } as ButtonInteraction);
+  assert(
+    deliveries["p-later"]?.length === 2 &&
+      deliveries["p-later"][1].includes("Updated plan for new member"),
+    "The revised plan should only be sent after confirmation"
+  );
+  await manager.handleRosterUpdate({
+    ...nextRoster,
+    members: [...nextRoster.members, { id: "p-latest", ign: "Echo" }],
+    newJoiners: [{ id: "p-latest", ign: "Echo" }],
+  });
+  assert(
+    deliveries["p-latest"]?.length === 1 &&
+      deliveries["p-latest"][0].includes("Updated plan for new member"),
+    "Future joiners should get the latest confirmed plan"
+  );
 
   const lateCount = deliveries["p-late"]?.length ?? 0;
   const existingCount = deliveries["p10"]?.length ?? 0;
   assert(
-    lateCount === 1,
-    `Late joiner should receive the plan once (got ${lateCount}, log: ${JSON.stringify(deliveries["p-late"])})`
+    lateCount === 2 && deliveries["p-late"][1].includes("Updated plan for new member"),
+    "Late joiner should receive the original and the confirmed revision"
   );
   assert(
     existingCount === 1,
@@ -319,7 +441,12 @@ test("CaptainPlanDMManager coalesces multiple late joiners into one prompt", asy
       1
     )
   );
-  await manager.__testSendAll("cap-multi");
+  await manager.handleButtonPress({
+    customId: "plan-confirm:cap-multi",
+    client,
+    deferUpdate: async () => {},
+    editReply: async () => {},
+  } as unknown as ButtonInteraction);
 
   await manager.handleRosterUpdate({
     captainId: "cap-multi",
@@ -346,13 +473,41 @@ test("CaptainPlanDMManager coalesces multiple late joiners into one prompt", asy
     client,
   });
 
+  const captainLog = dmLog["cap-multi"];
+  const lateMessages = captainLog.sent.slice(-2);
+  assert(
+    lateMessages[0].includes("New teammate(s)") &&
+      !lateMessages[0].includes("```"),
+    "Late instructions should be separate from the template"
+  );
+  assert(
+    lateMessages[1].startsWith("**Mid Blocks Plan**") &&
+      lateMessages[1].includes("Gamma = "),
+    "Late template should be a standalone copyable message"
+  );
+  assert(
+    captainLog.sent.length === 5,
+    "Second late joiner should not send another pair"
+  );
+  assert(captainLog.edits.length === 2, "Both late messages should be updated");
+  assert(
+    captainLog.edits[0].includes("Gamma, Delta"),
+    "Instructions should identify all pending joiners"
+  );
+  assert(
+    captainLog.edits[1].includes("Gamma = \nDelta = "),
+    "Template should include both new joiners"
+  );
+
   await manager.handleDM(createDM(directory["cap-multi"], "Late plan.", 1));
   await manager.__testSendLate("cap-multi");
 
   assert(
-    (deliveries["p-late-a"]?.length ?? 0) === 1 &&
-      (deliveries["p-late-b"]?.length ?? 0) === 1,
-    `Both late joiners should receive the plan once (logs A:${JSON.stringify(deliveries["p-late-a"])} B:${JSON.stringify(deliveries["p-late-b"])})`
+    (deliveries["p-late-a"]?.length ?? 0) === 2 &&
+      (deliveries["p-late-b"]?.length ?? 0) === 2 &&
+      deliveries["p-late-a"][0].includes("Initial coordinated plan for everyone.") &&
+      deliveries["p-late-b"][0].includes("Initial coordinated plan for everyone."),
+    "Both late joiners should receive the original plan and the requested update"
   );
   assert(
     (deliveries["p20"]?.length ?? 0) === 1,

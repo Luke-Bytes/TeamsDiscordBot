@@ -6,7 +6,7 @@ import { GameInstance } from "../../src/database/GameInstance";
 import { prismaClient } from "../../src/database/prismaClient";
 import { RegistrationIdentity } from "../../src/database/RegistrationIdentity";
 import { EventService } from "../../src/logic/EventService";
-import RegisterCommand from "../../src/commands/RegisterCommand";
+import RegisterCommand, { registrationButton } from "../../src/commands/RegisterCommand";
 import MassRegisterCommand from "../../src/commands/MassRegisterCommand";
 import TeamCommand from "../../src/commands/TeamCommand";
 import { GuildMembership } from "../../src/logic/GuildMembership";
@@ -299,6 +299,71 @@ test("registration preparation reduces calls and protects ownership, moderation,
     assertEqual(forwards, 0, "Stored UUID needs no forward lookup");
     assertEqual(profiles, 1, "Current nickname preference is always read");
     assert(strict && hooks === 1 && forced === 2, "Strict identity, scenario hook and both membership checks preserved");
+
+    const buttonId = () => {
+      const button = registrationButton(game.getLifecycleToken()).toJSON().components[0];
+      if (!("custom_id" in button)) throw new Error("Expected an interactive button");
+      return button.custom_id;
+    };
+    const component = (id: string, customId: string) => {
+      if (!guild.members.cache.get(id)) guild.addMember(new FakeGuildMember(id));
+      const interaction = createChatInputInteraction(id, {
+        guild, channelId: ConfigManager.getConfig().channels.registration,
+      });
+      let modal: any;
+      return {
+        interaction: Object.assign(interaction, {
+          customId,
+          showModal: async (builder: any) => { modal = builder.toJSON(); },
+        }),
+        getModal: () => modal,
+        message: () => String(interaction.replies.at(-1)?.payload?.content),
+      };
+    };
+
+    reset();
+    rows.set("button-returning", record("button-returning"));
+    const returning = component("button-returning", buttonId());
+    await command.handleButtonPress(returning.interaction as any);
+    assert(/successfully registered/.test(returning.message()), "Register button uses saved account");
+    assert(!returning.getModal(), "Returning player is not prompted");
+    assertEqual(game.getPlayers().length, 1, "Button commits a single player");
+    const duplicate = component("button-returning", buttonId());
+    await command.handleButtonPress(duplicate.interaction as any);
+    assert(/already registered/.test(duplicate.message()), "Duplicate button click is rejected");
+
+    reset();
+    const first = component("button-new", buttonId());
+    await command.handleButtonPress(first.interaction as any);
+    const modal = first.getModal();
+    assert(modal && !first.interaction.deferred, "New player gets an immediate IGN modal");
+    assertEqual(modal.components[0].components[0].custom_id, "ign", "Modal requests IGN");
+    assertEqual(game.getPlayers().length, 0, "Opening a modal does not register a player");
+    const submit = component("button-new", modal.custom_id);
+    await command.handleModalSubmit(Object.assign(submit.interaction, {
+      fields: { getTextInputValue: () => "CurrentName" },
+    }) as any);
+    assert(/successfully registered/.test(submit.message()), "Modal submission registers verified IGN");
+    assertEqual(game.getPlayers()[0].discordSnowflake, "button-new", "Modal registers only the submitter");
+
+    reset();
+    const stale = component("stale", first.interaction.customId);
+    await command.handleButtonPress(stale.interaction as any);
+    assert(/no longer active/.test(stale.message()), "Old announcement button rejected");
+    const staleModal = component("button-new", modal.custom_id);
+    await command.handleModalSubmit(Object.assign(staleModal.interaction, {
+      fields: { getTextInputValue: () => "CurrentName" },
+    }) as any);
+    assert(/no longer active/.test(staleModal.message()), "Old modal rejected after game changes");
+    assertEqual(reads + game.getPlayers().length, 0, "Stale interactions cannot look up or register players");
+
+    reset();
+    rows.set("button-banned", record("button-banned"));
+    activeBan = true;
+    const bannedButton = component("button-banned", buttonId());
+    await command.handleButtonPress(bannedButton.interaction as any);
+    assert(/currently banned/.test(bannedButton.message()), "Button enforces registration punishments");
+    assertEqual(game.getPlayers().length, 0, "Banned user not registered through button");
 
     reset();
     rows.set("rename", record("rename", uuid, "OldName"));

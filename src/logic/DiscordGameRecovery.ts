@@ -23,6 +23,7 @@ export type RecoveryOptions = {
   bannedClasses?: string;
   modifiers?: string;
   doubleElo?: "yes" | "no";
+  organiserNoElo?: boolean;
   organiser?: string;
   host?: string;
   selectionMethod?: GameInstance["teamsDecidedBy"];
@@ -40,6 +41,7 @@ type Announcement = {
   bans: AnniClass[] | null;
   modifiers: { category: string; name: string }[] | null;
   doubleElo: boolean;
+  organiserNoElo: boolean;
   relaxed: boolean;
   organiser?: string;
   host?: string;
@@ -62,6 +64,7 @@ export type RecoveryProposal = {
   bannedClasses: AnniClass[];
   modifiers: { category: string; name: string }[];
   doubleElo: boolean;
+  organiserNoElo: boolean;
   relaxed: boolean;
   phase: RecoveryPhase;
   /** Discord /game end is not a persisted match; keep its post-game state. */
@@ -311,10 +314,11 @@ export function parseAnnouncement(
   const nameMatch = /^Organised by (.*?)(?: - Hosted by (.*))?$/.exec(footer);
   const hostMatch = /^Hosted by (.*)$/.exec(footer);
   const description = embed.description ?? "";
-  const relaxed = /Relaxed season/i.test(description);
   const elo = field("ELO")?.replace(/\*/g, "").trim() ?? "";
+  const relaxed = /Relaxed season/i.test(description) || /Relaxed season/i.test(elo);
   // Older announcements mention Double Elo even when it is unavailable in a Relaxed season.
-  const doubleElo = !relaxed && !/^Disabled\b/i.test(elo) &&
+  const organiserNoElo = !relaxed && /^Disabled\b/i.test(elo);
+  const doubleElo = !relaxed && !organiserNoElo &&
     (/Double Elo/i.test(elo) || /Double Elo/i.test(description));
   return {
     startTime,
@@ -322,6 +326,7 @@ export function parseAnnouncement(
     bans: bansRaw ? parseBans(bansRaw) : null,
     modifiers: modifierRaw ? parseModifiers(modifierRaw) : null,
     doubleElo,
+    organiserNoElo,
     relaxed,
     organiser: nameMatch?.[1],
     host: nameMatch?.[2] ?? hostMatch?.[1],
@@ -713,7 +718,7 @@ export async function buildDiscordRecovery(
     throw new Error("Modifiers are unknown. Supply modifiers (or 'none').");
   if (!announcement && !options.doubleElo)
     throw new Error("Double ELO is unknown. Supply double_elo yes/no.");
-  const doubleElo = options.doubleElo
+  const requestedDoubleElo = options.doubleElo
     ? options.doubleElo === "yes"
     : (announcement?.doubleElo ?? false);
   const season = await SeasonService.requireActiveSeason();
@@ -781,6 +786,31 @@ export async function buildDiscordRecovery(
         (nextAnnouncementTime === undefined ||
           msg.createdTimestamp < nextAnnouncementTime)
     );
+  const explicitNoEloNotice =
+    options.phase === "started" &&
+    laterGameHistory(feedHistory).some(
+      (msg) =>
+        msg.author.id === guild.client.user?.id &&
+        msg.content === "This is a **No Elo game**."
+    );
+  const organiserNoElo =
+    options.organiserNoElo === true ||
+    announcement?.organiserNoElo === true ||
+    explicitNoEloNotice;
+  if (organiserNoElo && options.doubleElo === "yes") {
+    throw new Error("No Elo and Double Elo cannot be enabled together.");
+  }
+  const doubleElo = requestedDoubleElo && !organiserNoElo && !relaxed;
+  if (
+    !announcement &&
+    options.organiserNoElo === undefined &&
+    !explicitNoEloNotice &&
+    !relaxed
+  ) {
+    warnings.push(
+      "No Elo selection is unverified; set no_elo if the organiser selected an unrated game."
+    );
+  }
   const endSignals = postGameSignals([
     ...laterGameHistory(feedHistory),
     ...laterGameHistory(pickingHistory),
@@ -1074,7 +1104,7 @@ export async function buildDiscordRecovery(
           ? "BLUE"
           : null;
     const match =
-      /^Your MVP vote for (.+?) has been recorded! Enjoy \+1 elo as a thank you for voting 🙂$/.exec(
+      /^Your MVP vote for (.+?) has been recorded! (?:Enjoy \+1 elo as a thank you for voting 🙂|You'll receive \+1 Elo for voting 🙂|Thanks for voting 🙂)$/.exec(
         msg.content.trim()
       );
     const targetName = match?.[1].replace(/\\_/g, "_");
@@ -1266,6 +1296,7 @@ export async function buildDiscordRecovery(
     bans,
     modifiers,
     doubleElo,
+    organiserNoElo,
     relaxed,
     phase: options.phase,
     recoveredEndTime: recoveredEndTime?.toISOString(),
@@ -1350,6 +1381,7 @@ export async function buildDiscordRecovery(
     bannedClasses: bans,
     modifiers,
     doubleElo,
+    organiserNoElo,
     relaxed,
     phase: options.phase,
     recoveredEndTime,
@@ -1386,6 +1418,7 @@ export function validateDiscordRecoveryRepair(
       game.announcementMessage?.channelId ||
     proposal.map !== game.settings.map ||
     proposal.teamsDecidedBy !== game.teamsDecidedBy ||
+    proposal.organiserNoElo !== game.organiserNoElo ||
     (proposal.doubleElo && !proposal.relaxed) !== game.isDoubleElo ||
     JSON.stringify(proposal.bannedClasses) !==
       JSON.stringify(game.settings.organiserBannedClasses) ||
@@ -1502,10 +1535,14 @@ export function installDiscordRecovery(proposal: RecoveryProposal): void {
   game.teams = proposal.teams;
   game.lateSignups = new Set(proposal.lateSignups);
   game.teamsDecidedBy = proposal.teamsDecidedBy;
-  game.isDoubleElo = proposal.doubleElo && !proposal.relaxed;
+  game.organiserNoElo = proposal.organiserNoElo;
+  game.isDoubleElo =
+    proposal.doubleElo && !proposal.relaxed && !proposal.organiserNoElo;
   game.isRelaxedSeason = proposal.relaxed;
   game.noElo =
-    proposal.phase === "started" && game.shouldBeNoEloForPlayerCount();
+    game.organiserNoElo ||
+    game.isRelaxedSeason ||
+    (proposal.phase === "started" && game.shouldBeNoEloForPlayerCount());
   game.modifierMode = "custom";
   game.redTeamPlan = proposal.redPlan;
   game.blueTeamPlan = proposal.bluePlan;

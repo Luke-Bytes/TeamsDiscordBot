@@ -18,6 +18,7 @@ import { Command } from "./CommandInterface.js";
 import { ConfigManager } from "../ConfigManager";
 import { PermissionsUtil } from "../util/PermissionsUtil";
 import { GameInstance } from "../database/GameInstance";
+import { CurrentGameManager } from "../logic/CurrentGameManager";
 import { cleanUpAfterGame } from "../logic/GameEndCleanUp";
 import { MatchRecoveryGate } from "../logic/MatchRecoveryGate";
 import { formatGameDiagnostics } from "../logic/GameDiagnostics";
@@ -80,7 +81,7 @@ export default class GameCommand implements Command {
     .addSubcommand((sub) =>
       sub
         .setName("shutdown")
-        .setDescription("Complete the game and calculate elo")
+        .setDescription("Save the game results and clean up")
     )
     .addSubcommandGroup((group) =>
       group.setName("scenario").setDescription("Friendly Wars scenarios")
@@ -535,7 +536,7 @@ export default class GameCommand implements Command {
         gameInstance.isRestarting = true;
         try {
           await interaction.reply(
-            gameInstance.noElo || gameInstance.isRelaxedSeason
+            gameInstance.noElo || gameInstance.organiserNoElo || gameInstance.isRelaxedSeason
               ? "Game ended! No Elo changes this game."
               : "Game ended! Calculating Elo and cleaning up channels."
           );
@@ -687,17 +688,7 @@ export default class GameCommand implements Command {
       `**Mid Blocks Plan**\n\`\`\`\n${blueNamesFormatted}\n\`\`\`\n**Game Plan**\n\`\`\`\n${blueNamesFormatted}\n\`\`\``
     );
 
-    if (gameInstance.getClassBanLimit() !== 0) {
-      await DiscordUtil.sendMessage(
-        "redTeamChat",
-        `**Captain:** Use \`/class ban\` to choose your class ban.`
-      );
-
-      await DiscordUtil.sendMessage(
-        "blueTeamChat",
-        `**Captain:** Use \`/class ban\` to choose your class ban.`
-      );
-    }
+    await CurrentGameManager.sendClassBanReminders(gameInstance);
 
     if (gameInstance.pickOtherTeamsSupportRoles) {
       await DiscordUtil.sendMessage(
@@ -758,6 +749,18 @@ export default class GameCommand implements Command {
     if (interaction.customId === GAME_START_BUTTON_ID ||
         interaction.customId.startsWith(`${GAME_START_BUTTON_ID}:`)) {
       await this.handleStartButton(interaction);
+      return;
+    }
+    // Confirmations and roster changes must agree on which plan and recipients
+    // are current. Acknowledge the button before waiting for the roster lock.
+    if (interaction.customId.startsWith("plan-confirm") && TeamCommand.instance) {
+      const token = GameInstance.getInstance().getLifecycleToken();
+      await interaction.deferUpdate().catch(() => {});
+      await TeamCommand.instance.runRosterOperation(async () => {
+        if (GameInstance.getInstance().getLifecycleToken() === token) {
+          await this.captainPlanDMManager.handleButtonPress(interaction);
+        }
+      });
       return;
     }
     await this.captainPlanDMManager.handleButtonPress(interaction);

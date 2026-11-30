@@ -208,6 +208,20 @@ function fixture() {
   ];
 }
 
+test("Tier dossiers exclude explicitly unrated Double Elo games but retain legacy games", () => {
+  const data = fixture();
+  const original = find(buildAllSeasonTierDossiers(data), "ace");
+  for (const season of data) {
+    for (const game of season.games) {
+      if (game.doubleElo) game.eloRated = false;
+    }
+  }
+  const updated = find(buildAllSeasonTierDossiers(data), "ace");
+  assert(original.stats.doubleEloGames > 0, "Legacy Double Elo games retained");
+  assert(updated.stats.doubleEloGames === 0, "Unrated Double Elo excluded");
+  assert(updated.gamesPlayed === original.gamesPlayed, "Participation unchanged");
+});
+
 test("All-season tier dossiers aggregate seasons and keep one-game players provisional", () => {
   const dossiers = buildAllSeasonTierDossiers(fixture());
   const ace = find(dossiers, "ace");

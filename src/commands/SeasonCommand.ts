@@ -14,6 +14,7 @@ import { SeasonClosureReason, SeasonType } from "@prisma/client";
 import { Command } from "./CommandInterface";
 import { prismaClient } from "../database/prismaClient";
 import { SeasonService } from "../database/SeasonService";
+import { SeasonActivation, SeasonActivationError } from "../database/SeasonActivation";
 import { PermissionsUtil } from "../util/PermissionsUtil";
 import { DiscordUtil } from "../util/DiscordUtil";
 import { Channels } from "../Channels";
@@ -21,6 +22,7 @@ import { Channels } from "../Channels";
 type PendingOperation = (
   | { kind: "end"; userId: string; seasonId: string; nextType?: SeasonType }
   | { kind: "start"; userId: string; type: SeasonType; number?: number }
+  | { kind: "activate"; userId: string; request: SeasonActivation }
 ) & { messageId?: string; expiresAt?: number };
 
 const typeChoices = [
@@ -108,6 +110,18 @@ export default class SeasonCommand implements Command {
       )
       .addSubcommand((sub) =>
         sub
+          .setName("activate")
+          .setDescription("Restore the previous season if the current season is unused")
+          .addIntegerOption((option) =>
+            option
+              .setName("number")
+              .setDescription("Previous season number to restore")
+              .setMinValue(1)
+              .setRequired(true)
+          )
+      )
+      .addSubcommand((sub) =>
+        sub
           .setName("start")
           .setDescription("Bootstrap a season when none is active")
           .addStringOption((option) =>
@@ -182,6 +196,16 @@ export default class SeasonCommand implements Command {
           flags: MessageFlags.Ephemeral,
         });
         return;
+      }
+
+      if (subcommand === "activate") {
+        const number = interaction.options.getInteger("number", true);
+        const request = await SeasonService.previewActivation(number);
+        return this.requestConfirmation(
+          interaction,
+          { kind: "activate", userId: interaction.user.id, request },
+          `Restore Season ${number} and remove its unused successor? Automatic rollovers will be disabled. Existing titles and posted Discord announcements will remain; obsolete announcement retries will be cleared.`
+        );
       }
 
       if (subcommand === "end") {
@@ -311,15 +335,19 @@ export default class SeasonCommand implements Command {
               pending.nextType,
               pending.seasonId
             )
-          : await SeasonService.bootstrap(pending.type, pending.number);
+          : pending.kind === "activate"
+            ? await SeasonService.activate(pending.request)
+            : await SeasonService.bootstrap(pending.type, pending.number);
       console.info(`event=season.operation outcome=succeeded kind=${pending.kind} season=${season.number}`);
       await interaction.editReply({
-        content: `Season ${season.number} is active (${(season.type ?? SeasonType.RANKED).toLowerCase()}).`,
+        content: `Season ${season.number} is active (${(season.type ?? SeasonType.RANKED).toLowerCase()}).${pending.kind === "activate" ? " Automatic rollovers are disabled. Review previous Discord announcements and any premature titles manually." : ""}`,
       });
     } catch (error) {
       console.error(`event=season.operation outcome=failed kind=${pending.kind} error_type=${error instanceof Error ? error.name : "unknown"}`);
       await interaction.editReply({
-        content: "Season operation failed; it may have partially completed. Check /season status before making a new request.",
+        content: error instanceof SeasonActivationError
+          ? error.message
+          : "Season operation failed; it may have partially completed. Check /season status before making a new request.",
       });
     }
   }

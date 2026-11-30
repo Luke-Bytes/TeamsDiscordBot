@@ -54,6 +54,8 @@ import "./cases/titleHistory.test";
 import "./cases/interactionGuard.test";
 import "./cases/scriptsCommand.test";
 import "./cases/seasonRecap.test";
+import "./cases/historyCommand.test";
+import "./cases/historyLifecycle.test";
 import "./cases/tierList.test";
 import "./cases/personalSeasonWrapped.test";
 import "./cases/seasonLifecycle.test";

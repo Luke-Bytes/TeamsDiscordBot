@@ -4,7 +4,9 @@ import { FakeGuild, FakeGuildMember, createChatInputInteraction } from "../frame
 import { MojangAPI } from "../../src/api/MojangAPI";
 import { parseMassRegisterList } from "../../src/commands/MassRegisterCommand";
 import MassRegisterCommand from "../../src/commands/MassRegisterCommand";
-import UnregisterCommand from "../../src/commands/UnregisterCommand";
+import UnregisterCommand, { unregisterButton } from "../../src/commands/UnregisterCommand";
+import { registrationButton } from "../../src/commands/RegisterCommand";
+import { ButtonStyle, MessageFlags } from "discord.js";
 import TeamCommand from "../../src/commands/TeamCommand";
 import { CurrentGameManager } from "../../src/logic/CurrentGameManager";
 import { GuildMembership } from "../../src/logic/GuildMembership";
@@ -156,6 +158,79 @@ test("unregister during draft acknowledges once and synchronises the draft", asy
   assert(interaction.replies.filter((r: any) => r.type === "editReply").length === 1, "One final edit");
   assert(game.getPlayers().length === 0 && session.proposedTeams.UNDECIDED.length === 0, "Draft synchronised");
   game.reset();
+});
+
+test("announcement unregister button withdraws only the clicker privately and rejects stale games", async () => {
+  const game = CurrentGameManager.getCurrentGame();
+  const priorTeam = TeamCommand.instance;
+  const team = new TeamCommand();
+  const command = new UnregisterCommand(team);
+  const guild = new FakeGuild() as any;
+  guild.addMember(new FakeGuildMember("self"));
+  guild.addMember(new FakeGuildMember("other"));
+  const channelId = ConfigManager.getConfig().channels.registration;
+  const makeClick = (customId: string, channel = channelId) => {
+    const interaction = createChatInputInteraction("self", {
+      guild, channelId: channel, users: { discorduser: { id: "other" } as any },
+    }) as any;
+    interaction.customId = customId;
+    interaction.deferReply = async (payload: any) => {
+      interaction.deferred = true;
+      interaction.replies.push({ type: "deferReply", payload });
+    };
+    return interaction;
+  };
+  try {
+    game.reset();
+    game.announced = true;
+    game.teams.UNDECIDED.push(player("self"), player("other"));
+    const token = game.getLifecycleToken();
+    const row = registrationButton(token).addComponents(unregisterButton(token)).toJSON();
+    assert(row.components.length === 2, "Both buttons share one row");
+    const button = row.components[1];
+    assert("custom_id" in button && button.style === ButtonStyle.Danger, "Unregister button is red and interactive");
+    if (!("custom_id" in button)) throw new Error("Missing button ID");
+    const id = button.custom_id;
+    const session = new DraftTeamPickingSession();
+    team.teamPickingSession = session;
+    session.proposedTeams.UNDECIDED.push(player("self"), player("other"));
+
+    const wrongChannel = makeClick(id, "wrong-channel");
+    await command.handleButtonPress(wrongChannel);
+    assert(game.getPlayers().length === 2 && /registration channel/.test(wrongChannel.replies[0].payload.content), "Wrong channel rejected");
+
+    const click = makeClick(id);
+    await command.handleButtonPress(click);
+    assert(game.getPlayers().map((p) => p.discordSnowflake).join(",") === "other", "Only clicker removed");
+    assert(session.proposedTeams.UNDECIDED.map((p) => p.discordSnowflake).join(",") === "other", "Draft synchronised");
+    assert(click.replies[0].payload.flags === MessageFlags.Ephemeral, "Private acknowledgement");
+    assert(/successfully unregistered.*team picking/.test(click.replies.at(-1).payload.content), "Existing withdrawal warning retained");
+
+    const duplicate = makeClick(id);
+    await command.handleButtonPress(duplicate);
+    assert(/not registered/.test(duplicate.replies[0].payload.content) && duplicate.replies[0].payload.flags === MessageFlags.Ephemeral, "Repeated click is privately rejected");
+
+    game.reset();
+    game.announced = true;
+    game.teams.UNDECIDED.push(player("self"));
+    const stale = makeClick(id);
+    await command.handleButtonPress(stale);
+    assert(/no longer active/.test(stale.replies[0].payload.content) && game.getPlayers().length === 1, "Old button cannot withdraw from new game");
+
+    const freshButton = unregisterButton(game.getLifecycleToken()).toJSON();
+    if (!("custom_id" in freshButton)) throw new Error("Missing button ID");
+    const racing = makeClick(freshButton.custom_id);
+    racing.deferReply = async () => {
+      game.reset();
+      game.announced = true;
+      game.teams.UNDECIDED.push(player("self"));
+    };
+    await command.handleButtonPress(racing);
+    assert(/game changed/.test(racing.replies.at(-1).payload.content) && game.getPlayers().length === 1, "Game replaced during acknowledgement cannot be mutated");
+  } finally {
+    game.reset();
+    TeamCommand.instance = priorTeam;
+  }
 });
 
 test("unregister works during startup, play, and after finishing or the late cutoff", async () => {

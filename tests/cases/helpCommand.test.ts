@@ -101,7 +101,7 @@ test("/help lists all reviewed executable player paths from the actual registry"
     "sign view", "sign withdraw", "spectate", "need", "game request",
     "captainnominate", "class ban", "class bans", "team list", "teamless",
     "plan make", "missing", "mvp vote", "forfeit",
-    "profile", "profilecreate", "stats", "leaderboards", "titles", "wrapped",
+    "profile", "profilecreate", "stats", "history", "leaderboards", "titles", "wrapped",
     "season view", "season status", "igns", "name history", "nickname", "punished",
     "vc create", "vc delete", "vc lock", "vc unlock", "vc add", "vc remove",
     "vc limit", "vc info", "timestamp", "coinflip", "game scenario guide",

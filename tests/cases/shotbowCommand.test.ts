@@ -38,15 +38,14 @@ test("Shotbow validates online and zero-player responses", async () => {
     const result = await api.getStatus();
     assert(result.kind === "online" && result.online === n, "Online count");
     assert(
-      buildShotbowEmbed(result)
-        .toJSON()
-        .description?.includes(`**Players:** ${n}/1,000`),
+      buildShotbowEmbed(result).toJSON().fields?.[0]?.value ===
+        `**${n}/1,000**`,
       "Formatted count"
     );
   }
   const proxy = buildShotbowEmbed({ kind: "online", online: 42, max: 1 });
   assert(
-    proxy.toJSON().description?.endsWith("**Players:** 42"),
+    proxy.toJSON().fields?.[0]?.value === "**42**",
     "Proxy capacity omitted"
   );
 });
@@ -179,9 +178,9 @@ test("Shotbow uses fixed Java address without credentials", async () => {
 
 test("Shotbow command defers publicly and edits with a clean embed for every outcome", async () => {
   for (const [body, expected] of [
-    [online(), "🟢 Online"],
-    [{ online: false, eula_blocked: false }, "🔴 Address unreachable from status provider"],
-    [{ success: false }, "🟠 Status unavailable"],
+    [online(), "🟢 **Online**"],
+    [{ online: false, eula_blocked: false }, "🔴 **Server address unreachable**"],
+    [{ success: false }, "🟠 **Status unavailable**"],
   ] as const) {
     let deferred = false;
     let reply: any;
@@ -210,19 +209,30 @@ test("Shotbow command defers publicly and edits with a clean embed for every out
     assert(reply?.embeds?.length === 1, "Single embed");
     const embed = reply.embeds[0].toJSON();
     assert(
-      embed.title === "Shotbow" && embed.description.startsWith(expected),
+      embed.title === "Shotbow Network" && embed.description.startsWith(expected),
       "Correct status"
     );
     assert(
-      embed.fields?.[0]?.name === "Minecraft services" &&
-        embed.fields[0].value.includes("Endpoint error"),
+      embed.url === "https://shotbow.net/" &&
+        embed.thumbnail?.url === "https://shotbow.net/presskit/images/icon.png",
+      "Official website and icon in every outcome"
+    );
+    const serviceField = embed.fields.find(
+      (field: { name: string }) => field.name === "Minecraft service checks"
+    );
+    assert(
+      serviceField?.value.includes("Possible issue") && !serviceField.inline,
       "Auth check failure does not hide Shotbow status"
     );
     assert(
       embed.description.includes("`play.shotbow.net`"),
       "Server address visible in every outcome"
     );
-    assert(embed.footer?.text.includes("actual sign-in") && embed.footer.text.includes("not tested"), "Endpoint-only disclaimer");
+    assert(
+      embed.footer?.text.includes("Healthy means the public check passed") &&
+        embed.footer.text.includes("Actual sign-in and Xbox network health are not tested"),
+      "Endpoint-only disclaimer"
+    );
     assert(
       reply.flags == null && reply.allowedMentions.parse.length === 0,
       "Public, no mentions"
@@ -281,11 +291,17 @@ test("Shotbow displays official totals and only populated allowlisted modes", as
   );
   const status = await api.getStatus();
   assert(status.kind === "online", "Ping succeeds");
-  const desc = buildShotbowEmbed(status).toJSON().description ?? "";
-  assert(desc.includes("**Players:** 39/1,000"), "Official network total");
+  const fields = buildShotbowEmbed(status).toJSON().fields ?? [];
   assert(
-    desc.includes("**Annihilation:** 31\n**MineZ:** 6"),
-    "Populated modes"
+    fields[0]?.name === "Players online" &&
+      fields[0].value === "**39/1,000**" && fields[0].inline,
+    "Official network total"
+  );
+  const desc = fields[1]?.value ?? "";
+  assert(
+    fields[1]?.name === "Active game modes" && fields[1].inline &&
+      desc === "**Annihilation:** 31\n**MineZ:** 6",
+    "Populated modes in their own field"
   );
   for (const ignored of [
     "SMASH",
@@ -338,8 +354,10 @@ test("Shotbow omits invalid mode counts and zero counts without inventing data",
   const status = await api.getStatus();
   assert(status.population?.modes.length === 0, "No invalid or absent modes");
   assert(
-    !buildShotbowEmbed(status).toJSON().description?.includes("**MineZ:**"),
-    "No zero rows"
+    !buildShotbowEmbed(status).toJSON().fields?.some(
+      (field) => field.name === "Active game modes"
+    ),
+    "No empty modes field"
   );
 });
 
@@ -376,15 +394,17 @@ test("Shotbow preserves official counts when MCStatus.io is unavailable or contr
         : ping()
     );
     const status = await api.getStatus();
-    const desc = buildShotbowEmbed(status).toJSON().description ?? "";
+    const embed = buildShotbowEmbed(status).toJSON();
+    const desc = embed.description ?? "";
     assert(
       status.kind === "reported-online" && status.reachability === reachability,
       "Network activity and address reachability distinguished"
     );
     assert(
-      desc.includes("🟢 Online (reported by Shotbow)") &&
-        desc.includes("**Players:** 39") &&
-        desc.includes("**MineZ:** 6"),
+      desc.includes("🟠 **Online (reported by Shotbow)**") &&
+        embed.fields?.[0]?.name === "Reported players" &&
+        embed.fields[0].value === "**39**" &&
+        embed.fields[1]?.value.includes("**MineZ:** 6"),
       "Official data retained"
     );
     assert(
@@ -528,12 +548,12 @@ test("Minecraft services uses credential-free public probes and caches independe
     addMinecraftServices(
       buildShotbowEmbed({ kind: "online", online: 39, max: 100 }),
       status
-    ).toJSON().fields?.[0]?.value ?? "";
+    ).toJSON().fields?.find((field) => field.name === "Minecraft service checks")?.value ?? "";
   assert(
     field.split("\n").length === 3 &&
       field
         .split("\n")
-        .every((line) => line.startsWith("🟢") && line.endsWith("Endpoint responding")),
+        .every((line) => line.startsWith("🟢") && line.endsWith("Healthy")),
     "Green indicates endpoint response only"
   );
   assert(
@@ -574,8 +594,9 @@ test("Minecraft services handles invalid responses, endpoint errors and unknown 
       status
     ).toJSON().fields?.[0]?.value ?? "";
   assert(
-    field.includes("Endpoint error") &&
-      field.includes("Check unavailable") &&
+    field.includes("🟠 **Session verification:** Possible issue") &&
+      field.includes("⚪ **Microsoft sign-in check:** Check unavailable") &&
+      field.includes("⚪ **Minecraft security keys:** Check unavailable") &&
       !field.includes("🟢"),
     "Failed checks not shown green"
   );
@@ -626,8 +647,16 @@ test("Shotbow command preserves successful results on unexpected diagnostic reje
       editReply: async (payload: any) => { reply = payload; },
     } as any);
     const embed = reply.embeds[0].toJSON();
-    assert(embed.description.includes(failShotbow ? "Status unavailable" : "12/100"), "Shotbow evidence preserved");
-    assert(embed.fields[0].value.includes(failShotbow ? "Endpoint responding" : "Check unavailable"), "Service evidence preserved");
+    assert(
+      failShotbow
+        ? embed.description.includes("Status unavailable")
+        : embed.fields[0].value === "**12/100**",
+      "Shotbow evidence preserved"
+    );
+    assert(
+      embed.fields.find((field: { name: string }) => field.name === "Minecraft service checks")?.value.includes(failShotbow ? "Healthy" : "Check unavailable"),
+      "Service evidence preserved"
+    );
   }
 });
 
@@ -641,6 +670,14 @@ test("Shotbow zero official players alone do not establish reachability", async 
   assert(
     status.kind === "unavailable" && status.population?.total === 0,
     "Zero players does not prove online or offline"
+  );
+  const embed = buildShotbowEmbed(status).toJSON();
+  assert(
+    embed.description?.includes("Status unavailable") &&
+      embed.fields?.[0]?.name === "Reported players" &&
+      embed.fields[0].value === "**0**" &&
+      embed.fields.length === 1,
+    "Zero reported players remain distinct from confirmed online status"
   );
 });
 

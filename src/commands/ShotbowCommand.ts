@@ -18,9 +18,9 @@ import { Command } from "./CommandInterface";
 
 function serviceLine(name: string, probe: ProbeStatus): string {
   const label = `**${name}:**`;
-  if (probe === "responding") return `🟢 ${label} Endpoint responding`;
-  if (probe === "error") return `🟠 ${label} Endpoint error`;
-  return `🟠 ${label} Check unavailable`;
+  if (probe === "responding") return `🟢 ${label} Healthy`;
+  if (probe === "error") return `🟠 ${label} Possible issue`;
+  return `⚪ ${label} Check unavailable`;
 }
 
 export function addMinecraftServices(
@@ -29,27 +29,46 @@ export function addMinecraftServices(
 ): EmbedBuilder {
   const lines = [
     serviceLine("Session verification", status.sessionProbe),
-    serviceLine("Microsoft sign-in discovery", status.microsoftProbe),
-    serviceLine("Minecraft public keys", status.keysProbe),
+    serviceLine("Microsoft sign-in check", status.microsoftProbe),
+    serviceLine("Minecraft security keys", status.keysProbe),
   ];
-  return embed.addFields({
-    name: "Minecraft services",
-    value: lines.join("\n"),
-  }).setFooter({ text: "Public endpoint checks only; actual sign-in and Xbox network health are not tested." });
+  return embed
+    .addFields({
+      name: "Minecraft service checks",
+      value: lines.join("\n"),
+    })
+    .setFooter({
+      text: "Healthy means the public check passed. Actual sign-in and Xbox network health are not tested.",
+    });
 }
 
 export function buildShotbowEmbed(status: ShotbowStatus): EmbedBuilder {
-  const embed = new EmbedBuilder().setTitle("Shotbow");
+  const embed = new EmbedBuilder()
+    .setTitle("Shotbow Network")
+    .setURL("https://shotbow.net/")
+    .setThumbnail("https://shotbow.net/presskit/images/icon.png");
   const population = status.population;
-  const breakdown = population?.modes.length
-    ? "\n\n" +
-      population.modes
-        .map(
-          ({ name, players }) =>
-            `**${name}:** ${players.toLocaleString("en-GB")}`
-        )
-        .join("\n")
-    : "";
+  const address = `\`${SHOTBOW_ADDRESS}\``;
+  const addPlayers = (players: string, reported = false) => {
+    embed.addFields({
+      name: reported ? "Reported players" : "Players online",
+      value: `**${players}**`,
+      inline: true,
+    });
+    if (population?.modes.length) {
+      embed.addFields({
+        name: "Active game modes",
+        value: population.modes
+          .map(
+            ({ name, players }) =>
+              `**${name}:** ${players.toLocaleString("en-GB")}`
+          )
+          .join("\n"),
+        inline: true,
+      });
+    }
+    return embed;
+  };
   if (status.kind === "online") {
     const total = population?.total ?? status.online;
     const online = total.toLocaleString("en-GB");
@@ -59,35 +78,34 @@ export function buildShotbowEmbed(status: ShotbowStatus): EmbedBuilder {
       status.max > 0 && status.max >= total
         ? `${online}/${status.max.toLocaleString("en-GB")}`
         : online;
-    return embed
-      .setColor(0x57f287)
-      .setDescription(
-        `🟢 Online · \`${SHOTBOW_ADDRESS}\`\n\n**Players:** ${players}${breakdown}`
-      );
+    embed.setColor(0x57f287).setDescription(`🟢 **Online**\n${address}`);
+    return addPlayers(players);
   }
   if (status.kind === "reported-online") {
     const warning =
       status.reachability === "offline"
         ? "⚠️ Login address unreachable from the status provider."
         : "⚠️ Login address could not be verified.";
-    return embed
+    embed
       .setColor(0xfaa61a)
       .setDescription(
-        `🟢 Online (reported by Shotbow)\n\`${SHOTBOW_ADDRESS}\`\n\n**Players:** ${status.population.total.toLocaleString("en-GB")}${breakdown}\n\n${warning}`
+        `🟠 **Online (reported by Shotbow)**\n${address}\n\n${warning}`
       );
+    return addPlayers(status.population.total.toLocaleString("en-GB"), true);
   }
   if (status.kind === "offline") {
     return embed
       .setColor(0xed4245)
-      .setDescription(`🔴 Address unreachable from status provider · \`${SHOTBOW_ADDRESS}\``);
+      .setDescription(
+        `🔴 **Server address unreachable**\n${address}\n\nThe status provider could not reach Shotbow.`
+      );
   }
-  return embed
+  embed
     .setColor(0xfaa61a)
-    .setDescription(
-      population
-        ? `🟠 Status unavailable · \`${SHOTBOW_ADDRESS}\`\n\n**Reported players:** ${population.total.toLocaleString("en-GB")}${breakdown}`
-        : `🟠 Status unavailable · \`${SHOTBOW_ADDRESS}\``
-    );
+    .setDescription(`🟠 **Status unavailable**\n${address}`);
+  return population
+    ? addPlayers(population.total.toLocaleString("en-GB"), true)
+    : embed;
 }
 
 export default class ShotbowCommand implements Command {

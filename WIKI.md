@@ -51,12 +51,18 @@ For users adding the bot to their server:
 
 Commands (excluding subcommands):
 
-`/announcement` `/igns` `/leaderboards` `/register` `/role` `/stats` `/team` `/season`
+`/announcement` `/igns` `/leaderboards` `/register` `/role` `/stats` `/history` `/team` `/season`
 `/captain` `/test` `/cleanup` `/debug-scenario` `/registered` `/unregister`
 `/restart` `/player` `/winner` `/performance` `/mvp` `/game` `/missing`
 `/captainNominate` `/teamless` `/plan` `/massRegister` `/name` `/modcheck` `/shotbow`
 
 Friendly Wars: `/game scenario guide` browses scenarios, and `/game scenario open` recovers your private action.
+
+### Match history
+
+Use `/history [player] [season]` to browse completed matches, newest first. Both options are independent: omit `player` for yourself, or use a Minecraft IGN or Discord identifier; omit `season` for the active season. Latest, Newer, Older and Oldest buttons edit the same message and can only be used by the person who opened it. The menu stays visible in bot commands (navigation expires after 30 minutes of inactivity); elsewhere it is deleted two minutes after posting, regardless of navigation.
+
+The season overview includes rated and unrated matches. Historical Elo changes are shown only when supported by saved checkpoints; incomplete legacy records may omit rating or Elo details. Historical IGNs are retained even after a name change. Reopen the menu to see corrections made since it was opened.
 
 ### Shotbow server status
 
@@ -100,6 +106,13 @@ promotion rules, and the complete organiser workflow.
   schedules the first rollover for Friday 13 November at
   midnight UTC, followed by a Relaxed season of up to 15 games or 1 month.
 - `/season end [next-type]` confirms a manual close and complete rollover.
+- `/season activate number:<previous season>` is an organiser-only, confirmed
+  rollback of the immediately preceding closure. It requires no announced game
+  and no game history or non-default stats in the latest active successor.
+  It removes that unused successor, restores the original season and its stats,
+  clears closure and announcement retry records, and disables all automatic
+  rollover limits until reconfigured. Already posted announcements and awarded
+  titles remain for manual review.
 - `/season start [type] [number]` confirms initial bootstrap and is rejected
   while a season is active.
 

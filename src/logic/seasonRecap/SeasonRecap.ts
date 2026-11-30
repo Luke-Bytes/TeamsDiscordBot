@@ -88,6 +88,7 @@ export async function loadSeasonRecapData(
         winner: true,
         type: true,
         doubleElo: true,
+        eloRated: true,
         gameParticipations: {
           select: {
             playerId: true,
@@ -170,6 +171,7 @@ export async function loadSeasonRecapData(
       winner: game.winner,
       type: game.type,
       doubleElo: game.doubleElo,
+      eloRated: game.eloRated,
       organiser: supportByGameId.get(game.id)?.organiser ?? "Unknown",
       host: supportByGameId.get(game.id)?.host ?? "Unknown",
       gameParticipations: game.gameParticipations.map((gp) => ({

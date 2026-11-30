@@ -228,10 +228,12 @@ export class TeamsBot {
 
     this.client.on("messageDelete", (message) => {
       this.commandHandler.leaderboardsCommand.removeMessageSession(message.id);
+      this.commandHandler.historyCommand.removeMessageSession(message.id);
     });
     this.client.on("messageDeleteBulk", (messages) => {
       for (const id of messages.keys()) {
         this.commandHandler.leaderboardsCommand.removeMessageSession(id);
+        this.commandHandler.historyCommand.removeMessageSession(id);
       }
     });
 

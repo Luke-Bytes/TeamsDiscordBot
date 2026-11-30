@@ -7,13 +7,15 @@ import { Channels } from "../../src/Channels";
 
 async function withAnnouncements(run: (fixture: any) => Promise<void>) {
   const announcements = prismaClient.seasonAnnouncement as any;
-  const originals = ["findMany", "findFirst", "upsert", "update"].map((key) => {
+  const originals = ["findMany", "findFirst", "findUnique", "upsert", "update", "delete"].map((key) => {
     const original = announcements[key];
     return () => {
       announcements[key] = original;
     };
   });
   const originalSeasons = prismaClient.season.findMany;
+  const originalSeason = prismaClient.season.findUnique;
+  const seasons: any[] = [];
   const originalChannel = Channels.announcements;
   const blocks: any[] = [];
   const messages = new Collection<string, any>();
@@ -28,7 +30,13 @@ async function withAnnouncements(run: (fixture: any) => Promise<void>) {
           block.discordMessageId === where.discordMessageId &&
           block.id !== where.id.not
       ) ?? null;
-    announcements.upsert = async ({ create }: any) => {
+    announcements.findUnique = async ({ where }: any) => {
+      const key = where.seasonId_kind_blockIndex;
+      return blocks.find((block) => block.seasonId === key.seasonId && block.kind === key.kind && block.blockIndex === key.blockIndex) ?? null;
+    };
+    announcements.upsert = async ({ create, where }: any) => {
+      const existing = await announcements.findUnique({ where });
+      if (existing) return existing;
       const block = {
         id: `block-${blocks.length}`,
         state: "PENDING",
@@ -49,7 +57,13 @@ async function withAnnouncements(run: (fixture: any) => Promise<void>) {
       Object.assign(block, data);
       return block;
     };
-    (prismaClient.season as any).findMany = async () => [];
+    announcements.delete = async ({ where }: any) => {
+      const index = blocks.findIndex((block) => block.id === where.id);
+      return blocks.splice(index, 1)[0];
+    };
+    (prismaClient.season as any).findMany = async () => seasons;
+    (prismaClient.season as any).findUnique = async ({ where }: any) =>
+      seasons.find((season) => season.id === where.id) ?? null;
     Channels.announcements = {
       client: { user: { id: "bot" } },
       messages: {
@@ -70,6 +84,7 @@ async function withAnnouncements(run: (fixture: any) => Promise<void>) {
     } as any;
     await run({
       blocks,
+      seasons,
       messages,
       sent,
       failNextDeliveryRecord: () => {
@@ -79,6 +94,7 @@ async function withAnnouncements(run: (fixture: any) => Promise<void>) {
   } finally {
     originals.forEach((restore) => restore());
     prismaClient.season.findMany = originalSeasons;
+    prismaClient.season.findUnique = originalSeason;
     Channels.announcements = originalChannel;
   }
 }
@@ -163,6 +179,42 @@ test("season announcement recovery accepts old markers and ignores other authors
       sent.length === 1 && blocks[1].discordMessageId === "message-1",
       "Unrelated messages do not suppress delivery"
     );
+  });
+});
+
+test("pending successor announcement uses current Ranked settings, not stale Relaxed text", async () => {
+  await withAnnouncements(async ({ blocks, seasons, sent, failNextDeliveryRecord }) => {
+    seasons.push(
+      { id: "previous", number: 6, lifecycleState: "CLOSED", successorSeasonId: "current", recapProcessedAt: new Date(), titlesProcessedAt: new Date() },
+      { id: "current", number: 7, isActive: true, type: "RANKED", gameLimit: 20, monthLimit: 2 }
+    );
+    await (SeasonService as any).queueBlocks("previous", "NEW_SEASON", [
+      "🌱 **Season 7 is now live — Relaxed!**\nThe season ends after 10 games or 1 calendar month(s), whichever comes first.",
+    ]);
+    failNextDeliveryRecord();
+    await SeasonService.deliverPendingAnnouncements();
+    assert(sent.length === 1 && sent[0].content.includes("Ranked!") && sent[0].content.includes("20 games"), "Current type and limits rendered");
+    assert(blocks[0].content === sent[0].content && blocks[0].state === "PENDING", "Exact sent text persisted before acknowledgement");
+    await SeasonService.deliverPendingAnnouncements();
+    assert(sent.length === 1 && blocks[0].state === "DELIVERED", "Refreshed announcement retries without duplication");
+  });
+});
+
+test("bootstrap and successor have distinct queue keys and obsolete pending starts are not published", async () => {
+  await withAnnouncements(async ({ blocks, seasons, sent }) => {
+    const owner = { id: "bootstrap", number: 6, isActive: false, lifecycleState: "CLOSED", successorSeasonId: "current", recapProcessedAt: new Date(), titlesProcessedAt: new Date() };
+    seasons.push(owner, { id: "current", number: 7, isActive: true, type: "RELAXED", gameLimit: 10 });
+    const service = SeasonService as any;
+    await service.queueBlocks(owner.id, "NEW_SEASON", ["🌱 **Season 6 is now live — Ranked!**"]);
+    const queueSuccessor = () => service.queueBlocks(owner.id, "NEW_SEASON", ["🌱 **Season 7 is now live — Relaxed!**"], undefined, 6);
+    await queueSuccessor();
+    await queueSuccessor();
+    assert(blocks.length === 2, "Distinct bootstrap and successor; repeated closure does not duplicate");
+    await SeasonService.deliverPendingAnnouncements();
+    assert(sent.length === 1 && sent[0].content.includes("Season 7"), "Only active season announced");
+    await queueSuccessor();
+    await SeasonService.deliverPendingAnnouncements();
+    assert(sent.length === 1 && blocks.length === 1, "Recovery keeps alternate successor key after obsolete bootstrap removed");
   });
 });
 

@@ -260,7 +260,7 @@ export function describeRepair(
     case "reset-mvp":
       if (!game.isFinished || !game.hasFinalizedPlayableTeams())
         throw new Error("MVP voting is not open.");
-      return `Clear both teams' vote totals and ${game.getMvpVoterIds().length} recorded voters (including voting Elo eligibility).`;
+      return `Clear both teams' vote totals and ${game.getMvpVoterIds().length} recorded voters${game.noElo || game.organiserNoElo || game.isRelaxedSeason ? "" : " (including voting Elo eligibility)"}.`;
     case "add-vote": {
       if (!game.isFinished || !game.hasFinalizedPlayableTeams())
         throw new Error("MVP voting is not open.");

@@ -1191,8 +1191,10 @@ test("TEMP MVP recovery: restores known voters, targets, and ELO bonus eligibili
       "Chimchar_",
       f.now - 3000
     );
-    f.mvpReply("RED", f.state.records[3].discordSnowflake, "Chimchar_");
-    f.mvpReply("BLUE", f.state.records[6].discordSnowflake, "BlueTwo");
+    const noEloReply = f.mvpReply("RED", f.state.records[3].discordSnowflake, "Chimchar_");
+    noEloReply.content = noEloReply.content.replace("Enjoy +1 elo as a thank you for voting 🙂", "Thanks for voting 🙂");
+    const ratedReply = f.mvpReply("BLUE", f.state.records[6].discordSnowflake, "BlueTwo");
+    ratedReply.content = ratedReply.content.replace("Enjoy +1 elo as a thank you for voting 🙂", "You'll receive +1 Elo for voting 🙂");
     const proposal = await buildDiscordRecovery(f.guild, f.options("started"));
     expected(proposal.mvpVotes.length, 3, "All verified votes included");
     assert(
@@ -2175,7 +2177,8 @@ test("TEMP command: missing source responds with error and no buttons", () =>
     assert(!GameInstance.getInstance().announced, "no mutation");
   }));
 
-test("TEMP recover: 26-player roster and 20-player rating threshold are restored", () =>
+for (const rating of ["rated", "announcement", "notice", "manual"] as const) {
+  test(`TEMP recover: 26-player roster preserves rating (${rating})`, () =>
   withFixture(async (f) => {
     const moreRed = Array.from({ length: 9 }, (_, i) => `RedExtra${i}`);
     const moreBlue = Array.from({ length: 9 }, (_, i) => `BlueExtra${i}`);
@@ -2200,18 +2203,41 @@ test("TEMP recover: 26-player roster and 20-player rating threshold are restored
         biggestLosingStreak: 0,
       });
     }
-    f.announce();
+    const announcement = f.announce();
+    if (rating === "announcement") {
+      announcement.embeds[0].fields.push({ name: "ELO", value: "**Disabled**" });
+    }
+    if (rating === "notice") {
+      f.message(CHANNELS.gameFeed, [], "This is a **No Elo game**.", f.now - 1000);
+    }
     f.register([...allNames, ...moreRed, ...moreBlue]);
     f.teams([...redNames, ...moreRed], [...blueNames, ...moreBlue]);
     f.draft([...redNames, ...moreRed], [...blueNames, ...moreBlue]);
-    const proposal = await buildDiscordRecovery(f.guild, f.options("started"));
+    const proposal = await buildDiscordRecovery(f.guild, {
+      ...f.options("started"),
+      ...(rating === "manual" ? { organiserNoElo: true } : {}),
+    });
+    expected(proposal.organiserNoElo, rating !== "rated", "Explicit No Elo restored");
     expected(proposal.teams.RED.length, 13, "red 13");
     expected(proposal.teams.BLUE.length, 13, "blue 13");
     installDiscordRecovery(proposal);
-    assert(
-      !GameInstance.getInstance().noElo,
-      "At 26 players recovery is rated"
-    );
+    const game = GameInstance.getInstance();
+    expected(game.noElo, rating !== "rated", "Rating survives full-roster recovery");
+    expected(game.organiserNoElo, rating !== "rated", "Organiser setting survives recovery");
+    expected(game.isDoubleElo, rating === "rated", "No conflicting Double Elo");
+  }));
+}
+
+test("TEMP recover: organiser No Elo announcement survives recovery before start", () =>
+  withFixture(async (f) => {
+    f.populate();
+    const announcement = f.refs.announcement!;
+    announcement.embeds[0].fields.push({ name: "ELO", value: "**Disabled**" });
+    const proposal = await buildDiscordRecovery(f.guild, f.options());
+    assert(proposal.organiserNoElo && !proposal.doubleElo, "Explicit no Elo recovered");
+    installDiscordRecovery(proposal);
+    const game = GameInstance.getInstance();
+    assert(game.organiserNoElo && game.noElo && !game.isDoubleElo, "Rating disabled before game start");
   }));
 
 test("TEMP adversarial: late signups from registration feed survive installation", () =>

@@ -25,6 +25,10 @@ import { generatePersonalSeasonWrapped } from "../../src/logic/seasonRecap/Perso
 import { buildSeasonRecapModel } from "../../src/logic/seasonRecap/model";
 import { DEFAULT_SEASON_RECAP_THRESHOLDS } from "../../src/logic/seasonRecap/types";
 import { Player } from "@prisma/client";
+import StatsCommand from "../../src/commands/StatsCommand";
+import { loadMatchHistory } from "../../src/logic/matchHistory/MatchHistory";
+import { Channels } from "../../src/Channels";
+import { createChatInputInteraction } from "../framework/mocks";
 
 export async function readyMatch(players: Player[], day: number, register = false) {
   const game = GameInstance.getInstance();
@@ -166,9 +170,82 @@ test("match ranked consecutive games duplicate completion and historical recap",
       "Wrapped matches persisted outcomes"
     );
     equal(wrapped.playerName, "Renamed301", "Latest identity displayed");
+    const history = await loadMatchHistory(players[0].id, s.id, s.type);
+    const firstElo = firstStats.find((p) => p.playerId === players[0].id)!.elo;
+    const secondElo = stats.find((p) => p.playerId === players[0].id)!.elo;
+    equal(history.matches.map((m) => m.eloChange), [secondElo - firstElo, firstElo - 1000], "History uses saved checkpoint deltas");
+    equal(history.matches.map((m) => m.result), ["loss", "win"], "Newest first");
+    equal(history.matches.map((m) => m.ign), [players[0].latestIGN, players[0].latestIGN], "Historical IGN survives rename");
+    equal([history.wins, history.losses, history.captains], [1, 1, 2], "Participation summary");
   } finally {
     restoreMinecraft();
     await CurrentGameManager.resetCurrentGame();
+  }
+});
+
+test("detailed stats exclude unrated Double Elo wins and retain legacy flags", async () => {
+  const s = await season(300);
+  const winner = await player(308);
+  const loser = await player(309);
+  const gameIds = ["true", "false", "null", "missing"].map((flag) => "stats-rating-" + flag);
+  await db.game.createMany({
+    data: gameIds.map((id, i) => ({
+      id,
+      seasonId: s.id,
+      finished: true,
+      startTime: new Date(Date.UTC(2026, 0, i + 1, 18)),
+      endTime: new Date(Date.UTC(2026, 0, i + 1, 19)),
+      settings: { map: "DUELSTAL", organiserBannedClasses: [], sharedCaptainBannedClasses: [], modifiers: [], delayedBan: 0 },
+      winner: Team.RED,
+      doubleElo: true,
+      eloRated: [true, false, null, true][i],
+      organiser: "Fixture",
+      host: "Fixture",
+      participantsIGNs: [winner.latestIGN!, loser.latestIGN!],
+    })),
+  });
+  await db.game.update({ where: { id: gameIds[3] }, data: { eloRated: { unset: true } } });
+  await db.gameParticipation.createMany({
+    data: gameIds.flatMap((gameId) => [
+      { gameId, seasonId: s.id, playerId: winner.id, ignUsed: winner.latestIGN!, team: Team.RED },
+      { gameId, seasonId: s.id, playerId: loser.id, ignUsed: loser.latestIGN!, team: Team.BLUE },
+    ]),
+  });
+  await db.playerStats.create({
+    data: { playerId: winner.id, seasonId: s.id, wins: 4, elo: 1050 },
+  });
+  const previousChannel = Channels.botCommands;
+  try {
+    Channels.botCommands = { id: "stats-test" } as any;
+    const interaction = createChatInputInteraction(winner.discordSnowflake, {
+      channelId: "stats-test",
+      integers: { season: s.number },
+      booleans: { detailed: true },
+    });
+    Object.assign(interaction.user, {
+      tag: "Fixture",
+      displayAvatarURL: () => "https://cdn.discordapp.com/embed/avatars/0.png",
+    });
+    (interaction as any).client = { users: { fetch: async () => null } };
+    await new StatsCommand().execute(interaction);
+    const fields = interaction.replies.find((r) => r.type === "editReply")?.payload?.embeds?.[0]?.data.fields;
+    equal(fields?.find((f: any) => f.name === "Double Elo Wins")?.value, "3", "Rated, null and missing flags count, false does not");
+    equal(fields?.find((f: any) => f.name === "Wins")?.value, "4", "All wins still count");
+    const recap = await loadSeasonRecapData(s.number);
+    equal(recap.games.filter((g) => g.doubleElo && g.eloRated !== false).length, 3, "Recap passes through rating classification");
+    await db.eloHistory.createMany({
+      data: [
+        { gameId: gameIds[0], seasonId: s.id, playerId: winner.id, elo: 1017 },
+        { gameId: gameIds[2], seasonId: s.id, playerId: winner.id, elo: 1034 },
+      ],
+    });
+    const history = await loadMatchHistory(winner.id, s.id, s.type);
+    equal(history.matches.map((m) => m.rated ?? "unknown"), ["unknown", true, false, true], "Legacy missing flag distinguished from explicit true");
+    equal(history.matches.map((m) => m.eloChange ?? "unknown"), ["unknown", 17, "unknown", 17], "Checkpoint continuity across unrated game");
+    equal(history.matches.map((m) => m.doubleElo), [false, true, false, true], "Only known rated games show Double Elo");
+    equal(history.wins, 4, "Unrated and ambiguous games count toward outcomes");
+  } finally {
+    Channels.botCommands = previousChannel;
   }
 });
 
@@ -219,6 +296,10 @@ test("match transaction rollback after writes and relaxed retry", async () => {
     const saved = await db.game.saveGameFromInstance(game);
     equal(saved.eloRated, false, "Relaxed game unrated");
     equal(saved.unratedReason, "RELAXED_SEASON", "Unrated reason");
+    const history = await loadMatchHistory(players[0].id, s.id, s.type);
+    equal(history.matches.length, 1, "Relaxed match appears in history");
+    equal(history.matches[0].rated, false, "Relaxed history is unrated");
+    equal(history.matches[0].eloChange, undefined, "No fabricated Elo");
     equal(
       await db.gameParticipation.count({ where: { gameId: matchId } }),
       2,

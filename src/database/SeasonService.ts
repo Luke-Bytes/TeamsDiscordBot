@@ -17,6 +17,12 @@ import { Channels } from "../Channels";
 import { generateSeasonRecap } from "../logic/seasonRecap/SeasonRecap";
 import { TitleService } from "../logic/TitleService";
 import logger from "../util/Logger";
+import {
+  previewSeasonActivation,
+  restorePreviousSeason,
+  SeasonActivation,
+  SeasonActivationError,
+} from "./SeasonActivation";
 
 export type SeasonConfiguration = {
   gameLimit?: number | null;
@@ -248,6 +254,34 @@ export class SeasonService {
     return { updated, closed };
   }
 
+  static async previewActivation(number: number): Promise<SeasonActivation> {
+    return previewSeasonActivation(await this.requireActiveSeason(), number);
+  }
+
+  static async activate(request: SeasonActivation): Promise<Season> {
+    return this.serializeLifecycle(() =>
+      this.withClosure(async () => {
+        // Queue behind in-flight delivery so removed announcements cannot be retried.
+        const work = this.deliveryTail.then(async () => {
+          if (CurrentGameManager.getCurrentGame().announced) {
+            throw new SeasonActivationError(
+              "Finish or cancel the announced game before restoring a season."
+            );
+          }
+          return prismaClient.$transaction(
+            (tx) => restorePreviousSeason(tx as unknown as Prisma.TransactionClient, request),
+            { maxWait: 10_000, timeout: 30_000 }
+          );
+        });
+        this.deliveryTail = work.catch(() => undefined);
+        const season = await work;
+        this.scheduleDeadline(season);
+        await this.refreshPresence();
+        return season;
+      })
+    );
+  }
+
   static async bootstrap(
     type: SeasonType,
     requestedNumber?: number
@@ -437,6 +471,7 @@ export class SeasonService {
       await this.refreshPresence();
       return { closed: false, pending: true };
     }
+    logger.info(`Season ${current.number} automatic rollover: ${reason}.`);
     await this.closeSeason(current, reason);
     return { closed: true, pending: false };
   }
@@ -626,9 +661,13 @@ export class SeasonService {
 
     // Persist this before the processing checkpoints so a failed queue write
     // cannot leave a fully processed closure with no successor announcement.
-    await this.queueBlocks(closing.id, SeasonAnnouncementKind.NEW_SEASON, [
-      this.newSeasonMessage(successor),
-    ]);
+    await this.queueBlocks(
+      closing.id,
+      SeasonAnnouncementKind.NEW_SEASON,
+      [this.newSeasonMessage(successor)],
+      undefined,
+      closing.number
+    );
 
     if (!closing.recapProcessedAt) {
       try {
@@ -723,24 +762,58 @@ export class SeasonService {
       season.gameLimit ? `${season.gameLimit} games` : null,
       season.monthLimit ? `${season.monthLimit} calendar month(s)` : null,
     ].filter(Boolean);
-    return `🌱 **Season ${season.number} is now live — ${season.type === SeasonType.RELAXED ? "Relaxed" : "Ranked"}!**\n${limits.length ? `The season ends after ${limits.join(" or ")}, whichever comes first.` : "Automatic rollover is currently disabled."}`;
+    const end = season.firstRolloverAt
+      ? `The first rollover is scheduled for <t:${Math.floor(season.firstRolloverAt.getTime() / 1000)}:F>.`
+      : limits.length
+        ? `The season ends after ${limits.join(" or ")}${limits.length > 1 ? ", whichever comes first" : ""}.`
+        : "Automatic rollover is currently disabled.";
+    return `🌱 **Season ${season.number} is now live - ${season.type === SeasonType.RELAXED ? "Relaxed" : "Ranked"}!**\n${end}`;
   }
 
   private static async queueBlocks(
     seasonId: string,
     kind: SeasonAnnouncementKind,
     blocks: string[],
-    tx?: Prisma.TransactionClient
+    tx?: Prisma.TransactionClient,
+    closingNumber?: number
   ): Promise<void> {
-    for (const [blockIndex, raw] of blocks.entries()) {
+    const delegate = (tx ?? prismaClient).seasonAnnouncement;
+    const upsert = (blockIndex: number, raw: string) => {
       const marker = `〔season:${seasonId}:${kind}:${blockIndex}〕`;
-      const args = {
+      return delegate.upsert({
         where: { seasonId_kind_blockIndex: { seasonId, kind, blockIndex } },
         update: {},
         create: { seasonId, kind, blockIndex, marker, content: raw },
-      };
-      if (tx) await tx.seasonAnnouncement.upsert(args);
-      else await prismaClient.seasonAnnouncement.upsert(args);
+      });
+    };
+    for (const [blockIndex, raw] of blocks.entries()) {
+      // An alternate successor key may already exist after an obsolete
+      // bootstrap block was removed. Keep retries on that key.
+      if (
+        closingNumber !== undefined &&
+        kind === SeasonAnnouncementKind.NEW_SEASON &&
+        (await delegate.findUnique({
+          where: {
+            seasonId_kind_blockIndex: {
+              seasonId,
+              kind,
+              blockIndex: blockIndex + 1,
+            },
+          },
+        }))
+      ) {
+        continue;
+      }
+      const saved = await upsert(blockIndex, raw);
+      // Bootstrap and subsequent closure share an owner ID. Preserve the
+      // original bootstrap delivery and give the successor its own key.
+      if (
+        kind === SeasonAnnouncementKind.NEW_SEASON &&
+        closingNumber !== undefined &&
+        saved.content.includes(`**Season ${closingNumber} is now live`)
+      ) {
+        await upsert(blockIndex + 1, raw);
+      }
     }
   }
 
@@ -795,7 +868,7 @@ export class SeasonService {
       try {
         // Also strip the prefix from announcements queued by older versions.
         const prefix = `${block.marker}\n`;
-        const content = block.content.startsWith(prefix)
+        let content = block.content.startsWith(prefix)
           ? block.content.slice(prefix.length)
           : block.content;
         const nonce = createHash("sha256")
@@ -803,6 +876,43 @@ export class SeasonService {
           .digest("hex")
           .slice(0, 24);
         const existing = await this.findDeliveredAnnouncement(block, content);
+        if (!existing && block.kind === SeasonAnnouncementKind.NEW_SEASON) {
+          // The outbox owner is the closing season, except for bootstrap.
+          // Read the advertised season again immediately before delivery.
+          const owner = await prismaClient.season.findUnique({
+            where: { id: block.seasonId },
+          });
+          const subject =
+            owner && content.includes(`**Season ${owner.number} is now live`)
+              ? owner
+              : owner?.successorSeasonId
+                ? await prismaClient.season.findUnique({
+                    where: { id: owner.successorSeasonId },
+                  })
+                : null;
+          if (!subject?.isActive) {
+            logger.warn(
+              `Discarding obsolete new-season announcement ${block.id}.`
+            );
+            await prismaClient.seasonAnnouncement.delete({
+              where: { id: block.id },
+            });
+            continue;
+          }
+          const currentContent = this.newSeasonMessage(subject);
+          if (currentContent !== content) {
+            // Persist before sending so a lost acknowledgement can still
+            // identify the exact text Discord accepted on the next retry.
+            await prismaClient.seasonAnnouncement.update({
+              where: { id: block.id },
+              data: { content: currentContent },
+            });
+            content = currentContent;
+            logger.info(
+              `Refreshed pending announcement for Season ${subject.number} (${subject.type ?? SeasonType.RANKED}).`
+            );
+          }
+        }
         const message =
           existing ??
           (await Channels.announcements.send({

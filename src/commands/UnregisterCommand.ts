@@ -2,6 +2,10 @@ import {
   SlashCommandBuilder,
   ChatInputCommandInteraction,
   MessageFlags,
+  ButtonBuilder,
+  ButtonInteraction,
+  ButtonStyle,
+  User,
 } from "discord.js";
 import { Command } from "./CommandInterface.js";
 import { PermissionsUtil } from "../util/PermissionsUtil.js";
@@ -11,11 +15,20 @@ import TeamCommand from "../commands/TeamCommand";
 import { ConfigManager } from "../ConfigManager";
 import { discordErrorCode } from "../util/DiscordFailures";
 
+const UNREGISTER_BUTTON = "fw-unregister:";
+
+export function unregisterButton(gameToken: string): ButtonBuilder {
+  return new ButtonBuilder()
+    .setCustomId(UNREGISTER_BUTTON + gameToken)
+    .setLabel("Unregister")
+    .setStyle(ButtonStyle.Danger);
+}
+
 export default class UnregisterCommand implements Command {
   public data: SlashCommandBuilder;
   public name = "unregister";
   public description = "Unregister from the announced game!";
-  public buttonIds: string[] = [];
+  public buttonIds = [UNREGISTER_BUTTON];
 
   private readonly teamCommand: TeamCommand;
 
@@ -33,7 +46,26 @@ export default class UnregisterCommand implements Command {
   }
 
   async execute(interaction: ChatInputCommandInteraction): Promise<void> {
-    if (!PermissionsUtil.isChannel(interaction, "registration")) {
+    await this.unregister(
+      interaction,
+      interaction.options.getUser("discorduser") || interaction.user
+    );
+  }
+
+  async handleButtonPress(interaction: ButtonInteraction): Promise<void> {
+    await this.unregister(
+      interaction,
+      interaction.user,
+      interaction.customId.slice(UNREGISTER_BUTTON.length)
+    );
+  }
+
+  private async unregister(
+    interaction: ChatInputCommandInteraction | ButtonInteraction,
+    targetUser: User,
+    expectedToken?: string
+  ): Promise<void> {
+    if (!PermissionsUtil.isChannel({ channelId: interaction.channelId ?? undefined }, "registration")) {
       await interaction.reply({
         content: "You can only unregister in the registration channel.",
         flags: MessageFlags.Ephemeral,
@@ -42,6 +74,14 @@ export default class UnregisterCommand implements Command {
     }
 
     const game = CurrentGameManager.getCurrentGame();
+    const token = game.getLifecycleToken();
+    if (expectedToken !== undefined && expectedToken !== token) {
+      await interaction.reply({
+        content: "This announcement is no longer active. Please use the latest announcement or /unregister.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
 
     if (!game.announced) {
       await interaction.reply({
@@ -51,15 +91,12 @@ export default class UnregisterCommand implements Command {
       return;
     }
 
-    const targetUser =
-      interaction.options.getUser("discorduser") || interaction.user;
-
     if (
       !PermissionsUtil.hasRole(
         interaction.guild?.members.cache.get(interaction.user.id),
         "organiserRole"
       ) &&
-      !PermissionsUtil.isSameUser(interaction, targetUser.id)
+      interaction.user.id !== targetUser.id
     ) {
       await interaction.reply({
         content: "You do not have permission to unregister other users.",
@@ -76,12 +113,16 @@ export default class UnregisterCommand implements Command {
 
     if (!isRegistered) {
       await interaction.reply({
-        content: `${discordUserName} is not registered for the announced game.`,
+        content: expectedToken !== undefined
+          ? "You are not registered for the announced game."
+          : `${discordUserName} is not registered for the announced game.`,
+        ...(expectedToken !== undefined ? { flags: MessageFlags.Ephemeral } : {}),
       });
       return;
     }
 
-    await interaction.deferReply();
+    if (expectedToken === undefined) await interaction.deferReply();
+    else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
 
     const userTeam = Object.keys(game.teams).find((team) =>
       game.teams[team as Team].some(
@@ -98,7 +139,6 @@ export default class UnregisterCommand implements Command {
         : "";
 
     let draftSyncFailed = false;
-    const token = game.getLifecycleToken();
     const result = await this.teamCommand.runRosterOperation(async () => {
       if (!game.announced || game.getLifecycleToken() !== token) {
         return { error: "The announced game changed before unregistering. Please check the roster." };
@@ -143,7 +183,7 @@ export default class UnregisterCommand implements Command {
           warnings.push("Discord member/role cleanup was unavailable.");
         }
       }
-      const message = PermissionsUtil.isSameUser(interaction, targetUser.id)
+      const message = interaction.user.id === targetUser.id
         ? "You have successfully unregistered from the game!"
         : `${discordUserName} has been successfully unregistered.`;
       await interaction.editReply({

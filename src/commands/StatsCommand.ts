@@ -162,7 +162,14 @@ export default class StatsCommand implements Command {
             where: {
               playerId: player.id,
               seasonId: season.id,
-              game: { doubleElo: true },
+              game: {
+                doubleElo: true,
+                OR: [
+                  { eloRated: true },
+                  { eloRated: null },
+                  { eloRated: { isSet: false } },
+                ],
+              },
               OR: [
                 { team: Team.RED, game: { winner: Team.RED } },
                 { team: Team.BLUE, game: { winner: Team.BLUE } },
@@ -231,7 +238,7 @@ export default class StatsCommand implements Command {
           inline: true,
         },
         {
-          name: "Average Elo Change",
+          name: "Average Elo Change per Game",
           value:
             season.type !== SeasonType.RELAXED ? avgEloChange : "Unavailable",
           inline: true,

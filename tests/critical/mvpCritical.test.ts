@@ -139,6 +139,39 @@ test("MVP voting validations (channel, same team, not captain, not self)", async
   );
 });
 
+test("MVP confirmations reflect effective rating without discarding votes", async () => {
+  const game = CurrentGameManager.getCurrentGame();
+  const cmd = new MVPCommand();
+  for (const flags of [
+    { noElo: false, organiserNoElo: false, isRelaxedSeason: false },
+    { noElo: true, organiserNoElo: false, isRelaxedSeason: false },
+    { noElo: false, organiserNoElo: true, isRelaxedSeason: false },
+    { noElo: false, organiserNoElo: false, isRelaxedSeason: true },
+  ]) {
+    game.reset();
+    try {
+      Object.assign(game, flags, { isFinished: true });
+      game.teams.RED = [
+        { discordSnowflake: "V1", ignUsed: "Voter", captain: false },
+        { discordSnowflake: "T1", ignUsed: "Target_", captain: false },
+      ] as any;
+      const interaction = createChatInputInteraction("V1", {
+        channelId: ConfigManager.getConfig().channels.redTeamChat,
+        subcommand: "vote",
+        strings: { player: "Target_" },
+      });
+      await cmd.execute(interaction);
+      const reply = interaction.replies.find((r) => r.type === "reply");
+      const unrated = Object.values(flags).some(Boolean);
+      assert(String(reply?.payload?.content).endsWith(unrated ? "Thanks for voting 🙂" : "You'll receive +1 Elo for voting 🙂"), "Correct rating-aware confirmation");
+      assert(game.hasVotedMvp("V1") && game.mvpVotes.RED.T1 === 1, "Vote retained");
+      assert(!reply?.payload?.flags, "Confirmation remains public for recovery");
+    } finally {
+      game.reset();
+    }
+  }
+});
+
 test("Voting MVP grants +1 Elo at Elo calculation time", async () => {
   const game = CurrentGameManager.getCurrentGame();
   game.reset();

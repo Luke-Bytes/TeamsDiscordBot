@@ -1,4 +1,4 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChatInputCommandInteraction, Client, MessageFlags } from "discord.js";
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ButtonInteraction, ChatInputCommandInteraction, ModalSubmitInteraction, Client, MessageFlags } from "discord.js";
 import { Channels } from "../../Channels";
 import { fetchGuildMember } from "../../util/DiscordFailures";
 import { DiscordUtil } from "../../util/DiscordUtil";
@@ -61,7 +61,7 @@ import { GameInstance } from "../../database/GameInstance";
 
 /** Never place private scenario controls in a public registration reply. */
 export async function deliverScenarioRegistrationPrompt(
-  interaction: ChatInputCommandInteraction,
+  interaction: ChatInputCommandInteraction | ButtonInteraction | ModalSubmitInteraction,
   game: GameInstance,
   userId: string,
   token = game.getLifecycleToken(),

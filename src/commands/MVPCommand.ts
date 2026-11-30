@@ -7,6 +7,7 @@ import { Command } from "./CommandInterface.js";
 import { CurrentGameManager } from "../logic/CurrentGameManager";
 import { escapeText } from "../util/Utils";
 import { PermissionsUtil } from "../util/PermissionsUtil";
+import { MVP_VOTE_ELO_BONUS } from "../logic/Elo";
 
 export default class MVPCommand implements Command {
   data = new SlashCommandBuilder()
@@ -123,10 +124,14 @@ export default class MVPCommand implements Command {
           content: result.error,
         });
       } else {
+        const unrated =
+          currentGame.noElo ||
+          currentGame.organiserNoElo ||
+          currentGame.isRelaxedSeason;
         await interaction.reply({
           content: `Your MVP vote for ${escapeText(
             targetPlayer.ignUsed ?? "Unknown Player"
-          )} has been recorded! Enjoy +1 elo as a thank you for voting 🙂`,
+          )} has been recorded! ${unrated ? "Thanks for voting 🙂" : `You'll receive +${MVP_VOTE_ELO_BONUS} Elo for voting 🙂`}`,
         });
       }
     }

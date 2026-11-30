@@ -4,6 +4,7 @@ import { test } from "../framework/test";
 import { assert, assertEqual } from "../framework/assert";
 import { createChatInputInteraction } from "../framework/mocks";
 import LeaderboardsCommand from "../../src/commands/LeaderboardsCommand";
+import HistoryCommand from "../../src/commands/HistoryCommand";
 import { CommandHandler } from "../../src/commands/CommandHandler";
 import { GameRecoveryCoordinator } from "../../src/logic/ActiveGameRecovery";
 import { prismaClient } from "../../src/database/prismaClient";
@@ -237,6 +238,7 @@ test("owned leaderboard buttons bypass the generic command cooldown without exem
   const handler = Object.assign(Object.create(CommandHandler.prototype), {
     commands: [command],
     leaderboardsCommand: command,
+    historyCommand: new HistoryCommand(),
     interactionGuard: guard,
   });
   const previousEnter = GameRecoveryCoordinator.enterOperation;

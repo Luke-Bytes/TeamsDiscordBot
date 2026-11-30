@@ -931,7 +931,7 @@ function collectContext(
       increment(acc.modifiers, `${modifier.category}: ${modifier.name}`);
     }
     if (game.type) increment(acc.gameTypes, game.type);
-    if (game.doubleElo) acc.doubleEloGames += 1;
+    if (game.doubleElo && game.eloRated !== false) acc.doubleEloGames += 1;
   }
 }
 

@@ -25,6 +25,7 @@ import {
 } from "../../src/database/LastGameTeamCorrection";
 import { generatePersonalSeasonWrapped } from "../../src/logic/seasonRecap/PersonalSeasonWrapped";
 import { SeasonService } from "../../src/database/SeasonService";
+import { loadMatchHistory } from "../../src/logic/matchHistory/MatchHistory";
 
 test("match generated teams cleanup recovery correction and game limit rollover", async () => {
   const s = await season(303);
@@ -262,6 +263,9 @@ test("match generated teams cleanup recovery correction and game limit rollover"
       playerId: blueId,
     });
     equal(wrapped?.summary.wins, 1, "Wrapped reflects correction");
+    const history = await loadMatchHistory(blueId, s.id, s.type);
+    equal(history.matches[0].result, "win", "History reflects corrected team");
+    equal(history.matches[0].eloChange, corrected.find((p) => p.playerId === blueId)!.elo - 1000, "History reflects corrected checkpoint");
     await rejects(
       commitTeamCorrection(tx, preview, moves, options),
       /not confirmed/

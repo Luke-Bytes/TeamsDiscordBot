@@ -28,6 +28,7 @@ or
 - Set team and organiser roles
 - Manage announcements and polls
 - Record game and player data into a database
+- Browse completed matches with `/history [player] [season]` (defaults to yourself and the active season), including unrated matches
 - Run Ranked and Relaxed seasons with automatic game/month rollovers
 - Manage standalone event forms, participant roles, and FIFO reserve sign-ups
 - Ask Navi with `/ask` or by explicitly mentioning `@Navi` in eligible server text channels (see [Navi mention setup](docs/ai/mentions.md))
@@ -37,7 +38,10 @@ or
 Seasons are stored entirely in MongoDB; `config.json` has no season selector.
 Use `/season start` only to bootstrap when no season is active, `/season
 configure` to set game/month limits and type policy, `/season status` to inspect
-progress, and confirmed `/season end` for a manual rollover. A successor is
+progress, and confirmed `/season end` for a manual rollover. Use confirmed
+`/season activate number:<previous season>` to undo a rollover before the
+successor is used; automatic rollover limits are cleared and already posted
+announcements and titles require manual review. A successor is
 activated even if Discord announcements fail; recap, title, and new-season
 blocks are persisted and retried after restart.
 

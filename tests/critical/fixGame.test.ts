@@ -743,6 +743,144 @@ function captainPick(
   } as any);
 }
 
+for (const mode of ["draft", "snake"] as const) {
+  test(mode + " picks escaped IGNs and explains unavailable players without guessing", () =>
+    fixture(async ({ game, team, channel }) => {
+      game.teams.UNDECIDED[0].ignUsed = "__Ericc__";
+      game.teams.UNDECIDED[1].ignUsed = "Ericc";
+      game.teams.UNDECIDED[2].ignUsed = "Alex";
+      game.teams.UNDECIDED[3].ignUsed = "Alec";
+      const session = draft(game, team, mode);
+      const sent: string[] = [];
+      channel.send = async (payload: any) => {
+        if (typeof payload === "string") sent.push(payload);
+        return { edit: async () => {}, delete: async () => {} };
+      };
+      const pick = (ign: string, id?: string, author = "red") =>
+        team.handleTeamPickingMessage({
+          channel, author: { id: author, bot: false }, content: ign,
+          mentions: { users: new Map(id ? [[id, { id }]] : []) },
+          delete: async () => {},
+        } as any);
+      const rejectsPick = async (ign: string, expected: string, id?: string) => {
+        const before = JSON.stringify(session.proposedTeams);
+        const turn = session.turn;
+        await pick(ign, id);
+        assert(sent.at(-1)?.includes(expected), "Expected " + expected + ", got " + sent.at(-1));
+        assertEqual(JSON.stringify(session.proposedTeams), before);
+        assertEqual(session.turn, turn);
+      };
+      const late = player("LateOne");
+      const late2 = player("LateTwo");
+      const odd = player("LateOdd");
+      game.teams.UNDECIDED.push(late, late2, odd);
+      for (const p of [late, late2, odd]) await session.registerLateSignup(p);
+
+      await rejectsPick("LateOne", "remaining regular players first");
+      await rejectsPick("<@LateOdd>", "waiting for another signup", "LateOdd");
+      await rejectsPick("red", "RED captain");
+      await rejectsPick("<@blue>", "BLUE captain", "blue");
+      await rejectsPick("Alx", "Did you mean **Alex**");
+      await rejectsPick("Alen", "**Alex**, **Alec**");
+      await rejectsPick(String.fromCharCode(96) + "Ericc" + String.fromCharCode(96), "No registered player");
+      await rejectsPick("UnknownUser", "No registered player");
+      await rejectsPick("<@unknown>", "not registered for this game", "unknown");
+      (session as any).pendingVeto = { affected: "RED", target: "one" };
+      await rejectsPick(escapeIgn("__Ericc__"), "vetoed for this pick");
+      await rejectsPick("<@one>", "vetoed for this pick", "one");
+      (session as any).pendingVeto = undefined;
+      await pick("  " + escapeIgn("__ERICC__") + "  ", undefined, "blue");
+      assertEqual(session.proposedTeams.UNDECIDED.length, 4);
+      await pick("  " + escapeIgn("__ERICC__") + "  ");
+      assert(session.proposedTeams.RED.some((p) => p.ignUsed === "__Ericc__"), "Escaped exact IGN picked");
+      assert(session.proposedTeams.UNDECIDED.some((p) => p.ignUsed === "Ericc"), "Distinct IGN not picked");
+      assertEqual(session.turn, "BLUE");
+      await pick("__Ericc__", undefined, "blue");
+      assert(sent.at(-1)?.includes("already been drafted to RED"), "Already-picked feedback");
+      await pick("Ericc", undefined, "blue");
+      assert(session.proposedTeams.BLUE.some((p) => p.ignUsed === "Ericc"), "Exact plain IGN picked");
+    }));
+
+  test(mode + " distinguishes late-pick eligibility and registered players outside the draft", () =>
+    fixture(async ({ game, team, channel }) => {
+      const session = draft(game, team, mode);
+      session.proposedTeams.UNDECIDED = [];
+      const late = player("__Ericc__");
+      const late2 = player("LateTwo");
+      const odd = player("LateOdd");
+      const afterCutoff = player("AfterCutoff");
+      game.teams.UNDECIDED.push(late, late2, odd, afterCutoff);
+      for (const p of [late, late2, odd]) await session.registerLateSignup(p);
+      const sent: string[] = [];
+      channel.send = async (payload: any) => {
+        if (typeof payload === "string") sent.push(payload);
+        return { edit: async () => {}, delete: async () => {} };
+      };
+      await captainPick(team, channel, "red", "LateOdd");
+      assert(sent.at(-1)?.includes("not eligible for this draft"), "Odd late signup not eligible");
+      await captainPick(team, channel, "red", "AfterCutoff");
+      assert(sent.at(-1)?.includes("registered but is not in the current draft pool"), "Registered outside pool");
+      await captainPick(team, channel, "red", "Ericc");
+      assert(session.proposedTeams.RED.includes(late), "Unique missing-underscore late signup picked");
+      assertEqual(session.lateSignups.length, 2);
+    }));
+  test(mode + " auto-picks only a unique high-confidence typo across the whole roster", () =>
+    fixture(async ({ game, team, channel }) => {
+      const [target, rival, third, fourth] = game.teams.UNDECIDED;
+      target.ignUsed = "Ericc";
+      rival.ignUsed = "__Ericc__";
+      third.ignUsed = "Alex";
+      fourth.ignUsed = "OtherName";
+      const session = draft(game, team, mode);
+      const sent: string[] = [];
+      channel.send = async (payload: any) => {
+        if (typeof payload === "string") sent.push(payload);
+        return { edit: async () => {}, delete: async () => {} };
+      };
+      const reject = async (ign: string, expected: string) => {
+        const before = JSON.stringify(session.proposedTeams);
+        await captainPick(team, channel, "red", ign);
+        assert(sent.at(-1)?.includes(expected), "Expected " + expected + ", got " + sent.at(-1));
+        assertEqual(JSON.stringify(session.proposedTeams), before);
+        assertEqual(session.turn, "RED");
+      };
+      await reject("Eriic", "Did you mean");
+      assert(sent.at(-1)?.includes(escapeIgn("__Ericc__")), "Underscore variant also suggested");
+      (session as any).pendingVeto = { affected: "RED", target: rival.discordSnowflake };
+      await reject("Eriic", "vetoed for this pick");
+      (session as any).pendingVeto = undefined;
+      session.proposedTeams.UNDECIDED = session.proposedTeams.UNDECIDED.filter((p) => p !== rival);
+      session.proposedTeams.BLUE.push(rival);
+      await reject("Eriic", "already been drafted to BLUE");
+      await reject("__Ericc__", "already been drafted to BLUE");
+      const late = player("Alec");
+      game.teams.UNDECIDED.push(late);
+      await session.registerLateSignup(late);
+      await reject("Alen", "late signup");
+      await reject("Alecc", "late signup");
+      await reject("Alx", "Did you mean **Alex**");
+      await reject("OthrNme", "No registered player");
+      await captainPick(team, channel, "blue", "Alxe");
+      assert(session.proposedTeams.UNDECIDED.includes(third), "Wrong captain cannot fuzzy-pick");
+      await captainPick(team, channel, "red", "Alxe");
+      assert(session.proposedTeams.RED.includes(third), "Unique adjacent swap picked");
+      assertEqual(session.turn, "BLUE");
+    }));
+
+  test(mode + " accepts single insertion, deletion and substitution for a unique eligible IGN", async () => {
+    for (const typo of ["Playerr", "Playe", "Playar"]) {
+      await fixture(async ({ game, team, channel }) => {
+        const target = game.teams.UNDECIDED[0];
+        target.ignUsed = "Player";
+        const session = draft(game, team, mode);
+        await captainPick(team, channel, "red", typo);
+        assert(session.proposedTeams.RED.includes(target), "Expected automatic match for " + typo);
+        assertEqual(session.turn, "BLUE");
+      });
+    }
+  });
+}
+
 function gate() {
   let release!: () => void;
   const promise = new Promise<void>((resolve) => {

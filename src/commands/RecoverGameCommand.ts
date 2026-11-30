@@ -107,6 +107,11 @@ export default class RecoverGameCommand implements Command {
         .setDescription("Fallback/correction for Double ELO")
         .addChoices({ name: "Yes", value: "yes" }, { name: "No", value: "no" })
     )
+    .addBooleanOption((o) =>
+      o
+        .setName("no_elo")
+        .setDescription("Confirm organiser-selected No Elo if missing from Discord evidence")
+    )
     .addStringOption((o) =>
       o
         .setName("organiser_name")
@@ -166,6 +171,7 @@ export default class RecoverGameCommand implements Command {
       bannedClasses: value("banned_classes"),
       modifiers: value("modifiers"),
       doubleElo: value("double_elo") as "yes" | "no" | undefined,
+      organiserNoElo: interaction.options.getBoolean?.("no_elo") ?? undefined,
       organiser: value("organiser_name"),
       host: value("host_name"),
       selectionMethod: value(
@@ -184,6 +190,10 @@ export default class RecoverGameCommand implements Command {
       endTime: game.endTime?.toISOString(),
       isFinished: game.isFinished,
       gameWinner: game.gameWinner,
+      organiserNoElo: game.organiserNoElo,
+      noElo: game.noElo,
+      isRelaxedSeason: game.isRelaxedSeason,
+      isDoubleElo: game.isDoubleElo,
       teams: Object.fromEntries(
         (["RED", "BLUE", "UNDECIDED"] as const).map((team) => [
           team,
@@ -253,6 +263,7 @@ export default class RecoverGameCommand implements Command {
           `Map: **${result.map}** · Double ELO: **${result.doubleElo ? "Yes" : "No"}**\n` +
           `Method: **${result.teamsDecidedBy ?? "Not picked"}** · ` +
           `Rated: **${
+            result.organiserNoElo ||
             result.relaxed ||
             (result.phase === "started" &&
               result.teams.RED.length + result.teams.BLUE.length <

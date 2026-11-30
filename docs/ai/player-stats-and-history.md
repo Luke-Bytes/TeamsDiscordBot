@@ -12,6 +12,10 @@ Run `/stats` for yourself, or set `player` to a Minecraft IGN or Discord mention
 
 The basic view shows the seasonal wins, losses, win rate, current streak, and—only for Ranked—Elo and placement. The detailed view adds longest streaks, MVP and captain counts, captain win rate, double-Elo wins, most recent participation date and a computed average Elo change. This average is the difference from a 1000 starting baseline divided by wins plus losses, not a per-game Elo audit.
 
+## /history: completed matches
+
+Run `/history` for your own match history, or set `player` (Minecraft IGN or Discord identifier) and/or `season` (number). It shows completed games newest first, with navigation buttons for the opener, map, result, team, achievements and a season overview. Unrated games count toward the record. Historical Elo changes are shown only when saved checkpoints establish them; incomplete records may not have a change. The bot-commands channel keeps the message with navigation expiring after 30 minutes of inactivity; other channels delete the message after two minutes.
+
 ## /leaderboards: Ranked rating or Relaxed activity
 
 Run `/leaderboards` to view the active season, or supply `season` for another season. Pages hold up to ten players. Ranked sorts recorded players by Elo and displays their rating and win/loss ratio.

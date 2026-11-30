@@ -17,6 +17,8 @@ import {
 import { readFileSync } from "fs";
 import { randomUUID } from "crypto";
 import TeamCommand from "./TeamCommand";
+import { registrationButton } from "./RegisterCommand";
+import { unregisterButton } from "./UnregisterCommand";
 import path from "path";
 import { Command } from "../commands/CommandInterface.js";
 import { AnniClass, AnniMap, SeasonType } from "@prisma/client";
@@ -598,8 +600,9 @@ export default class AnnouncementCommand implements Command {
       const scenario = game.scenarios.definition;
       await Channels.registration.send({
         content: "**🎉 A new Friendly Wars game has been announced!**\n" +
-          "Use `/register` to join or `/unregister` if you can no longer play." +
+          "Click **Register** to join or **Unregister** if you can no longer play. You can also use `/register` or `/unregister`." +
           (scenario ? `\n**${scenario.name}:** ${scenario.description}` : ""),
+        components: [registrationButton(lifecycle).addComponents(unregisterButton(lifecycle))],
       });
     }
 
