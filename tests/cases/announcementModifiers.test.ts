@@ -362,9 +362,9 @@ test("All announcement modes reset stale state and preserve organiser bans", () 
       "Custom should start from baseline values"
     );
     assertEqual(
-      Object.keys(command.customModifierChoices).length,
-      command.modifierSelector.getCategories().length,
-      "Custom should initialize every category to its default"
+      game.settings.modifiers.length,
+      0,
+      "Custom should initialize without non-default modifiers"
     );
   } finally {
     ModifierSelector.runSelection = originalRunSelection;
@@ -562,6 +562,98 @@ test("Older Custom sessions expire after another organiser saves", async () => {
   game.reset();
 });
 
+test("Every preview mode offers a customiser seeded with current modifier choices", async () => {
+  const { command, game } = prepareCustomCommand();
+  const guild = new FakeGuild();
+  await addOrganiser(guild, "org");
+  try {
+    for (const mode of ["randomised", "default", "none", "custom"]) {
+      command.configureModifierMode(mode);
+      if (mode === "randomised") {
+        game.settings.modifiers = [{ category: "Nexus HP", name: "125" }];
+      }
+      const components = command.getEditComponents(false)[1].toJSON().components;
+      const customiser = components.find(
+        (component: any) =>
+          component.custom_id === "announcement-open-custom-modifiers"
+      );
+      assert(
+        customiser && !customiser.disabled,
+        "Customiser must be enabled in " + mode
+      );
+      assertEqual(
+        components.some((component: any) => component.custom_id === "announcement-edit-modifiers"),
+        mode === "randomised",
+        "Only randomised previews expose reroll"
+      );
+      await command.handleButtonPress(
+        makeInteraction("announcement-open-custom-modifiers", "org", guild) as any
+      );
+      const session = command.customModifierSessions.get("org");
+      assertEqual(
+        session.choices["Nexus HP"],
+        mode === "randomised" ? "125" : "75",
+        `Nexus HP choice is seeded correctly for ${mode}`
+      );
+      assertEqual(
+        session.choices["Class Bans"],
+        mode === "default" ? "1 Captain Ban Each (Shared)" : "No Bans",
+        `Class ban choice is seeded correctly for ${mode}`
+      );
+      assertEqual(game.modifierMode, mode, "Opening alone must not change mode");
+      await command.handleButtonPress(
+        makeInteraction(`announcement-custom-save:${session.id}`, "org", guild) as any
+      );
+      assertEqual(game.modifierMode, "custom", "Saving switches to custom mode");
+      assertEqual(game.classBanLimit, mode === "default" ? 2 : 0, `Saving preserves the class ban limit for ${mode}`);
+      assertEqual(
+        game.settings.modifiers.some((modifier: any) =>
+          modifier.category === "Nexus HP" && modifier.name === "125"
+        ),
+        mode === "randomised",
+        "Saving should retain existing randomised selections"
+      );
+    }
+  } finally {
+    game.reset();
+  }
+});
+
+test("Reroll invalidates open custom modifier sessions", async () => {
+  const { command, game } = prepareCustomCommand();
+  const guild = new FakeGuild();
+  await addOrganiser(guild, "org");
+  const originalRunSelection = ModifierSelector.runSelection;
+  try {
+    ModifierSelector.runSelection = () => {
+      ModifierSelector.applySelection([{ category: "Nexus HP", name: "125" }]);
+    };
+    command.configureModifierMode("randomised");
+    await command.handleButtonPress(
+      makeInteraction("announcement-open-custom-modifiers", "org", guild) as any
+    );
+    await chooseCustomModifier(command, guild, "org", "Nexus HP", "100");
+    const staleSave = makeInteraction(
+      `announcement-custom-save:${command.customModifierSessions.get("org").id}`,
+      "org",
+      guild
+    );
+    await command.handleButtonPress(
+      makeInteraction("announcement-edit-modifiers", "org", guild) as any
+    );
+    await command.handleButtonPress(staleSave as any);
+    assert(
+      /expired/.test(staleSave.replies[0].content),
+      "Reroll expires older editors"
+    );
+    assertEqual(game.settings.modifiers[0].name, "125", "Stale save must preserve the rerolled modifier");
+    assertEqual(game.modifierMode, "randomised", "Stale save must preserve randomised mode");
+  } finally {
+    ModifierSelector.runSelection = originalRunSelection;
+    game.reset();
+  }
+});
+
 test("Modifier editing and rerolling lock after announcement confirmation", async () => {
   const custom = prepareCustomCommand();
   const guild = new FakeGuild();
@@ -570,7 +662,7 @@ test("Modifier editing and rerolling lock after announcement confirmation", asyn
   custom.command.announcementMessage = { edit: async () => {} };
 
   const customClick = makeInteraction(
-    "announcement-edit-modifiers",
+    "announcement-open-custom-modifiers",
     "org",
     guild
   );
@@ -599,6 +691,13 @@ test("Modifier editing and rerolling lock after announcement confirmation", asyn
   assert(
     modifierButton.disabled === true,
     "Confirmed preview button should be disabled"
+  );
+  const customiserButton = rows[1].toJSON().components.find(
+    (component: any) => component.custom_id === "announcement-open-custom-modifiers"
+  );
+  assert(
+    customiserButton.disabled === true,
+    "Confirmed customiser should be disabled"
   );
   CurrentGameManager.getCurrentGame().reset();
 });

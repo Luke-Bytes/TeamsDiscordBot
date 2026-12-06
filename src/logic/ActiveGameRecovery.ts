@@ -759,6 +759,11 @@ export function restoreGameSnapshot(
     classBansAnnounced: s.classBansAnnounced,
   });
   game.scenarios.restore(s.scenario ?? null, snapshot.lifecycleToken);
+  if (game.scenarios.selectedId === "the-impostors") {
+    game.organiserNoElo = true;
+    game.noElo = true;
+    game.isDoubleElo = false;
+  }
   if (s.gameStartStatus === "started") {
     game.tryBeginGameStart();
     game.completeGameStart();

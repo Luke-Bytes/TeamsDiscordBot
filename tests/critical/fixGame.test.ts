@@ -439,6 +439,89 @@ test("fix-game never invents a manual selection method or loses undecided player
     );
   }));
 
+test("fix-game restores only the selection marker on a started match for every method", () =>
+  fixture(async ({ game, team, fix, guild }) => {
+    const methods = [
+      "DRAFT",
+      "SNAKE_DRAFT",
+      "RANDOMISED",
+      "ELO",
+      "BALANCE",
+    ] as const;
+    const groups = fix.data.toJSON().options as any[];
+    const choices = groups
+      .find((g) => g.name === "teams")
+      .options.find((s: any) => s.name === "finalise")
+      .options.find((o: any) => o.name === "method").choices;
+    assertEqual(
+      choices.map((c: any) => c.value).sort().join(","),
+      [...methods].sort().join(",")
+    );
+    game.teams.RED.push(...game.teams.UNDECIDED.splice(0, 2));
+    game.teams.BLUE.push(...game.teams.UNDECIDED.splice(0, 1));
+    game.lateSignups.add(game.teams.UNDECIDED[0].discordSnowflake);
+    game.tryBeginGameStart();
+    game.completeGameStart();
+    const roster = game.teams;
+    const original = repairFingerprint(game, team.teamPickingSession);
+    for (const method of methods) {
+      const preview = await confirmRepair(fix, guild, "teams", "finalise", {
+        method,
+      });
+      assert(
+        preview.replies[0].content.includes("undecided 1"),
+        "Preview preserves spare registration"
+      );
+      assertEqual(game.teamsDecidedBy, method);
+      assertEqual(game.teams, roster);
+      assertEqual(game.getGameStartStatus(), "started");
+      assert(
+        game.hasFinalizedPlayableTeams(),
+        "Normal end eligibility restored"
+      );
+      game.changeHowTeamsDecided(null);
+      assertEqual(repairFingerprint(game, team.teamPickingSession), original);
+    }
+    const s = draft(game, team);
+    s.state = "finalized";
+    const before = repairFingerprint(game, s);
+    applyRepair(game, team, { kind: "finalise", method: "DRAFT" });
+    assertEqual(game.teams, roster);
+    assertEqual(team.teamPickingSession, s);
+    game.changeHowTeamsDecided(null);
+    assertEqual(repairFingerprint(game, s), before);
+  }));
+
+test("fix-game live finalisation fails closed on unsafe or ambiguous state", () =>
+  fixture(async ({ game, team }) => {
+    const repair = { kind: "finalise", method: "SNAKE_DRAFT" } as const;
+    game.tryBeginGameStart();
+    rejects(() => applyRepair(game, team, repair), "active/unresolved");
+    game.completeGameStart();
+    rejects(
+      () => applyRepair(game, team, { kind: "finalise" }),
+      "selection method required"
+    );
+    const blue = game.teams.BLUE.pop()!;
+    rejects(() => applyRepair(game, team, repair), "Both RED and BLUE");
+    game.teams.BLUE.push(blue);
+    const s = draft(game, team);
+    rejects(() => applyRepair(game, team, repair), "Unresolved team picking");
+    s.state = "finalized";
+    game.isFinished = true;
+    rejects(() => applyRepair(game, team, repair), "End/result evidence");
+    game.isFinished = false;
+    game.endTime = new Date();
+    rejects(() => applyRepair(game, team, repair), "End/result evidence");
+    game.endTime = undefined;
+    game.teams.RED.push(game.teams.BLUE[0]);
+    rejects(() => applyRepair(game, team, repair), "Duplicate roster");
+    game.teams.RED.pop();
+    game.changeHowTeamsDecided("ELO");
+    rejects(() => applyRepair(game, team, repair), "already finalised");
+    assertEqual(game.teamsDecidedBy, "ELO");
+  }));
+
 test("fix-game repairs only a provable snake turn and records a normal pick on behalf of a captain", () =>
   fixture(async ({ game, team, fix, guild }) => {
     const s = draft(game, team, "snake");

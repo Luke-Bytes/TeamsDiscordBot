@@ -19,9 +19,9 @@ import {
   applyRepair,
   describeRepair,
   GameRepair,
-  manualMethods,
   repairFindings,
   repairFingerprint,
+  selectionMethods,
 } from "../logic/GameRepair";
 import { DraftTeamPickingSession } from "../logic/teams/DraftTeamPickingSession";
 import { RandomTeamPickingSession } from "../logic/teams/RandomTeamPickingSession";
@@ -116,13 +116,15 @@ export default class FixGameCommand implements Command {
             s
               .setName("finalise")
               .setDescription(
-                "Commit a completed ordinary draft or fully assembled manual teams"
+                "Finalise completed teams or restore a missing selection method on a started game"
               )
           ).addStringOption((o) =>
             o
               .setName("method")
-              .setDescription("Actual selection method for manual teams only")
-              .addChoices(...manualMethods.map((m) => ({ name: m, value: m })))
+              .setDescription(
+                "Actual selection method; omit for a completed pre-start draft session"
+              )
+              .addChoices(...selectionMethods.map((m) => ({ name: m, value: m })))
           )
         )
     )
@@ -301,13 +303,13 @@ export default class FixGameCommand implements Command {
         const method = interaction.options.getString("method");
         if (
           method &&
-          !manualMethods.includes(method as (typeof manualMethods)[number])
+          !selectionMethods.includes(method as (typeof selectionMethods)[number])
         )
           throw new Error("Invalid selection method.");
         return {
           kind: "finalise",
           method: (method ?? undefined) as
-            | (typeof manualMethods)[number]
+            | (typeof selectionMethods)[number]
             | undefined,
         };
       }

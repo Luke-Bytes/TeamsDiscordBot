@@ -35,7 +35,8 @@ export class ImpostorRound {
   private readonly predictions: Record<ImpostorTeam, PrivateBallot>;
   private readonly votes: Record<ImpostorTeam, PrivateBallot>;
   private readonly roster: ImpostorRoster;
-  private readonly assigned: Record<ImpostorTeam, string[]>;
+  private assigned: Record<ImpostorTeam, string[]> = { RED: [], BLUE: [] };
+  private rolesAssigned = false;
   private tallies?: Record<ImpostorTeam, BallotTally>;
   private awards: Record<ImpostorTeam, { psychic: number; sixthSense: number; masterDetective: number }> = {
     RED: { psychic: 0, sixthSense: 0, masterDetective: 0 },
@@ -49,24 +50,33 @@ export class ImpostorRound {
     readonly token: string,
     roster: ImpostorRoster,
     private readonly now = Date.now,
-    private readonly random: ScenarioRandom = Math.random
+    private readonly random: ScenarioRandom = Math.random,
+    deferAssignment = false
   ) {
     this.roster = { RED: [...roster.RED], BLUE: [...roster.BLUE] };
     this.count = impostorsPerTeam(this.roster);
-    this.assigned = drawImpostors(this.roster, random);
+    for (const team of teams) for (const id of this.roster[team]) this.sides.set(id, team);
+    this.predictions = this.newBallots();
+    this.votes = this.newBallots();
+    if (!deferAssignment) this.assignRoles(new Set(this.sides.keys()));
+  }
+
+  /** Freeze roles once, after role-neutral DM checks. Never redraw. */
+  assignRoles(eligible: ReadonlySet<string>): void {
+    if (this.rolesAssigned || this.stage !== "preparation") return unavailable();
+    this.assigned = drawImpostors(this.roster, this.random, eligible);
     for (const team of teams) {
-      for (const id of this.roster[team]) this.sides.set(id, team);
-      for (const slot of drawVoiceSlots(this.assigned[team], random)) {
+      for (const slot of drawVoiceSlots(this.assigned[team], this.random)) {
         this.secrets.set(slot.ownerId, {
-          hand: drawMissionHand(random), rerolled: false, slot,
+          hand: drawMissionHand(this.random), rerolled: false, slot,
           claims: [], voice: "void",
         });
       }
     }
-    this.predictions = this.newBallots();
-    this.votes = this.newBallots();
+    this.rolesAssigned = true;
   }
 
+  get hasAssignedRoles(): boolean { return this.rolesAssigned; }
   get stage(): ImpostorStage { return this.currentStage; }
   get deadline(): number | undefined { return this.currentDeadline; }
 
@@ -86,7 +96,7 @@ export class ImpostorRound {
 
   /** View only the authenticated actor's own card; no co-impostor identities. */
   ownCard(token: string, actor: string) {
-    if (this.stage !== "preparation" && this.stage !== "playing") return unavailable();
+    if (!this.rolesAssigned || (this.stage !== "preparation" && this.stage !== "playing")) return unavailable();
     this.require(token, actor, this.stage);
     const secret = this.secrets.get(actor);
     return secret
@@ -96,11 +106,12 @@ export class ImpostorRound {
 
   acknowledge(token: string, actor: string): void {
     this.require(token, actor, "preparation");
-    this.seen.add(actor);
+    if (this.rolesAssigned) this.seen.add(actor);
   }
 
   ready(): boolean {
-    return this.stage === "preparation" && this.seen.size === this.sides.size;
+    return this.stage === "preparation" && this.rolesAssigned &&
+      [...this.secrets.keys()].every(id => this.seen.has(id));
   }
 
   reroll(token: string, actor: string, unwanted: MissionId): void {

@@ -52,7 +52,6 @@ interface CustomModifierSession {
 }
 
 export default class AnnouncementCommand implements Command {
-  private static readonly modifiersRerollCooldownMs = 15_000;
   public data: SlashCommandSubcommandsOnlyBuilder;
   public name: string = "announce";
   public description: string = "Create a game announcement";
@@ -64,6 +63,7 @@ export default class AnnouncementCommand implements Command {
     "announcement-edit-map",
     "announcement-edit-banned-classes",
     "announcement-edit-modifiers",
+    "announcement-open-custom-modifiers",
     "announcement-custom-save",
     "announcement-custom-reset",
     "announcement-custom-cancel",
@@ -99,9 +99,7 @@ export default class AnnouncementCommand implements Command {
   );
   private static readonly maxAutoResults = 25;
   private initialBannedClasses: AnniClass[] = [];
-  private lastModifiersRerollAt?: number;
   private readonly modifierSelector = new ModifierSelector();
-  private customModifierChoices: Record<string, string> = {};
   private readonly customModifierSessions = new Map<
     string,
     CustomModifierSession
@@ -384,8 +382,8 @@ export default class AnnouncementCommand implements Command {
       return;
     }
 
-    const noElo = interaction.options.getBoolean("no_elo") ?? false;
     const scenarioId = interaction.options.getString("scenario") ?? "none";
+    const noElo = scenarioId === "the-impostors" || (interaction.options.getBoolean("no_elo") ?? false);
     if (noElo && interaction.options.getString("doubleelo")?.toLowerCase() === "yes") {
       await interaction.editReply("No Elo and Double Elo cannot be enabled together. Choose one.");
       return;
@@ -400,8 +398,6 @@ export default class AnnouncementCommand implements Command {
     game.organiserNoElo = noElo;
     game.noElo = noElo;
 
-    this.lastModifiersRerollAt = undefined;
-    this.customModifierChoices = {};
     this.customModifierSessions.clear();
     this.customModifierRevision += 1;
 
@@ -480,7 +476,6 @@ export default class AnnouncementCommand implements Command {
         game.setClassBanLimit(2);
         break;
       case "custom":
-        this.customModifierChoices = this.modifierSelector.getDefaultChoices();
         ModifierSelector.applySelection([]);
         break;
       case "none":
@@ -719,19 +714,17 @@ export default class AnnouncementCommand implements Command {
       .setLabel("🚫 Edit Banned Classes")
       .setStyle(ButtonStyle.Secondary);
 
-    const editModifiersButton = new ButtonBuilder()
+    const rerollModifiersButton = new ButtonBuilder()
       .setCustomId("announcement-edit-modifiers")
-      .setLabel(
-        modifierMode === "randomised"
-          ? "⚙️ Re-Roll Modifiers"
-          : modifierMode === "custom"
-            ? "⚙️ Customise Modifiers"
-            : `⚙️ Modifiers: ${modifierMode === "default" ? "Default" : "None"}`
-      )
+      .setLabel("⚙️ Re-Roll Modifiers")
       .setStyle(ButtonStyle.Secondary)
-      .setDisabled(
-        isConfirmed || modifierMode === "default" || modifierMode === "none"
-      );
+      .setDisabled(isConfirmed);
+
+    const customiseModifiersButton = new ButtonBuilder()
+      .setCustomId("announcement-open-custom-modifiers")
+      .setLabel("⚙️ Customise Modifiers")
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(isConfirmed);
 
     const firstRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
       confirmPingButton,
@@ -742,9 +735,12 @@ export default class AnnouncementCommand implements Command {
     const secondRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
       editTimeButton,
       editMapButton,
-      editBannedClassesButton,
-      editModifiersButton
+      editBannedClassesButton
     );
+    if (modifierMode === "randomised") {
+      secondRow.addComponents(rerollModifiersButton);
+    }
+    secondRow.addComponents(customiseModifiersButton);
 
     return [firstRow, secondRow];
   }
@@ -765,8 +761,9 @@ export default class AnnouncementCommand implements Command {
       return;
     }
     if (
-      interaction.customId === "announcement-edit-modifiers" &&
-      GameInstance.getInstance().modifierMode === "custom"
+      interaction.customId === "announcement-open-custom-modifiers" ||
+      (interaction.customId === "announcement-edit-modifiers" &&
+        GameInstance.getInstance().modifierMode === "custom")
     ) {
       await this.openCustomModifierEditor(interaction);
       return;
@@ -848,26 +845,27 @@ export default class AnnouncementCommand implements Command {
           );
           break;
         }
-        if (
-          this.lastModifiersRerollAt &&
-          Date.now() - this.lastModifiersRerollAt <
-            AnnouncementCommand.modifiersRerollCooldownMs
-        ) {
-          const remainingMs =
-            AnnouncementCommand.modifiersRerollCooldownMs -
-            (Date.now() - this.lastModifiersRerollAt);
-          const remainingSeconds = Math.ceil(remainingMs / 1000);
-          await interaction.editReply(
-            `⏳ Re-roll Modifiers is on cooldown. Try again in ${remainingSeconds}s.`
-          );
-          break;
-        }
-
-        this.resetModifierDerivedState();
-        ModifierSelector.runSelection();
-        this.lastModifiersRerollAt = Date.now();
-        await this.updateAnnouncementMessages();
-        await interaction.editReply("🔄 Modifiers have been rerolled.");
+        await this.runLifecycleOperation(async () => {
+          const game = GameInstance.getInstance();
+          if (
+            game.getLifecycleToken() !== token ||
+            !this.isCurrentAnnouncementMessage(interaction) ||
+            game.announced ||
+            game.modifierMode !== "randomised" ||
+            MatchRecoveryGate.getBlockReason()
+          ) {
+            await interaction.editReply(
+              "This modifier roll is no longer available."
+            );
+            return;
+          }
+          this.resetModifierDerivedState();
+          ModifierSelector.runSelection();
+          this.customModifierRevision += 1;
+          this.customModifierSessions.clear();
+          await this.updateAnnouncementMessages();
+          await interaction.editReply("🔄 Modifiers have been rerolled.");
+        });
         break;
 
       default:
@@ -894,7 +892,7 @@ export default class AnnouncementCommand implements Command {
       session.previewMessage === this.announcementPreviewMessage &&
       session.revision === this.customModifierRevision &&
       !GameInstance.getInstance().announced &&
-      GameInstance.getInstance().modifierMode === "custom"
+      !MatchRecoveryGate.getBlockReason()
     );
   }
 
@@ -1009,8 +1007,25 @@ export default class AnnouncementCommand implements Command {
       return;
     }
 
+    const blocked = MatchRecoveryGate.getBlockReason();
+    if (blocked) {
+      await interaction.reply({
+        content: `Game announcement is blocked pending operator recovery: ${blocked}`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const game = GameInstance.getInstance();
+    const choices = this.modifierSelector.getDefaultChoices();
+    for (const modifier of game.settings.modifiers) {
+      choices[modifier.category] = modifier.name;
+    }
+    if (game.modifierMode === "default") {
+      choices["Class Bans"] = "1 Captain Ban Each (Shared)";
+    }
     const session: CustomModifierSession = {
-      choices: { ...this.customModifierChoices },
+      choices,
       previewMessage: this.announcementPreviewMessage,
       revision: this.customModifierRevision,
       id: randomUUID(),
@@ -1060,17 +1075,30 @@ export default class AnnouncementCommand implements Command {
       return;
     }
 
-    this.customModifierChoices = { ...session.choices };
-    this.customModifierRevision += 1;
-    this.resetModifierDerivedState();
-    ModifierSelector.applySelection(
-      this.modifierSelector.selectionsFromChoices(this.customModifierChoices)
-    );
-    this.customModifierSessions.clear();
-    await Promise.all([
-      this.updateAnnouncementMessages(),
-      interaction.update({ content: "Custom modifiers saved.", components: [] }),
-    ]);
+    await this.runLifecycleOperation(async () => {
+      if (
+        !this.isCustomModifierSessionCurrent(session) ||
+        this.customModifierSessions.get(interaction.user.id) !== session
+      ) {
+        await interaction.reply({
+          content: "This custom modifier editor has expired.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      const selections = this.modifierSelector.selectionsFromChoices(
+        session.choices
+      );
+      this.customModifierRevision += 1;
+      this.resetModifierDerivedState();
+      ModifierSelector.applySelection(selections);
+      GameInstance.getInstance().modifierMode = "custom";
+      this.customModifierSessions.clear();
+      await Promise.all([
+        this.updateAnnouncementMessages(),
+        interaction.update({ content: "Custom modifiers saved.", components: [] }),
+      ]);
+    });
   }
 
   public async handleSelectMenu(

@@ -33,7 +33,7 @@ test("AnnouncementCommand handleButtonPress default path responds", async () => 
   assert(true, "button handled");
 });
 
-test("AnnouncementCommand reroll modifiers is rate-limited to once every 15 seconds", async () => {
+test("AnnouncementCommand allows consecutive modifier rerolls without a cooldown", async () => {
   const cmd = new AnnouncementCommand() as any;
   const guild = new FakeGuild() as any;
   const game = CurrentGameManager.getCurrentGame();
@@ -71,14 +71,10 @@ test("AnnouncementCommand reroll modifiers is rate-limited to once every 15 seco
     await cmd.handleButtonPress(interaction);
     await cmd.handleButtonPress(interaction);
 
-    assert(rerolls === 1, "Second reroll should be blocked by cooldown");
+    assert(rerolls === 2, "Both consecutive rerolls should succeed");
     assert(
-      replies.some((r) => /Modifiers have been rerolled/i.test(r)),
-      "First reroll should succeed"
-    );
-    assert(
-      replies.some((r) => /on cooldown/i.test(r)),
-      "Second reroll should return a cooldown message"
+      replies.filter((r) => /Modifiers have been rerolled/i.test(r)).length === 2,
+      "Both rerolls should return a success message"
     );
   } finally {
     ModifierSelector.runSelection = originalRunSelection;

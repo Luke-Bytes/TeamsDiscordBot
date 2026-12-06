@@ -223,6 +223,11 @@ export default class GameCommand implements Command {
             await interaction.editReply("The scenario has changed. Run the command again.");
             return;
           }
+          // A targeted resend result could reveal DM eligibility or a secret mission-claim role.
+          if (game.scenarios.selectedId === "the-impostors") {
+            await interaction.editReply("For The Impostors, ask everyone to use /game scenario open privately. Individual resends are unavailable to protect secret roles.");
+            return;
+          }
           const outcome = await deliverScenarioAction(game, target.id, interaction.client);
           await interaction.editReply(outcome === "delivered" ? "Private prompt sent to the player." :
             outcome === "failed" ? "DM delivery failed. Ask the player to use /game scenario open in the server." :

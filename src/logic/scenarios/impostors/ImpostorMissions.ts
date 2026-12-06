@@ -27,11 +27,15 @@ export function impostorsPerTeam(roster: ImpostorRoster): number {
   return smaller === 8 ? 1 : smaller < 16 ? 2 : 3;
 }
 
-export function drawImpostors(roster: ImpostorRoster, random?: ScenarioRandom) {
+export function drawImpostors(roster: ImpostorRoster, random?: ScenarioRandom, eligible?: ReadonlySet<string>) {
   const count = impostorsPerTeam(roster);
+  const candidates = (team: ImpostorTeam) => roster[team].filter(id => !eligible || eligible.has(id));
+  const red = candidates("RED");
+  const blue = candidates("BLUE");
+  if (red.length < count || blue.length < count) throw new Error("Insufficient private role eligibility.");
   return {
-    RED: sampleDistinct(roster.RED, count, random),
-    BLUE: sampleDistinct(roster.BLUE, count, random),
+    RED: sampleDistinct(red, count, random),
+    BLUE: sampleDistinct(blue, count, random),
   };
 }
 

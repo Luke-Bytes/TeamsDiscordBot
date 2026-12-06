@@ -299,8 +299,12 @@ export class GameInstance {
     this.recoveryDraftProgress = undefined;
     this.isRestarting = false;
     this.endWorkflowStatus = "idle";
-    this.noElo = this.organiserNoElo || this.isRelaxedSeason;
     this.scenarios.confirmAnnouncement();
+    if (this.scenarios.selectedId === "the-impostors") {
+      this.organiserNoElo = true;
+      this.isDoubleElo = false;
+    }
+    this.noElo = this.organiserNoElo || this.isRelaxedSeason;
     this.gameStartStatus = "idle";
     this.endTime = undefined;
     this.gameWinner = undefined;

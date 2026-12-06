@@ -1,6 +1,6 @@
 # The Impostors - reviewed temporary development specification
 
-**Status: planned, not playable.** Design review updated following the user's corrections. The latest user decisions below supersede conflicting parts of the earlier review and historical agent prompt. This is the implementation handoff, not live rules or Navi knowledge. Preserve the coming-soon preview until the eighth scenario is implemented and tested. No production code or live systems changed.
+**Historical design reference; not live rules or Navi knowledge.** The scenario is implemented but gated pending release validation. The current [implementation and release plan](./the-impostors.md) supersedes this document on unrated matches, DM eligibility, bounded readiness and manual recovery. Earlier recommendations below are retained for design context. Preserve the coming-soon preview until the release gates pass.
 
 ## 1. Decisions and review findings
 

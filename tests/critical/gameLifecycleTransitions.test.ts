@@ -12,6 +12,7 @@ import UnregisterCommand from "../../src/commands/UnregisterCommand";
 import TeamCommand from "../../src/commands/TeamCommand";
 import { GameInstance } from "../../src/database/GameInstance";
 import { CurrentGameManager } from "../../src/logic/CurrentGameManager";
+import { applyRepair } from "../../src/logic/GameRepair";
 import { ConfigManager } from "../../src/ConfigManager";
 import { DiscordUtil } from "../../src/util/DiscordUtil";
 import { MojangAPI } from "../../src/api/MojangAPI";
@@ -205,6 +206,52 @@ test("/game end accepts a started game with finalized populated RED and BLUE tea
     );
   } finally {
     (DiscordUtil as any).sendMessage = originalSend;
+    game.reset();
+  }
+});
+
+test("/game end succeeds after restoring the missing selection marker on a started match", async () => {
+  const game = GameInstance.getInstance();
+  const oldTeam = TeamCommand.instance;
+  const team = new TeamCommand();
+  game.reset();
+  game.announced = true;
+  game.gameId = game.getLifecycleToken();
+  for (let i = 0; i < 12; i++) {
+    game.teams.RED.push(player("red-" + i));
+    game.teams.BLUE.push(player("blue-" + i));
+  }
+  game.teams.UNDECIDED.push(player("spare"));
+  game.tryBeginGameStart();
+  game.completeGameStart();
+  const originalSend = DiscordUtil.sendMessage;
+  (DiscordUtil as any).sendMessage = async () => {};
+  try {
+    const command = new GameCommand();
+    const rejected = await gameEndInteraction();
+    await command.execute(rejected.interaction);
+    assert(
+      /team picking is finalized/i.test(replyText(rejected.interaction)),
+      "Initial end blocked"
+    );
+    assert(!game.isFinished, "Rejected end leaves the game running");
+    applyRepair(game, team, { kind: "finalise", method: "SNAKE_DRAFT" });
+    const accepted = await gameEndInteraction();
+    await command.execute(accepted.interaction);
+    assert(game.isFinished === true, "Repaired match ends normally");
+    assert(
+      /moving players back/i.test(replyText(accepted.interaction)),
+      "Normal MVP flow begins"
+    );
+    assert(
+      game.teams.RED.length === 12 &&
+        game.teams.BLUE.length === 12 &&
+        game.teams.UNDECIDED.length === 1,
+      "Original roster retained"
+    );
+  } finally {
+    DiscordUtil.sendMessage = originalSend;
+    TeamCommand.instance = oldTeam;
     game.reset();
   }
 });

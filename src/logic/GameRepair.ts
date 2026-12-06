@@ -7,8 +7,14 @@ import { RandomTeamPickingSession } from "./teams/RandomTeamPickingSession";
 import { MatchRecoveryGate } from "./MatchRecoveryGate";
 import { GameRecoveryCoordinator } from "./ActiveGameRecovery";
 
-export const manualMethods = ["RANDOMISED", "ELO", "BALANCE"] as const;
-type ManualMethod = (typeof manualMethods)[number];
+export const selectionMethods = [
+  "DRAFT",
+  "SNAKE_DRAFT",
+  "RANDOMISED",
+  "ELO",
+  "BALANCE",
+] as const;
+type SelectionMethod = (typeof selectionMethods)[number];
 
 export type GameRepair =
   | {
@@ -21,7 +27,7 @@ export type GameRepair =
         | "reset-captain-bans"
         | "no-elo";
     }
-  | { kind: "finalise"; method?: ManualMethod }
+  | { kind: "finalise"; method?: SelectionMethod }
   | { kind: "set-turn"; team: "RED" | "BLUE" }
   | { kind: "manual-pick"; target: string }
   | { kind: "add-vote"; voter: string; target: string }
@@ -179,7 +185,6 @@ export function describeRepair(
     "clear-session",
     "unfinalise",
     "resume",
-    "finalise",
     "set-turn",
     "manual-pick",
     "reset-captain-bans",
@@ -220,6 +225,30 @@ export function describeRepair(
         throw new Error(
           "Teams already finalised; inspect or unfinalise first."
         );
+      if (
+        game.isFinished ||
+        game.endTime ||
+        game.gameWinner ||
+        game.getMvpVoterIds().length ||
+        Object.keys(game.mvpVotes.RED).length ||
+        Object.keys(game.mvpVotes.BLUE).length ||
+        game.MVPPlayerRed ||
+        game.MVPPlayerBlue
+      )
+        throw new Error("End/result evidence exists; cannot finalise teams.");
+      if (game.getGameStartStatus() === "started") {
+        if (session?.state === "inProgress" || game.recoveryDraftProgress)
+          throw new Error(
+            "Unresolved team picking; cannot restore the live marker safely."
+          );
+        if (!repair.method || !selectionMethods.includes(repair.method))
+          throw new Error(
+            "Explicit actual selection method required for a started game."
+          );
+        if (!game.teams.RED.length || !game.teams.BLUE.length)
+          throw new Error("Both RED and BLUE must contain players.");
+        return `Restore selection method none → ${repair.method} on the started game; preserve RED ${game.teams.RED.length}, BLUE ${game.teams.BLUE.length}, undecided ${game.teams.UNDECIDED.length}. Confirm only if these are the actual match teams and method.`;
+      }
       if (session instanceof DraftTeamPickingSession) {
         if (repair.method)
           throw new Error("Draft method is inferred; omit method.");
@@ -230,9 +259,9 @@ export function describeRepair(
         throw new Error(
           "Clear the stale session or use its normal confirmation."
         );
-      if (!repair.method || !manualMethods.includes(repair.method))
+      if (!repair.method || !selectionMethods.includes(repair.method))
         throw new Error(
-          "Explicit actual non-draft selection method required for manual teams."
+          "Explicit actual selection method required for manually assembled teams."
         );
       if (
         !game.teams.RED.length ||
@@ -360,7 +389,10 @@ export function applyRepair(
         "Manual picks require the normal roster-operation queue."
       );
     case "finalise":
-      if (session instanceof DraftTeamPickingSession)
+      if (
+        game.getGameStartStatus() === "idle" &&
+        session instanceof DraftTeamPickingSession
+      )
         session.commitCompletedDraft(game, true);
       else game.changeHowTeamsDecided(repair.method!);
       break;

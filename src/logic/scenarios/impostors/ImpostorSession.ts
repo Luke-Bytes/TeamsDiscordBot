@@ -20,6 +20,8 @@ import { ImpostorPrivateControls } from "./ImpostorPrivateControls";
 import { impostorMissions, type ImpostorTeam, type MissionId } from "./ImpostorMissions";
 
 const teams = ["RED", "BLUE"] as const;
+const preparationMs = 90_000;
+const probeMs = 30_000;
 const missionLabel = (id: MissionId) => impostorMissions.find((m) => m.id === id)?.label ?? id;
 
 /** Discord adapter for the optional live/post-game capability, owned by ScenarioCoordinator. */
@@ -41,6 +43,8 @@ export class ImpostorSession implements ScenarioRuntimeSession {
   private abortPending = false;
   private continuationPending = false;
   private readonly moderationConflicts = new Set<string>();
+  private preparationDeadline?: number;
+  private get preparationJob(): string { return `scenario-runtime:${this.token}:role-preparation`; }
 
   constructor(private readonly game: GameInstance, private readonly guild: Guild) {
     this.token = game.getLifecycleToken();
@@ -48,7 +52,7 @@ export class ImpostorSession implements ScenarioRuntimeSession {
     this.channels = { RED: config.channels.redTeamVC, BLUE: config.channels.blueTeamVC };
     this.roles = { RED: config.roles.redTeamRole, BLUE: config.roles.blueTeamRole };
     this.spectatorRole = config.roles.spectatorRole;
-    const round = new ImpostorRound(this.token, this.roster());
+    const round = new ImpostorRound(this.token, this.roster(), Date.now, Math.random, true);
     const adapter = new DiscordVoiceEffectAdapter(guild, this.token,
       (member, channel) => this.eligible(member, channel),
       (id) => this.moderationConflicts.has(id));
@@ -114,7 +118,52 @@ export class ImpostorSession implements ScenarioRuntimeSession {
   }
 
   prepare(): void {
-    this.promptEveryone("Teams are set! Check your private role and optionally make an early guess. Screensharing in team voice chat is not allowed.");
+    if (this.preparationDeadline !== undefined) return;
+    this.preparationDeadline = Date.now() + preparationMs;
+    Scheduler.schedule(this.preparationJob, async () => {
+      const expire = async () => {
+        if (this.current() && this.runtime.round.stage === "preparation" && !this.runtime.round.ready()) await this.abort();
+      };
+      if (TeamCommand.instance) await TeamCommand.instance.runRosterOperation(expire);
+      else await expire();
+    }, new Date(this.preparationDeadline));
+    // Do not hold the roster lock while waiting for Discord REST.
+    void this.prepareRoles().catch(() => {
+      if (this.current()) void this.abort().catch(() => {
+        console.error(`event=scenario.preparation match=${this.token} status=cleanup_failed`);
+      });
+    });
+  }
+
+  private preparing(): boolean {
+    return this.current() && this.runtime.round.stage === "preparation" &&
+      this.runtime.round.matchesRoster(this.roster()) &&
+      this.preparationDeadline !== undefined &&
+      (Date.now() < this.preparationDeadline || this.runtime.round.ready());
+  }
+
+  private async prepareRoles(): Promise<void> {
+    const roster = this.roster();
+    void this.notify("Teams are set! Enable DMs from server members to be eligible for a secret role. Check your DMs or open your private card when roles are ready. This match is unrated.", true);
+    const ids = [...roster.RED, ...roster.BLUE];
+    const eligible = new Set<string>();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      // The same neutral message goes to every player, before any roles exist.
+      await Promise.race([
+        Promise.allSettled(ids.map(async id => {
+          const member = await this.guild.members.fetch(id);
+          if (!this.preparing() || this.runtime.round.hasAssignedRoles) return;
+          await member.send({ content: "The Impostors: private role delivery check. Check your DMs again when roles are ready. This message does not indicate your role." });
+          if (this.preparing() && !this.runtime.round.hasAssignedRoles) eligible.add(id);
+        })),
+        new Promise<void>(resolve => { timer = setTimeout(resolve, probeMs); }),
+      ]);
+    } finally { if (timer) clearTimeout(timer); }
+    if (!this.preparing()) return;
+    try { this.runtime.round.assignRoles(eligible); }
+    catch { await this.abort(); return; }
+    this.promptEveryone("Private roles are ready! Check your DMs or use Open My Scenario, and optionally make an early guess. Screensharing in team voice chat is not allowed.");
   }
 
   private promptEveryone(content: string): void {
@@ -147,13 +196,15 @@ export class ImpostorSession implements ScenarioRuntimeSession {
   }
 
   open(actorId: string) {
-    if (!this.current() || !this.runtime.round.matchesRoster(this.roster()) ||
+    if (!this.current() || !this.runtime.round.hasAssignedRoles || !this.runtime.round.matchesRoster(this.roster()) ||
+        (this.runtime.round.stage === "preparation" && !this.preparing()) ||
         !this.game.getPlayers().some((p) => p.discordSnowflake === actorId)) return null;
     return this.controls.open(actorId);
   }
 
   apply(customId: string, actorId: string, value: ScenarioValue) {
-    if (!this.current() || !this.runtime.round.matchesRoster(this.roster()) ||
+    if (!this.current() || !this.runtime.round.hasAssignedRoles || !this.runtime.round.matchesRoster(this.roster()) ||
+        (this.runtime.round.stage === "preparation" && !this.preparing()) ||
         !this.game.getPlayers().some((p) => p.discordSnowflake === actorId))
       throw new Error("That scenario interaction is no longer available.");
     const prompt = this.controls.apply(customId, actorId, value);
@@ -163,8 +214,11 @@ export class ImpostorSession implements ScenarioRuntimeSession {
   }
 
   delivered(actorId: string): void {
-    if (this.current() && this.runtime.round.stage === "preparation") {
-      try { this.runtime.round.acknowledge(this.token, actorId); }
+    if (this.preparing() && this.runtime.round.hasAssignedRoles) {
+      try {
+        this.runtime.round.acknowledge(this.token, actorId);
+        if (this.runtime.round.ready()) Scheduler.cancel(this.preparationJob);
+      }
       catch { /* No longer an eligible participant. */ }
     }
   }
@@ -176,7 +230,7 @@ export class ImpostorSession implements ScenarioRuntimeSession {
     const round = this.runtime.round;
     if (round.stage === "aborted") return null;
     if (!round.matchesRoster(this.roster())) return "Scenario roster changed; stop the scenario before starting.";
-    if (!round.ready()) return "Waiting for everyone to receive or privately open their role card. Use /game scenario open; organisers can stop the scenario if needed.";
+    if (!round.ready()) return "Private role preparation is in progress. Players can use /game scenario open when cards are ready. The scenario will automatically stop if preparation cannot complete safely.";
     if (!this.game.startTime) return "An announced start time is required.";
     return null;
   }
@@ -201,6 +255,7 @@ export class ImpostorSession implements ScenarioRuntimeSession {
 
   async started(): Promise<void> {
     if (this.runtime.round.stage === "aborted") return;
+    Scheduler.cancel(this.preparationJob);
     try {
       await this.streams.verify(this.streamTeams());
       this.runtime.start(this.game.startTime!.getTime());
@@ -258,7 +313,7 @@ export class ImpostorSession implements ScenarioRuntimeSession {
     } else if (stage === "aborted") {
       await this.restoreStreams();
       await this.continueOrdinaryEnd();
-      await this.notify("The Impostors has been stopped. There is no scenario result; the ordinary match result still counts.");
+      await this.notify("The Impostors has been stopped. There is no scenario result; the ordinary unrated match can continue. No private roles will be revealed.");
     }
   }
 
@@ -286,6 +341,7 @@ export class ImpostorSession implements ScenarioRuntimeSession {
 
   abort(): Promise<void> {
     if (!this.aborting) {
+      Scheduler.cancel(this.preparationJob);
       this.abortPending = true;
       this.aborting = (async () => {
         await this.runtime.abort();
@@ -337,7 +393,7 @@ export class ImpostorSession implements ScenarioRuntimeSession {
     return [
       `Runtime: ${round.stage}`,
       round.deadline ? `Next stage: <t:${Math.floor(round.deadline / 1000)}:R>` : "",
-      round.stage === "preparation" ? (this.startBlock() ?? "All private role cards delivered.") : "",
+      round.stage === "preparation" ? (this.startBlock() ?? "Private role preparation complete.") : "",
       this.voiceIssues.length ? `Voice cleanup - inspect: ${this.voiceIssues.join(", ")}` : "",
       this.streamIssues.length ? `Stream overwrites - channel/member: ${this.streamIssues.join(", ")}` : "",
       this.continuationFailed ? "Ordinary post-game continuation failed; inspect channels and MVP prompts." : "",

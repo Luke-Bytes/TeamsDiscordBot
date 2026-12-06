@@ -80,7 +80,21 @@ async function runtimeAction(game: any, actor: string, action: string, value: an
 test("FLOW The Impostors: private roles, live sabotage, full postgame ballot and reveal, cleanup", async () => fixture("the-impostors", 16, async f => {
   const { game, ids } = f;
   f.captains();
+  // DM eligibility probes succeed for most players; all actual cards must be
+  // reopened, and some innocents cannot receive even the neutral probe.
+  const dmBlocked = new Set(ids.slice(0, 2));
+  const probes: string[] = [];
+  for (const id of ids) {
+    f.guild.members.cache.get(id).send = async (payload: any) => {
+      if (!payload.content.includes("private role delivery check")) throw new Error("card delivery failed");
+      probes.push(id);
+      if (dmBlocked.has(id)) throw new Error("closed DMs");
+    };
+  }
   await normalDraft(f);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assertEqual(probes.length, ids.length, "role-neutral probe attempted for every participant");
+  assert(game.noElo && game.organiserNoElo && !game.isDoubleElo, "scenario announcement forced unrated");
   const voice = mockVoice(f);
   assert(game.scenarios.hasRuntime, "actual coordinator created session at final team confirmation");
   assert(game.scenarios.startBlock(), "failed DMs require private role-card access");
@@ -90,6 +104,7 @@ test("FLOW The Impostors: private roles, live sabotage, full postgame ballot and
     const p = await game.scenarios.reopenAction(id);
     assert(p, "each registered player gets private role");
     if (p.content.includes("Your role: Impostor")) {
+      assert(!dmBlocked.has(id), "DM-ineligible participant never selected");
       const team = game.getPlayersTeam(game.getPlayers().find((x: any) => x.discordSnowflake === id));
       assigned[team].push(id);
       const reroll = wire(p).find(c => c.custom_id?.endsWith(":reroll"));
@@ -101,7 +116,7 @@ test("FLOW The Impostors: private roles, live sabotage, full postgame ballot and
       assert(p.content.includes("Your role: Innocent"), "other player is innocent");
       assert(!p.content.includes("compulsory sabotage"), "no secret missions on innocent card");
     }
-    game.scenarios.markPromptDelivered(id);
+    if (!dmBlocked.has(id)) game.scenarios.markPromptDelivered(id);
   }
   assertEqual(assigned.RED.length, 1, "one impostor on 8-person red team");
   assertEqual(assigned.BLUE.length, 1, "one impostor on 8-person blue team");
@@ -191,4 +206,39 @@ test("FLOW The Impostors: roster invalidation voids preparation and releases nor
   assertEqual(game.scenarios.publicMatchMetadata().status, "void", "changed final roster aborts scenario");
   assertEqual(game.scenarios.runtimeShutdownBlock(), null, "aborted runtime can be reset");
   assertEqual(game.scenarios.startBlock(), null, "ordinary match not blocked by voided scenario");
+  game.refreshNoElo();
+  assert(game.noElo, "voided scenario remains unrated");
+}));
+
+test("FLOW The Impostors: too few reachable players voids without revealing eligibility", async () => fixture("the-impostors", 16, async f => {
+  f.captains();
+  for (const id of f.ids) f.guild.members.cache.get(id).send = async () => { throw new Error("closed DMs"); };
+  await normalDraft(f);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assertEqual(f.game.scenarios.publicMatchMetadata().status, "void", "no eligible roles means void");
+  assertEqual(f.game.scenarios.startBlock(), null, "ordinary match released");
+  assertEqual(await f.game.scenarios.reopenAction(f.ids[0]), null, "no secret card after void");
+  assert(![...f.jobs.keys()].some((key: string) => key.includes("role-preparation")), "timeout cancelled");
+  await f.game.scenarios.cancel();
+  f.game.refreshNoElo();
+  assert(f.game.noElo && f.game.organiserNoElo, "explicit scenario cancellation retains unrated match");
+}));
+
+test("FLOW The Impostors: inaccessible assigned card times out without redrawing or leaking roles", async () => fixture("the-impostors", 16, async f => {
+  f.captains();
+  for (const id of f.ids) f.guild.members.cache.get(id).send = async (payload: any) => {
+    if (!payload.content.includes("private role delivery check")) throw new Error("closed DMs after probe");
+  };
+  await normalDraft(f);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert(f.game.scenarios.startBlock(), "assigned cards not received");
+  const first = await f.game.scenarios.reopenAction(f.ids[0]);
+  assert(first, "private card exists before deadline");
+  const status = f.game.scenarios.triggerStatus();
+  assert(!f.ids.some((id: string) => status.includes(id)), "organiser readiness does not disclose participant IDs");
+  await f.fire(":role-preparation");
+  assertEqual(f.game.scenarios.publicMatchMetadata().status, "void", "bounded fallback voids roles");
+  assertEqual(f.game.scenarios.startBlock(), null, "ordinary match can proceed");
+  assertEqual(await f.game.scenarios.reopenAction(f.ids[0]), null, "old card cannot be reopened");
+  assert(f.game.noElo, "fallback stays unrated");
 }));

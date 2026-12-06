@@ -85,10 +85,10 @@ export const upcomingScenarioMetadata = {
     name: "The Impostors",
     description: "Someone on your team is up to no good! Play to win, spot the impostors and see who gets away with their secret missions.",
     information: {
-      players: "Once teams are picked, check your private role. If you're innocent, play as usual and keep an eye on your teammates. You can make an early guess at who's an impostor before the game starts!",
-      rules: "Impostors get five secret missions and aim to complete any four without getting caught. Expect a few suspicious goings-on and temporary voice chat sabotages. Everyone still tries to win. Only assigned sabotage is allowed, and no sharing role cards or screensharing in team voice chat.",
+      players: "Enable DMs from server members before teams are finalised to be eligible for an impostor role. If DMs fail, you can still play as an innocent. Check your private role or use /game scenario open. You can make an early guess before the game starts!",
+      rules: "This match is unrated, even if the scenario is stopped. Impostors get five secret missions and aim to complete any four without getting caught. Expect temporary voice chat sabotages. Everyone still tries to win. Only assigned sabotage is allowed, and no sharing role cards or screensharing in team voice chat.",
       deadlines: "After the game, you'll have four minutes to discuss your suspicions, then vote privately. You get one vote per impostor on your team. Once voting closes, we'll find out which missions were completed. Have one last guess before the impostors are revealed!",
-      organiser: "Teams are picked as usual. The bot will handle the secret roles, sabotage windows, votes and reveal. Impostors report their own completed missions. An impostor's perfect victory means winning the game, completing their missions and escaping detection.",
+      organiser: "Pick teams normally. Private DM checks determine role eligibility, never visible to organisers. If preparation cannot safely complete within 90 seconds, the scenario is void and the ordinary unrated match may proceed. The bot handles sabotage, votes and reveal. After a crash, inspect cleanup receipts manually.",
     },
   },
 } satisfies Record<string, Metadata>;

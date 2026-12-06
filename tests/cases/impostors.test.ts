@@ -43,6 +43,29 @@ test("Impostors: fixed catalogue, five distinct missions and equal roles based o
   assertEqual(replacement.slice(1).join(), hand.slice(1).join(), "other missions unchanged");
 });
 
+test("Impostors: only DM-eligible players can receive roles; innocent access is optional", () => {
+  const sides = roster(9, 12);
+  const eligible = new Set(["r2", "r4", "b3", "b7", "outsider"]);
+  const drawn = drawImpostors(sides, zero, eligible);
+  assertEqual(drawn.RED.join(), "r2,r4", "eligible red pool only");
+  assertEqual(drawn.BLUE.join(), "b3,b7", "eligible blue pool only");
+  rejects(() => drawImpostors(sides, zero, new Set(["r2", "b3", "b7"])), "do not reduce role counts or draw from other team");
+  const round = new ImpostorRound("match", sides, Date.now, zero, true);
+  assert(!round.ready(), "cannot start before assignment");
+  rejects(() => round.ownCard("match", "r2"), "no card before assignment");
+  round.acknowledge("match", "r2");
+  round.assignRoles(eligible);
+  rejects(() => round.assignRoles(eligible), "no reroll of secret roles");
+  assertEqual(round.ownCard("match", "r0").role, "innocent", "DM-ineligible player still plays");
+  for (const id of ["r4", "b3", "b7"]) round.acknowledge("match", id);
+  assert(!round.ready(), "pre-assignment acknowledgement cannot satisfy readiness");
+  round.acknowledge("match", "r2");
+  assert(round.ready(), "innocent acknowledgement not required");
+  assert(round.ballot("match", "r0").choices.includes("r2"), "DM-ineligible innocent still participates in predictions");
+  round.beginPlaying();
+  assertEqual(round.scheduledSlots().length, 4, "same role count and sabotage quota");
+});
+
 test("Private ballot: majority positive quorum, cutoff ties and owner validation", () => {
   const ids = roster(10).RED;
   const ballot = new PrivateBallot(ids, ids, 2);
@@ -429,4 +452,69 @@ test("Impostors Discord voice adapter: recheck permissions, preexisting flags, d
   eligible = true;
   assertEqual(await adapter.restore(deaf), "restored", "known field restored");
   assert(!voice.serverDeaf, "deafen clear");
+});
+
+test("Impostors Discord voice adapter: all six effects, owned isolation and uncertain move cleanup", async () => {
+  const P = PermissionFlagsBits;
+  const bot = { id: "bot" };
+  const ids = roster(8).RED;
+  const members = new Map(ids.map(id => [id, { id, manageable: true, user: { bot: false }, isCommunicationDisabled: () => false }]));
+  let failedMove: string | undefined;
+  const states = new Map(ids.map(id => {
+    const voice = {
+      channelId: "red", serverMute: false, serverDeaf: false,
+      setMute: async (value: boolean) => { voice.serverMute = value; },
+      setDeaf: async (value: boolean) => { voice.serverDeaf = value; },
+      setChannel: async (target: any) => {
+        voice.channelId = typeof target === "string" ? target : target.id;
+        if (id === failedMove && voice.channelId !== "red") throw new Error("REST acknowledgement lost");
+      },
+    };
+    return [id, voice] as const;
+  }));
+  const channels = new Map<string, any>();
+  const makeChannel = (id: string) => ({
+    id, type: ChannelType.GuildVoice, parentId: "category",
+    permissionsFor: (member: any) => new PermissionsBitField(member === bot ? P.Administrator : P.ViewChannel | P.Connect),
+    get members() { return new Map([...states].filter(([, voice]) => voice.channelId === id)); },
+    delete: async () => { channels.delete(id); },
+  });
+  channels.set("red", makeChannel("red"));
+  channels.set("unrelated", makeChannel("unrelated"));
+  let created: any;
+  const guild = { id: "guild", members: { me: bot, fetch: async (input: any) => members.get(input.user) },
+    voiceStates: { fetch: async (id: string) => states.get(id) },
+    channels: { fetch: async (id: string) => channels.get(id), create: async (options: any) => {
+      created = options;
+      const channel = makeChannel("isolation");
+      channels.set(channel.id, channel);
+      return channel;
+    } },
+  };
+  const adapter = new DiscordVoiceEffectAdapter(guild as any, "match", () => true, () => false);
+  const request = { token: "match", slotId: "slot", team: "RED", channelId: "red", eligibleIds: ids, captainId: ids[0], latestStart: Date.now() + 100_000 };
+  for (const effect of Object.keys(voiceEffects) as (keyof typeof voiceEffects)[]) {
+    const service = new VoiceEffectService("match", adapter, () => true, Date.now, zero);
+    assertEqual(await service.activate({ ...request, effect }), "fulfilled", `${effect} applied through real adapter`);
+    if (voiceEffects[effect].operation === "move") {
+      assert(channels.has("isolation"), "owned temporary channel exists");
+      const everyone = created.permissionOverwrites.find((o: any) => o.id === guild.id);
+      assert(everyone.deny.includes(P.Connect) && everyone.deny.includes(P.Stream), "isolation denies outsiders and screenshare");
+      const selected = created.permissionOverwrites.filter((o: any) => ids.includes(o.id));
+      assert(selected.every((o: any) => o.deny.includes(P.Stream)), "selected members cannot stream");
+    }
+    const cleanup = await service.stop();
+    assertEqual(cleanup.unresolved.length + cleanup.channels.length, 0, "clean restoration");
+    assert(!channels.has("isolation") && channels.has("unrelated"), "only owned isolation deleted");
+    assert([...states.values()].every(v => v.channelId === "red" && !v.serverMute && !v.serverDeaf), "all applied state restored");
+  }
+  assertEqual(await adapter.removeIsolation("unrelated"), false, "unowned channel never deleted");
+  failedMove = ids[0];
+  const failed = new VoiceEffectService("match", adapter, () => true, Date.now, zero);
+  assertEqual(await failed.activate({ ...request, effect: "quarantine" }), "void", "partial uncertain move cannot earn credit");
+  const cleanup = await failed.stop();
+  assertEqual(cleanup.unresolved[0].memberId, failedMove, "uncertain movement retained for staff");
+  assert(cleanup.channels.includes("isolation"), "occupied owned channel retained for staff");
+  assertEqual(states.get(failedMove)!.channelId, "isolation", "uncertain move not blindly reverted");
+  assert(ids.slice(1).every(id => states.get(id)!.channelId === "red"), "known successful moves restored");
 });
