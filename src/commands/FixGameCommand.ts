@@ -172,6 +172,18 @@ export default class FixGameCommand implements Command {
         .addSubcommand((s) =>
           reasonOption(
             s
+              .setName("start")
+              .setDescription("Mark the game started without moving players or running game start")
+          ).addStringOption((o) =>
+            o
+              .setName("method")
+              .setDescription("Actual selection method, only if missing")
+              .addChoices(...selectionMethods.map((m) => ({ name: m, value: m })))
+          )
+        )
+        .addSubcommand((s) =>
+          reasonOption(
+            s
               .setName("restore-prestart")
               .setDescription(
                 "Restore pre-start only if the match has not actually started"
@@ -299,7 +311,8 @@ export default class FixGameCommand implements Command {
         return { kind: "unfinalise" };
       case "teams/resume":
         return { kind: "resume" };
-      case "teams/finalise": {
+      case "teams/finalise":
+      case "state/start": {
         const method = interaction.options.getString("method");
         if (
           method &&
@@ -307,7 +320,7 @@ export default class FixGameCommand implements Command {
         )
           throw new Error("Invalid selection method.");
         return {
-          kind: "finalise",
+          kind: sub === "start" ? "start" : "finalise",
           method: (method ?? undefined) as
             | (typeof selectionMethods)[number]
             | undefined,

@@ -650,6 +650,69 @@ test("fix-game conservative pre-start restoration preserves match identity and r
     );
   }));
 
+test("fix-game state start preserves a 12v12 roster and skips the normal start workflow", () =>
+  fixture(async ({ game, team, fix, guild }) => {
+    game.teams.RED.push(...Array.from({ length: 11 }, (_, i) => player("r" + i)));
+    game.teams.BLUE.push(...Array.from({ length: 11 }, (_, i) => player("b" + i)));
+    game.teams.UNDECIDED = [player("spare")];
+    game.lateSignups.add("spare");
+    game.isFinished = false;
+    game.changeHowTeamsDecided("SNAKE_DRAFT");
+    const id = game.gameId;
+    const roster = game.teams;
+    const original = repairFingerprint(game, team.teamPickingSession);
+    const preview = await confirmRepair(fix, guild, "state", "start");
+    assert(
+      preview.replies[0].content.includes("No voice moves"),
+      "Explicit state-only preview"
+    );
+    assertEqual(game.getGameStartStatus(), "started");
+    assertEqual(game.teamsDecidedBy, "SNAKE_DRAFT");
+    assertEqual(game.gameId, id);
+    assertEqual(game.teams, roster);
+    assertEqual(game.noElo, false);
+    assert(game.hasFinalizedPlayableTeams(), "Normal end eligibility");
+    rejects(() => applyRepair(game, team, { kind: "start" }), "already started");
+    applyRepair(game, team, { kind: "restore-prestart" });
+    assertEqual(repairFingerprint(game, team.teamPickingSession), original);
+    game.changeHowTeamsDecided(null);
+    await confirmRepair(fix, guild, "state", "start", { method: "DRAFT" });
+    assertEqual(game.getGameStartStatus(), "started");
+    assertEqual(game.teamsDecidedBy, "DRAFT");
+    assertEqual(game.teams, roster);
+    assertEqual(game.teams.UNDECIDED.length, 1);
+  }));
+
+test("fix-game state start enforces lifecycle, roster and rating safeguards", () =>
+  fixture(async ({ game, team }) => {
+    const repair = { kind: "start", method: "ELO" } as const;
+    rejects(() => applyRepair(game, team, { kind: "start" }), "selection method required");
+    const blue = game.teams.BLUE.pop()!;
+    rejects(() => applyRepair(game, team, repair), "Both RED and BLUE");
+    game.teams.BLUE.push(blue);
+    game.teamsDecidedBy = "BALANCE";
+    rejects(() => applyRepair(game, team, repair), "omit method");
+    game.changeHowTeamsDecided(null);
+    const s = draft(game, team);
+    rejects(() => applyRepair(game, team, repair), "Unresolved team picking");
+    s.state = "finalized";
+    game.tryBeginGameStart();
+    rejects(() => applyRepair(game, team, repair), "active/unresolved");
+    game.releaseGameStart();
+    game.endTime = new Date();
+    rejects(() => applyRepair(game, team, repair), "End/result evidence");
+    game.endTime = undefined;
+    game.organiserNoElo = true;
+    game.isDoubleElo = true;
+    rejects(() => applyRepair(game, team, repair), "conflicts with Double Elo");
+    game.organiserNoElo = false;
+    game.isDoubleElo = false;
+    applyRepair(game, team, repair);
+    assertEqual(game.getGameStartStatus(), "started");
+    assertEqual(game.noElo, true);
+    assertEqual(game.organiserNoElo, false);
+  }));
+
 test("fix-game MVP repairs keep voters and totals consistent; No Elo cannot force rated game", () =>
   fixture(({ game, team }) => {
     game.teams.RED.push(...game.teams.UNDECIDED.splice(0, 2));

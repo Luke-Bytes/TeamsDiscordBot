@@ -27,7 +27,7 @@ export type GameRepair =
         | "reset-captain-bans"
         | "no-elo";
     }
-  | { kind: "finalise"; method?: SelectionMethod }
+  | { kind: "finalise" | "start"; method?: SelectionMethod }
   | { kind: "set-turn"; team: "RED" | "BLUE" }
   | { kind: "manual-pick"; target: string }
   | { kind: "add-vote"; voter: string; target: string }
@@ -272,6 +272,35 @@ export function describeRepair(
           "Manually assembled teams must contain all registered players."
         );
       return `Selection method none → ${repair.method}; RED ${game.teams.RED.length}, BLUE ${game.teams.BLUE.length}.`;
+    case "start": {
+      if (game.getGameStartStatus() !== "idle")
+        throw new Error("Game is already started.");
+      if (
+        game.isFinished ||
+        game.endTime ||
+        game.gameWinner ||
+        game.getMvpVoterIds().length ||
+        Object.keys(game.mvpVotes.RED).length ||
+        Object.keys(game.mvpVotes.BLUE).length ||
+        game.MVPPlayerRed ||
+        game.MVPPlayerBlue
+      )
+        throw new Error("End/result evidence exists; cannot mark started.");
+      if (session?.state === "inProgress" || game.recoveryDraftProgress)
+        throw new Error("Unresolved team picking; cannot mark started safely.");
+      if (!game.teams.RED.length || !game.teams.BLUE.length)
+        throw new Error("Both RED and BLUE must contain players.");
+      if (game.teamsDecidedBy && repair.method)
+        throw new Error("Selection method already recorded; omit method.");
+      if (!game.teamsDecidedBy &&
+          (!repair.method || !selectionMethods.includes(repair.method)))
+        throw new Error("Explicit actual selection method required when teams are not finalised.");
+      if (game.organiserNoElo && game.isDoubleElo)
+        throw new Error("No Elo conflicts with Double Elo; correct settings first.");
+      const noElo = game.noElo || game.organiserNoElo ||
+        game.isRelaxedSeason || game.shouldBeNoEloForPlayerCount();
+      return `Start status idle → started; selection method ${game.teamsDecidedBy ?? "none"} → ${game.teamsDecidedBy ?? repair.method}; No Elo ${game.noElo} → ${noElo}. Preserve RED ${game.teams.RED.length}, BLUE ${game.teams.BLUE.length}, undecided ${game.teams.UNDECIDED.length}. No voice moves, roles, messages or normal start workflow. Confirm only if the match has actually started and the roster is correct.`;
+    }
     case "restore-prestart":
       if (game.getGameStartStatus() === "idle" && !game.isFinished)
         throw new Error("Game is already pre-start.");
@@ -395,6 +424,16 @@ export function applyRepair(
       )
         session.commitCompletedDraft(game, true);
       else game.changeHowTeamsDecided(repair.method!);
+      break;
+    case "start":
+      if (game.tryBeginGameStart() !== "acquired")
+        throw new Error("Game start is no longer available.");
+      if (!game.teamsDecidedBy)
+        game.changeHowTeamsDecided(repair.method!);
+      // Never turn an existing unrated match into a rated match during repair.
+      game.noElo = game.noElo || game.organiserNoElo ||
+        game.isRelaxedSeason || game.shouldBeNoEloForPlayerCount();
+      game.completeGameStart();
       break;
     case "restore-prestart":
       game.restorePreStartPhase();

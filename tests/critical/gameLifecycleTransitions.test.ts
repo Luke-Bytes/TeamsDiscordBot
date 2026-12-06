@@ -256,6 +256,40 @@ test("/game end succeeds after restoring the missing selection marker on a start
   }
 });
 
+test("/game end succeeds after state-only start without running Discord start operations", async () => {
+  const game = GameInstance.getInstance();
+  const oldTeam = TeamCommand.instance;
+  const team = new TeamCommand();
+  game.reset();
+  game.announced = true;
+  game.gameId = game.getLifecycleToken();
+  game.teams.RED.push(player("red"));
+  game.teams.BLUE.push(player("blue"));
+  game.teams.UNDECIDED.push(player("spare"));
+  const originalSend = DiscordUtil.sendMessage;
+  const originalMove = DiscordUtil.moveToVC;
+  const originalAssign = DiscordUtil.assignRole;
+  let startOperations = 0;
+  (DiscordUtil as any).sendMessage = async () => { startOperations++; };
+  (DiscordUtil as any).moveToVC = async () => { startOperations++; };
+  (DiscordUtil as any).assignRole = async () => { startOperations++; };
+  try {
+    applyRepair(game, team, { kind: "start", method: "DRAFT" });
+    assert(startOperations === 0, "State repair performs no Discord operations");
+    const { interaction } = await gameEndInteraction();
+    await new GameCommand().execute(interaction);
+    assert(game.isFinished === true, "State-only start permits normal end");
+    assert(/moving players back/i.test(replyText(interaction)), "Normal MVP flow begins");
+    assert(game.noElo, "Minimum attendance enforced");
+  } finally {
+    DiscordUtil.sendMessage = originalSend;
+    DiscordUtil.moveToVC = originalMove;
+    DiscordUtil.assignRole = originalAssign;
+    TeamCommand.instance = oldTeam;
+    game.reset();
+  }
+});
+
 function deferredEndTest() {
   let release!: () => void;
   const promise = new Promise<void>((resolve) => { release = resolve; });
