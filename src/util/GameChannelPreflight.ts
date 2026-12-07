@@ -249,7 +249,7 @@ export class GameChannelPreflight {
       if (rule.team) {
         const own = roles[rule.team];
         const other = roles[rule.team === "red" ? "blue" : "red"];
-        if (publicView) {
+        if (rule.kind === "text" && publicView) {
           add(
             "error",
             rule.label,
@@ -278,6 +278,7 @@ export class GameChannelPreflight {
           );
         }
         if (
+          rule.kind === "text" &&
           other &&
           can(channel, other, PermissionFlagsBits.ViewChannel) !== false
         ) {
@@ -288,6 +289,7 @@ export class GameChannelPreflight {
           );
         }
         if (
+          rule.kind === "text" &&
           notifyRole &&
           can(channel, notifyRole, PermissionFlagsBits.ViewChannel) !== false
         ) {
@@ -297,23 +299,22 @@ export class GameChannelPreflight {
             "Game Notify role can view this private team channel (or access could not be verified). Remove its access."
           );
         }
-        if (
-          rule.kind === "voice" &&
-          notifyRole &&
-          can(channel, notifyRole, PermissionFlagsBits.Connect) !== false
-        ) {
-          add(
-            "error",
-            rule.label,
-            "Game Notify role can connect to this private team voice channel (or access could not be verified)."
-          );
-        }
-
         if (rule.kind === "voice") {
+          if (
+            notifyRole &&
+            can(channel, notifyRole, PermissionFlagsBits.ViewChannel) !== true
+          ) {
+            add(
+              "warning",
+              rule.label,
+              "Game Notify role cannot view this voice channel (or access could not be verified). Allow View Channel, but deny Connect."
+            );
+          }
           for (const [subject, label, mustConnect] of [
             [guild.roles.everyone, "@everyone", false],
             [own, `${rule.team} role`, true],
             [other, "Opposing role", false],
+            [notifyRole, "Game Notify role", false],
           ] as const) {
             if (!subject) continue;
             const allowed = can(channel, subject, PermissionFlagsBits.Connect);
@@ -321,20 +322,28 @@ export class GameChannelPreflight {
               add(
                 "error",
                 rule.label,
-                `${label} ${mustConnect ? "cannot connect" : "can connect"} to this team's voice channel.`
+                allowed === null
+                  ? `Could not verify Connect permission for ${label}.`
+                  : `${label} ${mustConnect ? "cannot connect" : "can connect"} to this team's voice channel. ${mustConnect ? "Allow" : "Deny"} Connect.`
               );
             }
           }
         }
 
-        // Other role overwrites can override a deny on the rival team. Member
-        // overwrites can similarly let individuals bypass team isolation.
+        // Text channels are isolated by visibility; voice channels by Connect.
+        // Other role/member overwrites may bypass those restrictions.
         if ("permissionOverwrites" in channel) {
           for (const overwrite of channel.permissionOverwrites.cache.values()) {
-            if (overwrite.id === guild.id || overwrite.id === own?.id) continue;
-            const extraView = overwrite.allow.has(
-              PermissionFlagsBits.ViewChannel
-            );
+            if (
+              overwrite.type === OverwriteType.Role &&
+              [guild.id, own?.id, other?.id, notifyRole?.id].includes(
+                overwrite.id
+              )
+            )
+              continue;
+            const extraView =
+              rule.kind === "text" &&
+              overwrite.allow.has(PermissionFlagsBits.ViewChannel);
             const extraConnect =
               rule.kind === "voice" &&
               overwrite.allow.has(PermissionFlagsBits.Connect);
@@ -357,21 +366,13 @@ export class GameChannelPreflight {
         }
       } else if (
         rule.kind !== "category" &&
-        [
-          "announcements",
-          "registration",
-          "gameFeed",
-          "botCommands",
-          "teamPickingChat",
-          "teamPickingVC",
-          "eventSignUps",
-        ].includes(rule.key) &&
-        !publicView
+        notifyRole &&
+        can(channel, notifyRole, PermissionFlagsBits.ViewChannel) !== true
       ) {
         add(
           "warning",
           rule.label,
-          "@everyone cannot view this common channel; check that players can access it."
+          "Game Notify role cannot view this common channel (or access could not be verified). Allow View Channel so players can access it."
         );
       }
 
@@ -469,13 +470,24 @@ export function formatGameChannelPreflight(
   const warnings = report.issues.filter(
     (issue) => issue.severity === "warning"
   );
-  const heading = report.ok
+  const heading = report.issues.length === 0
     ? `✅ Pre-flight passed: ${report.checked} game channels checked.`
     : `⚠️ Pre-flight found ${errors.length} permission/setup issue(s) and ${warnings.length} warning(s) across ${report.checked} checked channels. Review and fix these; the audit does not block announcements.`;
+  const formatIssue = (issue: PreflightIssue) => {
+    const location = issue.location.toLowerCase();
+    const emoji = location.startsWith("red team ")
+      ? "🔴"
+      : location.startsWith("blue team ")
+        ? "🔵"
+        : issue.severity === "error"
+          ? "❌"
+          : "⚠️";
+    return `${emoji} **${issue.location}:** ${issue.detail}`;
+  };
   const lines = [
     heading,
-    ...errors.map((issue) => `🔴 **${issue.location}:** ${issue.detail}`),
-    ...warnings.map((issue) => `⚠️ **${issue.location}:** ${issue.detail}`),
+    ...errors.map(formatIssue),
+    ...warnings.map(formatIssue),
   ];
   let message = "";
   for (const [index, line] of lines.entries()) {
@@ -487,8 +499,8 @@ export function formatGameChannelPreflight(
   }
   return (
     message +
-    (report.ok
-      ? "\nNote: server administrators and members with multiple roles can bypass role-only visibility checks; review any intentional exceptions."
+    (report.issues.length === 0
+      ? "\nNote: server administrators and members with multiple roles can bypass role-only access checks; review any intentional exceptions."
       : "\nPlease check/fix the permissions and re-run /announce check. This audit is advisory only.")
   );
 }

@@ -417,6 +417,11 @@ test("fix-game rejects incomplete/duplicate/departed draft proposals without par
     s.proposedTeams.RED.push(player("departed"));
     rejects(() => applyRepair(game, team, { kind: "finalise" }), "departed");
     s.proposedTeams.RED.pop();
+    const originalPlayer = s.proposedTeams.RED.pop()!;
+    s.proposedTeams.UNDECIDED.push(originalPlayer);
+    rejects(() => applyRepair(game, team, { kind: "finalise" }), "original draft player remains unassigned");
+    s.proposedTeams.UNDECIDED.pop();
+    s.proposedTeams.RED.push(originalPlayer);
     assertEqual(repairFingerprint(game, s), original);
   }));
 
@@ -432,11 +437,15 @@ test("fix-game never invents a manual selection method or loses undecided player
     );
     game.teams.RED.push(...game.teams.UNDECIDED.splice(0, 2));
     game.teams.BLUE.push(...game.teams.UNDECIDED.splice(0));
+    const late = player("late");
+    game.teams.UNDECIDED.push(late);
+    game.addLateSignup("late");
     applyRepair(game, team, { kind: "finalise", method: "ELO" });
     assert(
       game.hasFinalizedPlayableTeams(),
-      "Valid fully assembled teams can be committed"
+      "Valid manually assembled teams can be committed with a late signup waiting"
     );
+    assertEqual(game.teams.UNDECIDED[0], late);
   }));
 
 test("fix-game restores only the selection marker on a started match for every method", () =>

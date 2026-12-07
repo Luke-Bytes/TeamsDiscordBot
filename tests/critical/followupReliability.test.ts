@@ -121,11 +121,13 @@ test("nomination role failure does not add a captain", async () => {
 
 test("game start aborts when a cached player has left since team finalisation", async () => {
   const { game } = roster();
-  game.teams.RED = [game.teams.UNDECIDED[0]];
-  game.teams.BLUE = [game.teams.UNDECIDED[1]];
+  new TeamCommand();
+  game.changeHowTeamsDecided("RANDOMISED");
+  game.teams.RED = [game.teams.UNDECIDED[0], { discordSnowflake: "1003" } as any];
+  game.teams.BLUE = [game.teams.UNDECIDED[1], { discordSnowflake: "1004" } as any];
   game.teams.UNDECIDED = [];
   const guild = new FakeGuild();
-  guild.addMember(new FakeGuildMember("1001"));
+  for (const id of ["1001", "1003", "1004"]) guild.addMember(new FakeGuildMember(id));
   const original = PermissionsUtil.isUserAuthorised;
   (PermissionsUtil as any).isUserAuthorised = async () => true;
   const interaction = createChatInputInteraction("9000", { guild: guild as any, subcommand: "start" }) as any;

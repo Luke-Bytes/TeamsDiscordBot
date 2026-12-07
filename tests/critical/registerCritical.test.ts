@@ -12,6 +12,8 @@ import { ConfigManager } from "../../src/ConfigManager";
 import { MojangAPI } from "../../src/api/MojangAPI";
 import { prismaClient } from "../../src/database/prismaClient";
 import { PrismaUtils } from "../../src/util/PrismaUtils";
+import { DraftTeamPickingSession } from "../../src/logic/teams/DraftTeamPickingSession";
+import { Channels } from "../../src/Channels";
 
 const mockUUID = (name: string) =>
   Buffer.from(name).toString("hex").padEnd(32, "0").slice(0, 32);
@@ -24,6 +26,7 @@ function registrationTest(name: string, run: () => Promise<void>) {
     const game = CurrentGameManager.getCurrentGame();
     const original = {
       byDiscord: db.player.byDiscordSnowflake,
+      findFirst: db.player.findFirst,
       create: db.player.create,
       update: db.player.update,
       profile: db.profile.findUnique,
@@ -35,6 +38,7 @@ function registrationTest(name: string, run: () => Promise<void>) {
       team: TeamCommand.instance,
     };
     try {
+      db.player.findFirst = async () => null;
       db.profile.findUnique = async () => null;
       db.season = {
         findFirst: async () => ({ id: "S1", number: 1, isActive: true }),
@@ -56,6 +60,7 @@ function registrationTest(name: string, run: () => Promise<void>) {
       game.reset();
       TeamCommand.instance = original.team;
       db.player.byDiscordSnowflake = original.byDiscord;
+      db.player.findFirst = original.findFirst;
       db.player.create = original.create;
       db.player.update = original.update;
       db.profile.findUnique = original.profile;
@@ -154,13 +159,14 @@ registrationTest("Register blocks non-organiser from registering others and bloc
   );
 });
 
-registrationTest("Register late signups message when teams decided", async () => {
+for (const mode of ["finalized", "draft", "snake"] as const) {
+registrationTest(`Late registration is tracked and ${mode} teams can be finalised`, async () => {
   const teamCmd = new TeamCommand();
   const cmd = new RegisterCommand(teamCmd);
   const game = CurrentGameManager.getCurrentGame();
   game.reset();
   game.announced = true;
-  (game as any).teamsDecidedBy = "RANDOMISED";
+  if (mode === "finalized") game.changeHowTeamsDecided("RANDOMISED");
   const cfg = ConfigManager.getConfig();
   const guild = new FakeGuild() as any;
   const org = new FakeGuildMember("U9") as any;
@@ -195,15 +201,57 @@ registrationTest("Register late signups message when teams decided", async () =>
     update: async () => {},
   };
 
-  const i = createChatInputInteraction("U9", {
-    guild,
-    channelId: cfg.channels.registration,
-    strings: { ingamename: "LateOne" },
-  });
-  await cmd.execute(i);
-  const edit = i.replies.find((r) => r.type === "editReply");
-  assert(!!edit && /successfully registered/i.test(String(edit.payload?.content)), "Shows a successful late signup when teams decided");
+  const previousChannel = Channels.teamPicking;
+  const channel = {
+    id: "draft-channel",
+    isSendable: () => true,
+    messages: { fetch: async () => [] },
+    send: async () => ({ edit: async () => {}, delete: async () => {} }),
+  } as any;
+  let session: DraftTeamPickingSession | undefined;
+  try {
+    Channels.teamPicking = channel;
+    if (mode !== "finalized") {
+      const player = (id: string, ignUsed: string, captain = false) =>
+        ({ discordSnowflake: id, ignUsed, captain, elo: 1000 }) as any;
+      game.teams.RED = [player("red", "RedCaptain", true)];
+      game.teams.BLUE = [player("blue", "BlueCaptain", true)];
+      game.teams.UNDECIDED = [player("original1", "OriginalOne"), player("original2", "OriginalTwo")];
+      session = new DraftTeamPickingSession(mode);
+      teamCmd.teamPickingSession = session;
+      await session.initialize({ editReply: async () => {} } as any);
+    }
+    const i = createChatInputInteraction("U9", {
+      guild,
+      channelId: cfg.channels.registration,
+      strings: { ingamename: "LateOne" },
+    });
+    await cmd.execute(i);
+    const edit = i.replies.find((r) => r.type === "editReply");
+    assert(!!edit && /successfully registered/i.test(String(edit.payload?.content)), "Late registration succeeds");
+    assert(game.isLateSignup("U9"), "Authoritative roster marks the late signup");
+    if (session) {
+      assert(session.lateSignups.length === 1, "Late signup is in the draft queue");
+      const captain = session.turn === "RED" ? session.redCaptain! : session.blueCaptain!;
+      await session.handleMessage({
+        channel, author: { id: captain.discordSnowflake, bot: false },
+        mentions: { users: new Map() }, content: "OriginalOne", delete: async () => {},
+      } as any);
+      assert(session.finishedPicking, "Draft finished with one legitimate late leftover");
+      await session.handleInteraction({
+        customId: "draft-accept", guild, user: { id: "U9" }, channel,
+        deferUpdate: async () => {},
+      } as any);
+      assert(session.state === "finalized" && game.hasFinalizedPlayableTeams(), "Accept commits the complete draft");
+      assert(game.teams.RED.length === 2 && game.teams.BLUE.length === 2, "All original players assigned");
+      assert(game.teams.UNDECIDED.length === 1 && game.teams.UNDECIDED[0].discordSnowflake === "U9", "Late leftover preserved exactly once");
+    }
+  } finally {
+    if (session) await session.cancelSession();
+    Channels.teamPicking = previousChannel;
+  }
 });
+}
 
 registrationTest("Register stays open during game start, play and after finish without joining a team", async () => {
   const game = CurrentGameManager.getCurrentGame();

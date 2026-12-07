@@ -78,6 +78,7 @@ test("E2E happy path: announce -> register -> nominate -> set captains -> random
     // Stubs and captures
     const sent: any[] = [];
     const origSend = DiscordUtil.sendMessage;
+    const origGetMember = DiscordUtil.getGuildMember;
     const origClean = (DiscordUtil as any).cleanUpAllChannelMessages;
     const origMoveToVC = (DiscordUtil as any).moveToVC;
     const origAssignRole = (DiscordUtil as any).assignRole;
@@ -99,6 +100,7 @@ test("E2E happy path: announce -> register -> nominate -> set captains -> random
     const origExit = process.exit;
 
     try {
+      DiscordUtil.getGuildMember = (interaction) => interaction.member as any;
       (DiscordUtil as any).sendMessage = async (_ch: any, content: any) => {
         sent.push(content);
       };
@@ -256,14 +258,20 @@ test("E2E happy path: announce -> register -> nominate -> set captains -> random
         subcommand: "generate",
       });
       await teamCmd.execute(gen);
+      assert(teamCmd.isTeamPickingSessionActive(), "Team preview generated");
       const accept = createButtonInteraction(
         "random-team-accept",
         "",
         organiser.id,
         guild
       );
-      await teamCmd.handleButtonPress(accept as any);
-      game.changeHowTeamsDecided("RANDOMISED");
+      await teamCmd.handleButtonPress({
+        ...accept,
+        update: async () => {},
+        followUp: async () => {},
+      } as any);
+      assert(game.hasFinalizedPlayableTeams(), "Team acceptance commits the selection method");
+      assert(game.teams.RED.length === 5 && game.teams.BLUE.length === 5, "All ten players are assigned");
 
       // Step 6: Organiser starts game
       const gameCmd = new GameCommand();
@@ -395,6 +403,7 @@ test("E2E happy path: announce -> register -> nominate -> set captains -> random
     } finally {
       process.exit = origExit;
       (DiscordUtil as any).sendMessage = origSend;
+      DiscordUtil.getGuildMember = origGetMember;
       (DiscordUtil as any).cleanUpAllChannelMessages = origClean;
       (DiscordUtil as any).moveToVC = origMoveToVC;
       (DiscordUtil as any).assignRole = origAssignRole;

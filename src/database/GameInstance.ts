@@ -477,7 +477,8 @@ export class GameInstance {
   public async addPlayerByDiscordId(
     discordSnowflake: Snowflake,
     ignUsed: string,
-    prepared?: RegistrationIdentity
+    prepared?: RegistrationIdentity,
+    duringTeamPicking = false
   ) {
     const token = this.getLifecycleToken();
     if (this.getPlayers().some((p) => p.discordSnowflake === discordSnowflake)) {
@@ -600,6 +601,12 @@ export class GameInstance {
           return { error: "This player is already registered." } as const;
         }
         this.teams["UNDECIDED"].push(player);
+        if (
+          duringTeamPicking || this.teamsDecidedBy ||
+          this.gameStartStatus !== "idle" || this.isFinished
+        ) {
+          this.addLateSignup(discordSnowflake);
+        }
         this.lastRegisteredSnowflake = discordSnowflake;
         return { error: false, playerInstance: player } as const;
       });

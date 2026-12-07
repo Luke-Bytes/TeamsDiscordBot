@@ -145,7 +145,8 @@ export default class MassRegisterCommand implements Command {
           const added = await game.addPlayerByDiscordId(
             player.discordSnowflake,
             ign,
-            prepared.identity
+            prepared.identity,
+            TeamCommand.instance?.isTeamPickingSessionActive() ?? false
           );
           const session = TeamCommand.instance?.teamPickingSession;
           if (

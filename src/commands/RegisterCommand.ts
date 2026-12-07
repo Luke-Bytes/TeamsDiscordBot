@@ -288,7 +288,10 @@ export default class RegisterCommand implements Command {
           return { error: "The announced game changed. Please check the roster before registering again." } as const;
         }
         const added = await game.addPlayerByDiscordId(
-          discordUserId, validatedIgn, identity
+          discordUserId,
+          validatedIgn,
+          identity,
+          this.teamCommand.isTeamPickingSessionActive()
         );
         const session = this.teamCommand.teamPickingSession;
         if (added.error === false) registrationCommitted = true;

@@ -47,9 +47,34 @@ import { Channels } from "../Channels";
 
 export const GAME_START_BUTTON_ID = "game-start-confirm";
 
+function smallTeamStartId(game: GameInstance): string {
+  return `${GAME_START_BUTTON_ID}:${game.getLifecycleToken()}:small:${game.teams.RED.length}:${game.teams.BLUE.length}`;
+}
+
+function hasSmallTeam(game: GameInstance): boolean {
+  return game.teams.RED.length === 1 || game.teams.BLUE.length === 1;
+}
+
+function createSmallTeamStartPrompt(game: GameInstance, content = "") {
+  return {
+    content: `${content ? content + "\n" : ""}⚠️ One or both teams have only one player (RED: ${game.teams.RED.length}, BLUE: ${game.teams.BLUE.length}). Is this intentional? Confirm to start anyway.`,
+    components: [
+      new ActionRowBuilder<ButtonBuilder>().addComponents(
+        new ButtonBuilder()
+          .setCustomId(smallTeamStartId(game))
+          .setLabel("Confirm Small Teams & Start")
+          .setStyle(ButtonStyle.Danger)
+      ),
+    ],
+  };
+}
+
 export function createGameStartPrompt(content = "Start game?") {
-  const block = GameInstance.getInstance().scenarios.startBlock();
+  const game = GameInstance.getInstance();
+  const block = game.scenarios.startBlock();
   if (block) return { content: `Teams selected. ${block}`, components: [] };
+  if (game.hasFinalizedPlayableTeams() && hasSmallTeam(game))
+    return createSmallTeamStartPrompt(game, content);
   return {
     content,
     components: [
@@ -359,9 +384,11 @@ export default class GameCommand implements Command {
               guild, interaction.client, gameInstance
             );
             await interaction.editReply(
-              attempt === "acquired"
-                ? "Game will begin soon! Roles assigned and players moved to VCs."
-                : this.getStartRejectionMessage(attempt)
+              typeof attempt !== "string"
+                ? attempt
+                : attempt === "acquired"
+                  ? "Game will begin soon! Roles assigned and players moved to VCs."
+                  : this.getStartRejectionMessage(attempt)
             );
           } catch (error) {
             console.error("Error starting the game:", error);
@@ -587,9 +614,26 @@ export default class GameCommand implements Command {
   private async startGameWithRosterLock(
     guild: Guild,
     client: Client,
-    game: GameInstance
-  ): Promise<"acquired" | "inProgress" | "alreadyStarted"> {
+    game: GameInstance,
+    buttonId?: string
+  ): Promise<"acquired" | "inProgress" | "alreadyStarted" | ReturnType<typeof createSmallTeamStartPrompt>> {
     const attemptStart = async () => {
+      const normalId = `${GAME_START_BUTTON_ID}:${game.getLifecycleToken()}`;
+      if (buttonId && buttonId !== normalId && !buttonId.startsWith(`${normalId}:small:`))
+        throw new Error("Game start blocked: That start-game button belongs to an old game.");
+      // Validate under the same lock as team confirmation and registration.
+      if (game.getGameStartStatus() === "idle") {
+        if (!game.announced)
+          throw new Error("Game start blocked: No game has been announced.");
+        if (TeamCommand.instance?.isTeamPickingSessionActive())
+          throw new Error("Game start blocked: Complete or cancel the active team-picking session first.");
+        if (!game.hasFinalizedPlayableTeams())
+          throw new Error("Game start blocked: Finalise teams with at least one player on both RED and BLUE. For manually assembled teams, use /fix-game teams finalise.");
+        if (hasSmallTeam(game) && buttonId !== smallTeamStartId(game))
+          return createSmallTeamStartPrompt(game);
+        if (!hasSmallTeam(game) && buttonId?.startsWith(`${normalId}:small:`))
+          return createGameStartPrompt("Team sizes have changed. Review the current teams before starting.");
+      }
       game.scenarios.prepareRuntime(guild);
       const scenarioBlock = game.scenarios.startBlock();
       if (scenarioBlock) throw new Error(`Game start blocked: ${scenarioBlock}`);
@@ -783,7 +827,8 @@ export default class GameCommand implements Command {
     interaction: ButtonInteraction
   ): Promise<void> {
     const expectedId = `${GAME_START_BUTTON_ID}:${GameInstance.getInstance().getLifecycleToken()}`;
-    if (interaction.customId !== expectedId) {
+    if (interaction.customId !== expectedId &&
+        !interaction.customId.startsWith(`${expectedId}:small:`)) {
       await interaction.reply({
         content: "This start-game button belongs to an old or unverified game. Use the current prompt or /game start.",
         flags: MessageFlags.Ephemeral,
@@ -809,14 +854,16 @@ export default class GameCommand implements Command {
     });
     try {
       const attempt = await this.startGameWithRosterLock(
-        interaction.guild, interaction.client, gameInstance
+        interaction.guild, interaction.client, gameInstance, interaction.customId
       );
-      await interaction.editReply({
-        content: attempt === "acquired"
-          ? "Game will begin soon! Roles assigned and players moved to VCs."
-          : this.getStartRejectionMessage(attempt),
-        components: [],
-      });
+      await interaction.editReply(
+        typeof attempt !== "string" ? attempt : {
+          content: attempt === "acquired"
+            ? "Game will begin soon! Roles assigned and players moved to VCs."
+            : this.getStartRejectionMessage(attempt),
+          components: [],
+        }
+      );
     } catch (error) {
       console.error("Error starting the game:", error);
       await interaction.editReply(

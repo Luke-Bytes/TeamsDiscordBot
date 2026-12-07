@@ -95,7 +95,8 @@ function makeFixture() {
     const grants = new Map<string, Set<bigint>>();
     const view = P.ViewChannel;
     const connect = P.Connect;
-    grants.set(guildId, new Set(team ? [] : [view, P.SendMessages, connect]));
+    // Game Notify, not @everyone, is the ordinary player role.
+    grants.set(guildId, new Set());
     grants.set(
       red.id,
       new Set(team === red.id ? [view, P.SendMessages, connect] : [])
@@ -104,7 +105,10 @@ function makeFixture() {
       blue.id,
       new Set(team === blue.id ? [view, P.SendMessages, connect] : [])
     );
-    grants.set(notify.id, new Set(team ? [] : [view]));
+    grants.set(
+      notify.id,
+      new Set(team ? (isVoice ? [view] : []) : [view, P.SendMessages, connect])
+    );
     grants.set(
       bot.id,
       new Set([
@@ -188,6 +192,16 @@ test("Game channel pre-flight passes when team roles are isolated and bot can op
         type: OverwriteType.Role,
         allow: { has: (permission: bigint) => permission === P.ViewChannel },
       });
+    for (const key of ["redTeamVC", "blueTeamVC"]) {
+      fixture.channels.get(key)!.permissionOverwrites.cache.set(
+        fixture.roles.gameNotify,
+        {
+          id: fixture.roles.gameNotify,
+          type: OverwriteType.Role,
+          allow: { has: (permission: bigint) => permission === P.ViewChannel },
+        }
+      );
+    }
     const report = await GameChannelPreflight.run(fixture.guild);
     assert(report.ok, formatGameChannelPreflight(report));
     assertEqual(
@@ -229,7 +243,7 @@ test("Game channel pre-flight flags public, cross-team and extra overwrite acces
     );
     assert(
       report.issues.some((issue) => issue.location === "Team roles"),
-      "A member carrying both team roles is a blocking access leak"
+      "A member carrying both team roles is an access leak"
     );
     assert(
       report.issues.some(
@@ -255,7 +269,7 @@ test("Game channel pre-flight flags public, cross-team and extra overwrite acces
   }
 });
 
-test("Game Notify role cannot see either team chat or enter private team voice", async () => {
+test("Game Notify role can see team voice but cannot see team chat or connect to team voice", async () => {
   const fixture = makeFixture();
   try {
     const redChat = fixture.channels.get("redTeamChat")!;
@@ -263,15 +277,24 @@ test("Game Notify role cannot see either team chat or enter private team voice",
     const redVoice = fixture.channels.get("redTeamVC")!;
     const blueVoice = fixture.channels.get("blueTeamVC")!;
 
-    // A separate notification role must not inherit access from any role
-    // overwrite, even though @everyone is correctly denied.
     redChat.grants.get(fixture.roles.gameNotify)!.add(P.ViewChannel);
     blueChat.grants.get(fixture.roles.gameNotify)!.add(P.ViewChannel);
-    redVoice.grants.get(fixture.roles.gameNotify)!.add(P.ViewChannel);
+    redVoice.grants.get(fixture.roles.gameNotify)!.add(P.Connect);
     blueVoice.grants.get(fixture.roles.gameNotify)!.add(P.Connect);
+    for (const channel of [redChat, blueChat, redVoice, blueVoice]) {
+      channel.permissionOverwrites.cache.set(fixture.roles.gameNotify, {
+        id: fixture.roles.gameNotify,
+        type: OverwriteType.Role,
+        allow: {
+          has: (permission: bigint) =>
+            permission === P.ViewChannel || permission === P.Connect,
+        },
+      });
+    }
 
     const report = await GameChannelPreflight.run(fixture.guild);
-    assert(!report.ok, "Notification-role privacy leaks block announcements");
+    assert(!report.ok, "Notification-role privacy leaks are reported");
+    assertEqual(report.issues.length, 4, "One finding per affected channel");
     for (const location of [
       "Red team chat",
       "Blue team chat",
@@ -300,6 +323,59 @@ test("Game Notify role cannot see either team chat or enter private team voice",
   }
 });
 
+test("Voice visibility is not an isolation leak, but extra Connect allows are", async () => {
+  const fixture = makeFixture();
+  try {
+    const blueVoice = fixture.channels.get("blueTeamVC")!;
+    blueVoice.grants.get(fixture.roles.redTeamRole)!.add(P.ViewChannel);
+    blueVoice.permissionOverwrites.cache.set("extra-role", {
+      id: "extra-role",
+      type: OverwriteType.Role,
+      allow: { has: (permission: bigint) => permission === P.ViewChannel },
+    });
+    let report = await GameChannelPreflight.run(fixture.guild);
+    assertEqual(report.issues.length, 0, "View-only voice access is harmless");
+
+    blueVoice.permissionOverwrites.cache.set("extra-role", {
+      id: "extra-role",
+      type: OverwriteType.Role,
+      allow: { has: (permission: bigint) => permission === P.Connect },
+    });
+    blueVoice.grants.get(fixture.roles.redTeamRole)!.add(P.Connect);
+    report = await GameChannelPreflight.run(fixture.guild);
+    assertEqual(report.issues.length, 2, "Both Connect leaks are detected");
+    const summary = formatGameChannelPreflight(report);
+    assert(summary.includes("🔵 **Blue team voice:**"), "Blue issues use blue");
+    assert(!summary.includes("🔴 **Blue team voice:**"), "No wrong team colour");
+  } finally {
+    fixture.restore();
+  }
+});
+
+test("Common channel and team voice visibility warnings use Game Notify, not @everyone", async () => {
+  const fixture = makeFixture();
+  try {
+    fixture.channels
+      .get("announcements")!
+      .grants.get(fixture.roles.gameNotify)!
+      .delete(P.ViewChannel);
+    fixture.channels
+      .get("redTeamVC")!
+      .grants.get(fixture.roles.gameNotify)!
+      .delete(P.ViewChannel);
+    const report = await GameChannelPreflight.run(fixture.guild);
+    assert(report.ok, "Missing visibility is advisory");
+    assertEqual(report.issues.length, 2, "Only actual missing player access");
+    const summary = formatGameChannelPreflight(report);
+    assert(summary.includes("0 permission/setup issue(s) and 2 warning(s)"), "Warning-only report counts warnings");
+    assert(summary.includes("⚠️ **Announcements:** Game Notify role"), "Common channel warning identifies player role");
+    assert(summary.includes("🔴 **Red team voice:** Game Notify role"), "Red team warning uses red");
+    assert(!summary.includes("@everyone cannot view"), "No public visibility warning");
+  } finally {
+    fixture.restore();
+  }
+});
+
 test("Game Notify role must exist and cannot be a team role or administrator", async () => {
   const fixture = makeFixture();
   try {
@@ -307,7 +383,7 @@ test("Game Notify role must exist and cannot be a team role or administrator", a
     fixture.guild.roles.fetch = async (id: string) =>
       id === fixture.roles.gameNotify ? null : originalFetch(id);
     const missing = await GameChannelPreflight.run(fixture.guild);
-    assert(!missing.ok, "Missing configured notification role is blocking");
+    assert(!missing.ok, "Missing configured notification role is reported");
     assert(
       missing.issues.some(
         (issue) =>

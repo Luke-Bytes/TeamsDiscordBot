@@ -266,12 +266,12 @@ export function describeRepair(
       if (
         !game.teams.RED.length ||
         !game.teams.BLUE.length ||
-        game.teams.UNDECIDED.length
+        game.teams.UNDECIDED.some((p) => !game.isLateSignup(p.discordSnowflake))
       )
         throw new Error(
-          "Manually assembled teams must contain all registered players."
+          "Manually assembled teams must contain all registered players except late signups."
         );
-      return `Selection method none → ${repair.method}; RED ${game.teams.RED.length}, BLUE ${game.teams.BLUE.length}.`;
+      return `Selection method none → ${repair.method}; RED ${game.teams.RED.length}, BLUE ${game.teams.BLUE.length}, undecided ${game.teams.UNDECIDED.length}.`;
     case "start": {
       if (game.getGameStartStatus() !== "idle")
         throw new Error("Game is already started.");

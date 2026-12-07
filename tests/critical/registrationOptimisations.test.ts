@@ -9,6 +9,7 @@ import { EventService } from "../../src/logic/EventService";
 import RegisterCommand, { registrationButton } from "../../src/commands/RegisterCommand";
 import MassRegisterCommand from "../../src/commands/MassRegisterCommand";
 import TeamCommand from "../../src/commands/TeamCommand";
+import { DraftTeamPickingSession } from "../../src/logic/teams/DraftTeamPickingSession";
 import { GuildMembership } from "../../src/logic/GuildMembership";
 import { ConfigManager } from "../../src/ConfigManager";
 import { PrismaUtils } from "../../src/util/PrismaUtils";
@@ -299,6 +300,7 @@ test("registration preparation reduces calls and protects ownership, moderation,
     assertEqual(forwards, 0, "Stored UUID needs no forward lookup");
     assertEqual(profiles, 1, "Current nickname preference is always read");
     assert(strict && hooks === 1 && forced === 2, "Strict identity, scenario hook and both membership checks preserved");
+    assert(!game.isLateSignup("returning"), "Ordinary registration is not late");
 
     const buttonId = () => {
       const button = registrationButton(game.getLifecycleToken()).toJSON().components[0];
@@ -419,6 +421,9 @@ test("registration preparation reduces calls and protects ownership, moderation,
 
     reset();
     rows.set("mass", record("mass"));
+    const lateDraft = new DraftTeamPickingSession("snake");
+    lateDraft.latePickingStarted = true;
+    team.teamPickingSession = lateDraft;
     const organiser = guild.addMember(new FakeGuildMember("mass-organiser", [ConfigManager.getConfig().roles.organiserRole]));
     guild.addMember(new FakeGuildMember("mass"));
     const mass = createChatInputInteraction(organiser.id, {
@@ -430,6 +435,9 @@ test("registration preparation reduces calls and protects ownership, moderation,
     assertEqual(reverses, 1, "Mass registration resolves name once at commit");
     assertEqual(forced, 2, "Mass registration revalidates Discord membership after preparation");
     assertEqual(writes + forwards + profiles, 0, "Known profile is not rewritten and mass nickname behavior is unchanged");
+    assert(game.isLateSignup("mass"), "Mass registration after the late draft window closes is still marked late");
+    assertEqual(lateDraft.lateSignups.length, 0, "Closed draft window is not reopened");
+    team.teamPickingSession = undefined;
 
     reset();
     rows.set("changed", record("changed", uuid, "OldName"));
