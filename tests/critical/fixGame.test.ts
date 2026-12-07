@@ -240,6 +240,136 @@ test("fix-game has production command shape and rejects wrong guild/role", () =>
     );
   }));
 
+test("fix-game flat commands expose only relevant parameters and suggest safe repairs", () =>
+  fixture(async ({ game, team, fix, guild }) => {
+    const commands = fix.data.toJSON().options as any[];
+    assert(
+      commands.every((command) => command.type === 1),
+      "No nested groups"
+    );
+    const options = (name: string) =>
+      commands.find((c) => c.name === name).options;
+    assertEqual(
+      options("repair-draft")
+        .map((o: any) => o.name)
+        .join(","),
+      "reason"
+    );
+    assert(
+      options("draft-pick").find((o: any) => o.name === "player").autocomplete,
+      "Draft player autocomplete"
+    );
+    assert(
+      options("organiser-ban").find((o: any) => o.name === "class")
+        .autocomplete,
+      "Class autocomplete"
+    );
+    const session = draft(game, team, "snake");
+    session.turn = "BLUE";
+    const original = repairFingerprint(game, session);
+    const status = slash(guild, "", "inspect");
+    await fix.execute(status);
+    assert(
+      status.replies[0].content.includes("/fix-game repair-draft"),
+      "Inspect suggests the new repair"
+    );
+    assertEqual(repairFingerprint(game, session), original);
+    const preview = slash(guild, "", "repair-draft");
+    await fix.execute(preview);
+    assert(
+      preview.replies[0].content.includes("BLUE → RED"),
+      "Correct turn derived without input"
+    );
+    assertEqual(session.turn, "BLUE");
+    await fix.handleButtonPress(button(preview, guild));
+    assertEqual(session.turn, "RED");
+    const pick = slash(guild, "", "draft-pick", { player: "one" });
+    await fix.execute(pick);
+    await fix.handleButtonPress(button(pick, guild));
+    assert(
+      session.proposedTeams.RED.some((p) => p.discordSnowflake === "one"),
+      "New flat player option resolves stable ID"
+    );
+  }));
+
+test("fix-game autocomplete is authorised, context-aware, bounded and read-only", () =>
+  fixture(async ({ game, team, fix, guild, setRole }) => {
+    const suggest = async (
+      sub: string,
+      name: string,
+      value = "",
+      fields: Record<string, string> = {}
+    ) => {
+      let choices: { name: string; value: string }[] = [];
+      await fix.handleAutocomplete({
+        guild,
+        guildId: guild.id,
+        member: await guild.members.fetch(),
+        user: { id: "organiser" },
+        options: {
+          getSubcommand: () => sub,
+          getFocused: () => ({ name, value }),
+          getString: (key: string) => fields[key] ?? null,
+        },
+        respond: async (result: typeof choices) => {
+          choices = result;
+        },
+      } as any);
+      return choices.map((choice) => choice.value);
+    };
+    const session = draft(game, team);
+    const original = repairFingerprint(game, session);
+    assertEqual(
+      (await suggest("draft-pick", "player")).sort().join(","),
+      "four,one,three,two"
+    );
+    assertEqual(
+      (await suggest("draft-pick", "player", "ONE")).join(","),
+      "one"
+    );
+    assertEqual(repairFingerprint(game, session), original);
+    setRole(false);
+    assertEqual((await suggest("draft-pick", "player")).length, 0);
+    setRole(true);
+    game.settings.organiserBannedClasses.push(AnniClass.SNIPER);
+    assertEqual(
+      (await suggest("organiser-ban", "class", "", { action: "remove" })).join(
+        ","
+      ),
+      "SNIPER"
+    );
+    const add = await suggest("organiser-ban", "class", "", { action: "add" });
+    assertEqual(add.length, 25);
+    assertEqual(
+      (await suggest("organiser-ban", "class", "sniper", { action: "add" }))
+        .length,
+      0
+    );
+    session.invalidateForRepair();
+    team.teamPickingSession = undefined;
+    game.teams.RED.push(...game.teams.UNDECIDED.splice(0, 2));
+    game.teams.BLUE.push(...game.teams.UNDECIDED.splice(0));
+    game.changeHowTeamsDecided("DRAFT");
+    game.isFinished = true;
+    assertEqual(
+      (await suggest("add-mvp-vote", "target", "", { voter: "red" }))
+        .sort()
+        .join(","),
+      "one,two"
+    );
+    const vote = slash(guild, "", "add-mvp-vote", {
+      voter: "red",
+      target: "one",
+    });
+    await fix.execute(vote);
+    await fix.handleButtonPress(button(vote, guild));
+    assertEqual(game.mvpVotes.RED.one, 1);
+    assert(
+      !(await suggest("add-mvp-vote", "voter")).includes("red"),
+      "Recorded voters excluded"
+    );
+  }));
+
 test("fix-game confirmation is user, message and guild bound, single-use and rechecks role", () =>
   fixture(async ({ game, fix, guild, setRole }) => {
     const p = slash(guild, "settings", "no-elo");
@@ -457,10 +587,9 @@ test("fix-game restores only the selection marker on a started match for every m
       "ELO",
       "BALANCE",
     ] as const;
-    const groups = fix.data.toJSON().options as any[];
-    const choices = groups
-      .find((g) => g.name === "teams")
-      .options.find((s: any) => s.name === "finalise")
+    const commands = fix.data.toJSON().options as any[];
+    const choices = commands
+      .find((s) => s.name === "finalise")
       .options.find((o: any) => o.name === "method").choices;
     assertEqual(
       choices.map((c: any) => c.value).sort().join(","),
@@ -474,7 +603,7 @@ test("fix-game restores only the selection marker on a started match for every m
     const roster = game.teams;
     const original = repairFingerprint(game, team.teamPickingSession);
     for (const method of methods) {
-      const preview = await confirmRepair(fix, guild, "teams", "finalise", {
+      const preview = await confirmRepair(fix, guild, "", "finalise", {
         method,
       });
       assert(
@@ -670,7 +799,7 @@ test("fix-game state start preserves a 12v12 roster and skips the normal start w
     const id = game.gameId;
     const roster = game.teams;
     const original = repairFingerprint(game, team.teamPickingSession);
-    const preview = await confirmRepair(fix, guild, "state", "start");
+    const preview = await confirmRepair(fix, guild, "", "start");
     assert(
       preview.replies[0].content.includes("No voice moves"),
       "Explicit state-only preview"
@@ -685,7 +814,7 @@ test("fix-game state start preserves a 12v12 roster and skips the normal start w
     applyRepair(game, team, { kind: "restore-prestart" });
     assertEqual(repairFingerprint(game, team.teamPickingSession), original);
     game.changeHowTeamsDecided(null);
-    await confirmRepair(fix, guild, "state", "start", { method: "DRAFT" });
+    await confirmRepair(fix, guild, "", "start", { method: "DRAFT" });
     assertEqual(game.getGameStartStatus(), "started");
     assertEqual(game.teamsDecidedBy, "DRAFT");
     assertEqual(game.teams, roster);

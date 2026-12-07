@@ -30,6 +30,7 @@ export type SeasonConfiguration = {
   currentType?: SeasonType;
   nextTypeOverride?: SeasonType | null;
   firstRolloverAt?: Date | null;
+  scheduledEndAt?: Date | null;
 };
 
 export type SeasonStatus = {
@@ -177,13 +178,25 @@ export class SeasonService {
     season: Season,
     configuration: SeasonConfiguration
   ): Promise<{ updated: Season; closed: boolean }> {
-    if (
-      configuration.firstRolloverAt &&
-      (!Number.isFinite(configuration.firstRolloverAt.getTime()) ||
-        configuration.firstRolloverAt.getTime() <= Date.now())
-    ) {
-      throw new Error("The start date must be in the future.");
+    for (const date of [
+      configuration.firstRolloverAt,
+      configuration.scheduledEndAt,
+    ]) {
+      if (
+        date &&
+        (!Number.isFinite(date.getTime()) || date.getTime() <= Date.now())
+      ) {
+        throw new Error("The rollover date must be in the future.");
+      }
     }
+    if (configuration.firstRolloverAt && configuration.scheduledEndAt) {
+      throw new Error("Choose either start or end, not both.");
+    }
+    const scheduledEndAt = configuration.firstRolloverAt
+      ? null
+      : configuration.scheduledEndAt === undefined
+        ? (season.scheduledEndAt ?? null)
+        : configuration.scheduledEndAt;
     for (const [name, value] of [
       ["game limit", configuration.gameLimit],
       ["month limit", configuration.monthLimit],
@@ -235,16 +248,18 @@ export class SeasonService {
         ...limits,
         type: configuration.currentType,
         nextTypeOverride: configuration.nextTypeOverride,
-        firstRolloverAt: configuration.firstRolloverAt,
-        ...(configuration.firstRolloverAt !== undefined ||
+        firstRolloverAt: configuration.scheduledEndAt
+          ? null
+          : configuration.firstRolloverAt,
+        scheduledEndAt,
+        ...(configuration.scheduledEndAt !== undefined ||
+        configuration.firstRolloverAt !== undefined ||
         configuration.gameLimit !== undefined ||
         configuration.monthLimit !== undefined
           ? { rolloverPending: false, closureReason: null }
           : {}),
-        rolloverDeadline: this.calculateDeadline(
-          season.startDate,
-          limits.monthLimit
-        ),
+        rolloverDeadline:
+          scheduledEndAt ?? this.calculateDeadline(season.startDate, limits.monthLimit),
       },
     });
     const { closed } = await this.evaluateRolloverInternal();
@@ -363,32 +378,32 @@ export class SeasonService {
     if (active) this.scheduleDeadline(active);
   }
 
+  /** Public progress hides a distant game cap when a date is also active. */
+  static formatGameProgress(
+    season: Pick<Season, "gameLimit" | "firstRolloverAt" | "rolloverDeadline">,
+    finishedGames: number
+  ): string {
+    const limit = season.firstRolloverAt ? null : season.gameLimit;
+    const showLimit =
+      limit && (!season.rolloverDeadline || limit - finishedGames <= 5);
+    return `${showLimit ? `${finishedGames}/${limit}` : finishedGames} ${finishedGames === 1 && !showLimit ? "game" : "games"}`;
+  }
+
   static async afterGameSaved(): Promise<void> {
     const outcome = await this.evaluateRollover(false);
     if (!outcome.closed) {
       const season = await this.requireActiveSeason();
-      if (season.firstRolloverAt) {
-        await DiscordUtil.sendMessage(
-          "gameFeed",
-          `📅 Season ${season.number}: first rollover scheduled for <t:${Math.floor(season.firstRolloverAt.getTime() / 1000)}:F>.`
-        );
-        await this.refreshPresence();
-        return;
-      }
-      const finishedGames = season.gameLimit
-        ? await prismaClient.game.count({
-            where: { seasonId: season.id, finished: true },
-          })
-        : 0;
-      const gameText = season.gameLimit
-        ? `${Math.max(0, season.gameLimit - finishedGames)} game(s) remaining`
-        : "no game limit";
-      const timeText = season.rolloverDeadline
-        ? `${Math.max(0, Math.ceil((season.rolloverDeadline.getTime() - Date.now()) / 86_400_000))} day(s) remaining`
-        : "no time limit";
+      const finishedGames = await prismaClient.game.count({
+        where: { seasonId: season.id, finished: true },
+      });
+      const deadline = season.firstRolloverAt ?? season.rolloverDeadline;
+      const gameText = this.formatGameProgress(season, finishedGames);
+      const timeText = deadline
+        ? ` • ${Math.max(0, Math.ceil((deadline.getTime() - Date.now()) / 86_400_000))}d left`
+        : "";
       await DiscordUtil.sendMessage(
         "gameFeed",
-        `📅 Season ${season.number}: ${gameText}; ${timeText}.`
+        `📅 Season ${season.number}: ${gameText}${timeText}.`
       );
     } else {
       await DiscordUtil.sendMessage(
@@ -446,7 +461,9 @@ export class SeasonService {
       : gameReached
         ? SeasonClosureReason.GAME_LIMIT
         : monthReached
-          ? SeasonClosureReason.MONTH_LIMIT
+          ? season.scheduledEndAt
+            ? SeasonClosureReason.SCHEDULED
+            : SeasonClosureReason.MONTH_LIMIT
           : (season.closureReason ?? SeasonClosureReason.MONTH_LIMIT);
     // Re-read after the count; never apply a decision to a different season
     // or to configuration changed while the count was in flight.
@@ -459,6 +476,7 @@ export class SeasonService {
         season.firstRolloverAt?.getTime() ||
       current.rolloverDeadline?.getTime() !==
         season.rolloverDeadline?.getTime() ||
+      current.scheduledEndAt?.getTime() !== season.scheduledEndAt?.getTime() ||
       current.rolloverPending !== season.rolloverPending ||
       current.closureReason !== season.closureReason
     )
@@ -764,9 +782,11 @@ export class SeasonService {
     ].filter(Boolean);
     const end = season.firstRolloverAt
       ? `The first rollover is scheduled for <t:${Math.floor(season.firstRolloverAt.getTime() / 1000)}:F>.`
-      : limits.length
-        ? `The season ends after ${limits.join(" or ")}${limits.length > 1 ? ", whichever comes first" : ""}.`
-        : "Automatic rollover is currently disabled.";
+      : season.scheduledEndAt
+        ? `The season ends on <t:${Math.floor(season.scheduledEndAt.getTime() / 1000)}:F>${season.gameLimit ? ` or after ${season.gameLimit} games, whichever comes first` : ""}.`
+        : limits.length
+          ? `The season ends after ${limits.join(" or ")}${limits.length > 1 ? ", whichever comes first" : ""}.`
+          : "Automatic rollover is currently disabled.";
     return `🌱 **Season ${season.number} is now live - ${season.type === SeasonType.RELAXED ? "Relaxed" : "Ranked"}!**\n${end}`;
   }
 
@@ -990,24 +1010,20 @@ export class SeasonService {
       });
       return;
     }
-    const automated = Boolean(season.gameLimit || season.monthLimit);
     let progress = "";
     if (season.rolloverPending) progress = " • rollover pending";
-    else if (season.firstRolloverAt) {
-      progress = ` • rollover ${season.firstRolloverAt.toISOString().slice(0, 10)} UTC`;
-    } else if (automated) {
-      const games = season.gameLimit
-        ? await prismaClient.game.count({
-            where: { seasonId: season.id, finished: true },
-          })
-        : 0;
+    else {
+      const games = await prismaClient.game.count({
+        where: { seasonId: season.id, finished: true },
+      });
+      const deadline = season.firstRolloverAt ?? season.rolloverDeadline;
       const bits = [
-        season.gameLimit ? `${games}/${season.gameLimit} games` : null,
-        season.rolloverDeadline
-          ? `${Math.max(0, Math.ceil((season.rolloverDeadline.getTime() - Date.now()) / 86_400_000))}d left`
+        this.formatGameProgress(season, games),
+        deadline
+          ? `${Math.max(0, Math.ceil((deadline.getTime() - Date.now()) / 86_400_000))}d left`
           : null,
       ].filter(Boolean);
-      progress = ` • ${bits.join(" / ")}`;
+      progress = ` • ${bits.join(" • ")}`;
     }
     this.client.user.setActivity(
       `S${season.number} ${season.type === SeasonType.RELAXED ? "Relaxed" : "Ranked"}${progress}`,

@@ -80,6 +80,7 @@ model Season {
   rankedGameLimit  Int?
   rankedMonthLimit Float?
   firstRolloverAt  DateTime?
+  scheduledEndAt   DateTime?
   rolloverDeadline DateTime?
   rolloverPending  Boolean?    @default(false)
   nextTypeOverride SeasonType?

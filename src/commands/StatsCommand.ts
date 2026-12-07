@@ -1,9 +1,11 @@
 import {
+  AttachmentBuilder,
   SlashCommandBuilder,
   ChatInputCommandInteraction,
   EmbedBuilder,
   SlashCommandOptionsOnlyBuilder,
 } from "discord.js";
+import { isBotDirectMessage } from "./CommandContexts";
 import { Command } from "./CommandInterface.js";
 import { EloUtil } from "../util/EloUtil.js";
 import { PrismaUtils } from "../util/PrismaUtils.js";
@@ -12,6 +14,13 @@ import { prismaClient } from "../database/prismaClient.js";
 import { SeasonService } from "../database/SeasonService";
 import { SeasonType, Team } from "@prisma/client";
 import { escapeText } from "../util/Utils";
+import { loadMinecraftHead } from "../util/MinecraftHead";
+import { DEFAULT_TIER_LIST_CONFIG } from "../ConfigManager";
+import { MojangAPI } from "../api/MojangAPI";
+import { statsEasterEggs } from "../logic/EasterEggs";
+
+const HEAD_TIMEOUT_MS = 1500;
+const HEAD_FILENAME = "minecraft-head.png";
 
 export default class StatsCommand implements Command {
   public name = "stats";
@@ -48,9 +57,9 @@ export default class StatsCommand implements Command {
   }
   async execute(interaction: ChatInputCommandInteraction): Promise<void> {
     await interaction.deferReply();
-    const botCommandsChannelId = Channels.botCommands.id;
+    const botCommandsChannelId = Channels.botCommands?.id;
 
-    let input = (
+    const input = (
       interaction.options.getString("player", false) ?? interaction.user.id
     ).replace(/<@([^>]+)>/g, "$1");
     const player = await PrismaUtils.findPlayer(input);
@@ -93,23 +102,33 @@ export default class StatsCommand implements Command {
       losses = stats.losses;
     const winLossRatio = losses === 0 ? wins : wins / losses;
 
-    let fetchedMember = await interaction.guild?.members
-      .fetch(player.discordSnowflake)
-      .catch(() => null);
-    let userDisplayName = player.minecraftAccounts
-      .map((n) => escapeText(n))
-      .join(", ");
+    const userDisplayName = escapeText(player.latestIGN || "Unknown player");
+    const headIdentifier = MojangAPI.validUUID(player.primaryMinecraftAccount)
+      ? player.primaryMinecraftAccount
+      : player.latestIGN;
+    const head = headIdentifier
+      ? await loadMinecraftHead(
+          headIdentifier,
+          128,
+          DEFAULT_TIER_LIST_CONFIG.image.headUrlTemplate,
+          fetch,
+          HEAD_TIMEOUT_MS
+        )
+      : null;
+
     let avatarUrl: string | undefined;
-    if (fetchedMember) {
-      avatarUrl = fetchedMember.displayAvatarURL();
+    if (head) {
+      avatarUrl = `attachment://${HEAD_FILENAME}`;
     } else {
-      const fetchedUser = await interaction.client.users
+      const fetchedMember = await interaction.guild?.members
         .fetch(player.discordSnowflake)
         .catch(() => null);
-      if (fetchedUser) {
-        userDisplayName = `${escapeText(fetchedUser.tag)} (${userDisplayName})`;
-        avatarUrl = fetchedUser.displayAvatarURL();
-      }
+      const avatarUser =
+        fetchedMember ??
+        (await interaction.client.users
+          .fetch(player.discordSnowflake)
+          .catch(() => null));
+      avatarUrl = avatarUser?.displayAvatarURL();
     }
 
     let winLossDisplay = winLossRatio.toFixed(2);
@@ -133,10 +152,23 @@ export default class StatsCommand implements Command {
         ? (((totalPlayers - seasonRank) / totalPlayers) * 100).toFixed(1) + "%"
         : "0.0%";
 
+    const easterEggs = statsEasterEggs(
+      stats,
+      season.type === SeasonType.RANKED
+    );
     const embed = new EmbedBuilder()
-      .setColor("#5865F2")
-      .setTitle("📊 Friendly Wars Stats")
+      .setColor(easterEggs.shiny ? "#F5C542" : "#5865F2")
+      .setTitle(
+        easterEggs.shiny
+          ? "✨ 🌈 Friendly Wars Stats 🌈 ✨"
+          : "📊 Friendly Wars Stats"
+      )
       .setThumbnail(avatarUrl ?? null);
+    const flavour = [
+      ...(easterEggs.shiny ? ["✦ **Shiny encounter!** ✦"] : []),
+      ...easterEggs.lines.map((line) => `*${line}*`),
+    ];
+    if (flavour.length) embed.setDescription(flavour.join("\n"));
 
     if (detailed) {
       const [mvpCount, captainCount, captainWinCount, doubleEloWins, lastGP] =
@@ -292,8 +324,13 @@ export default class StatsCommand implements Command {
       })
       .setTimestamp();
 
-    const msg = await interaction.editReply({ embeds: [embed] });
-    if (interaction.channelId !== botCommandsChannelId) {
+    const msg = await interaction.editReply({
+      embeds: [embed],
+      ...(head
+        ? { files: [new AttachmentBuilder(head, { name: HEAD_FILENAME })] }
+        : {}),
+    });
+    if (!isBotDirectMessage(interaction) && interaction.channelId !== botCommandsChannelId) {
       setTimeout(() => msg.delete().catch(() => {}), 120_000);
     }
   }

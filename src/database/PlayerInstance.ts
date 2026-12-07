@@ -8,6 +8,7 @@ export class PlayerInstance {
   playerId: string;
 
   // season based fields from PlayerStats
+  readonly statsSeasonId: string;
   elo: number;
   wins: number;
   losses: number;
@@ -31,6 +32,7 @@ export class PlayerInstance {
     this.playerId = player.id;
 
     // Fill from PlayerStats
+    this.statsSeasonId = stats.seasonId;
     this.elo = stats.elo;
     this.wins = stats.wins;
     this.losses = stats.losses;

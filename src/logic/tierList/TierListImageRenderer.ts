@@ -1,4 +1,5 @@
 import sharp from "sharp";
+import { loadMinecraftHead } from "../../util/MinecraftHead";
 import { TierListTier, TIER_ORDER } from "./types";
 
 export type TierListImagePlayer = {
@@ -106,21 +107,13 @@ export class TierListHeadCache {
   }
 
   private async fetchHead(identifier: string, size: number) {
-    try {
-      const url = this.headUrlTemplate
-        .replace("{identifier}", encodeURIComponent(identifier))
-        .replace("{size}", String(size));
-      const response = await this.fetcher(url);
-      if (!response.ok) return placeholderHead(size, identifier);
-      const arrayBuffer = await response.arrayBuffer();
-      return await sharp(Buffer.from(arrayBuffer))
-        .resize(size, size, { fit: "cover" })
-        .png()
-        .toBuffer();
-    } catch (error) {
-      void error;
-      return placeholderHead(size, identifier);
-    }
+    const head = await loadMinecraftHead(
+      identifier,
+      size,
+      this.headUrlTemplate,
+      this.fetcher
+    );
+    return head ?? placeholderHead(size, identifier);
   }
 }
 

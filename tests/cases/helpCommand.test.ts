@@ -1,3 +1,5 @@
+import { InteractionContextType, SlashCommandBuilder } from "discord.js";
+import { serializeCommand } from "../../src/commands/CommandContexts";
 import { test } from "../framework/test";
 import { assert } from "../framework/assert";
 import HelpCommand from "../../src/commands/HelpCommand";
@@ -123,6 +125,44 @@ test("/help lists all reviewed executable player paths from the actual registry"
   }
   for (const name of expected) {
     assert(!description.includes(`/${name} —`), `Excludes player /${name}`);
+  }
+});
+
+test("global command contexts allow bot DMs by default and hide guild-only operations", () => {
+  const handler = new CommandHandler();
+  handler.loadCommands();
+  const expected = [
+    "ask", "coinflip", "help", "history", "leaderboards", "maps", "name",
+    "profile", "profilecreate", "season", "shotbow", "stats", "timestamp",
+    "titles", "website", "wiki", "wrapped",
+  ];
+  const dmCommands = handler.commands.filter((command) => {
+    const global = serializeCommand(command, false);
+    assert("contexts" in global && global.contexts?.includes(InteractionContextType.Guild), command.name + " missing guild context");
+    assert(!global.contexts?.includes(InteractionContextType.PrivateChannel), command.name + " exposes group DMs");
+    const dev = serializeCommand(command, true);
+    assert(!("contexts" in dev), command.name + " sends contexts in guild registration");
+    return global.contexts?.includes(InteractionContextType.BotDM);
+  }).map((command) => command.name);
+  assert(JSON.stringify(dmCommands.sort()) === JSON.stringify(expected.sort()), "Unexpected DM command registry: " + dmCommands.join(", "));
+  const future = { ...makeCmd("future-command", "New command", ""), data: new SlashCommandBuilder().setName("future-command").setDescription("New command") };
+  const global = serializeCommand(future, false);
+  assert("contexts" in global && global.contexts?.includes(InteractionContextType.BotDM), "New commands default to DM enabled");
+});
+
+test("/help in bot DMs lists available commands and only read-only season paths", async () => {
+  const handler = new CommandHandler();
+  handler.loadCommands();
+  const i = createChatInputInteraction("dm-help", { strings: {} }) as any;
+  i.context = InteractionContextType.BotDM;
+  await handler.helpCommand.execute(i);
+  const fields = i.replies[0].payload.embeds[0].toJSON().fields ?? [];
+  const text = fields.map((field: any) => field.value).join("\n");
+  for (const name of ["name history", "shotbow", "stats", "season view", "season status"]) {
+    assert(text.includes(`**/${name}**`), "Missing DM path: " + name);
+  }
+  for (const name of ["register", "nickname", "punished", "igns", "game request", "season configure"]) {
+    assert(!text.includes(`**/${name}**`), "Unexpected DM path: " + name);
   }
 });
 

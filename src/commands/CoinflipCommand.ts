@@ -4,6 +4,7 @@ import {
   MessageFlags,
 } from "discord.js";
 import { Command } from "./CommandInterface";
+import { coinflipEasterEgg } from "../logic/EasterEggs";
 
 export default class CoinflipCommand implements Command {
   public data: SlashCommandBuilder;
@@ -39,7 +40,9 @@ export default class CoinflipCommand implements Command {
     const loser = winner.id === u1.id ? u2 : u1;
 
     await interaction.reply({
-      content: `🪙 Coin flip between <@${u1.id}> and <@${u2.id}> → Winner: **<@${winner.id}>**!`,
+      content: coinflipEasterEgg()
+        ? `**The coin landed on its edge.**\n\nNavi flipped it again. The winner is **<@${winner.id}>**!`
+        : `🪙 Coin flip between <@${u1.id}> and <@${u2.id}> → Winner: **<@${winner.id}>**!`,
       allowedMentions: { users: [winner.id, loser.id] },
     });
   }

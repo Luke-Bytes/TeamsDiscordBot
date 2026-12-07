@@ -66,6 +66,7 @@ import {
   discordErrorCode,
 } from "../util/DiscordFailures";
 import { GameRecoveryCoordinator } from "../logic/ActiveGameRecovery";
+import { isGuildOnlyCommand, serializeCommand } from "./CommandContexts";
 import { commandAuditLog } from "../util/CommandAuditLog";
 import { isScenarioInteraction, routeScenarioInteraction } from "../logic/scenarios/ScenarioInteractionRouter";
 
@@ -277,6 +278,10 @@ export class CommandHandler {
         );
 
         if (command) {
+          if (isGuildOnlyCommand(command.name) && !chatInteraction.guildId && !chatInteraction.guild) {
+            await chatInteraction.reply("Use this command in the server.");
+            return;
+          }
           // Include supplied values (and nested subcommand paths), but never
           // resolved Discord objects, recognisable credentials or raw multiline text.
           if (chatInteraction.commandName !== "ask")
@@ -384,14 +389,9 @@ export class CommandHandler {
     );
     const appId = process.env.APP_ID as string;
 
-    const commandsData = this.commands.map((cmd) => {
-      const data = cmd.data.toJSON();
-      // Discord accepts command contexts on global commands, not guild commands.
-      // In dev mode /ask remains guild-scoped until normal global registration.
-      if (config.dev.enabled && ["ask", "name"].includes(cmd.name) && "contexts" in data)
-        delete data.contexts;
-      return data;
-    });
+    const commandsData = this.commands.map((cmd) =>
+      serializeCommand(cmd, config.dev.enabled)
+    );
 
     try {
       if (config.dev.enabled) {

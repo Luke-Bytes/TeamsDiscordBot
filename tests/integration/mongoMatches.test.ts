@@ -227,7 +227,13 @@ test("detailed stats exclude unrated Double Elo wins and retain legacy flags", a
       displayAvatarURL: () => "https://cdn.discordapp.com/embed/avatars/0.png",
     });
     (interaction as any).client = { users: { fetch: async () => null } };
-    await new StatsCommand().execute(interaction);
+    const previousFetch = globalThis.fetch;
+    try {
+      globalThis.fetch = async () => new Response(null, { status: 503 });
+      await new StatsCommand().execute(interaction);
+    } finally {
+      globalThis.fetch = previousFetch;
+    }
     const fields = interaction.replies.find((r) => r.type === "editReply")?.payload?.embeds?.[0]?.data.fields;
     equal(fields?.find((f: any) => f.name === "Double Elo Wins")?.value, "3", "Rated, null and missing flags count, false does not");
     equal(fields?.find((f: any) => f.name === "Wins")?.value, "4", "All wins still count");

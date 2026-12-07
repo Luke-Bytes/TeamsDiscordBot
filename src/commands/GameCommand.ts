@@ -628,7 +628,7 @@ export default class GameCommand implements Command {
         if (TeamCommand.instance?.isTeamPickingSessionActive())
           throw new Error("Game start blocked: Complete or cancel the active team-picking session first.");
         if (!game.hasFinalizedPlayableTeams())
-          throw new Error("Game start blocked: Finalise teams with at least one player on both RED and BLUE. For manually assembled teams, use /fix-game teams finalise.");
+          throw new Error("Game start blocked: Finalise teams with at least one player on both RED and BLUE. For manually assembled teams, use /fix-game finalise.");
         if (hasSmallTeam(game) && buttonId !== smallTeamStartId(game))
           return createSmallTeamStartPrompt(game);
         if (!hasSmallTeam(game) && buttonId?.startsWith(`${normalId}:small:`))
@@ -654,6 +654,7 @@ export default class GameCommand implements Command {
           throw new Error("The game changed during the start workflow.");
         }
         game.completeGameStart();
+        game.liveStartedAt = new Date();
         if (game.scenarios.hasRuntime) await game.scenarios.runtimeStarted();
         console.info(`event=game.start game=${token} outcome=succeeded duration_ms=${Date.now() - startedAt}`);
         return "acquired" as const;

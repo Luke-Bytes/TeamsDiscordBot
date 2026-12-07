@@ -142,6 +142,7 @@ If explicitly authorised by the trusted operator, the organiser must review the 
 ## First scheduled rollover versus ordinary rollover
 
 `/season configure start:<future YYYY-MM-DD or zoned ISO time>` schedules the **first** rollover (or `start:off` removes it). While scheduled, this date takes priority over game/month limits—even if the ordinary limit is reached first.
+`/season configure end:<future YYYY-MM-DD or zoned ISO time>` overrides the current season's calendar deadline, but an enabled game limit can still trigger rollover earlier. `end:off` restores the calculated calendar deadline; the custom date is not inherited. Set `game-limit:0` for date-only rollover. Date-only input means midnight UTC. Setting a new `end` replaces a scheduled `start`, and vice versa.
 After that first rollover, ordinary rollover occurs when the active season reaches its effective saved-game limit **or** time deadline, whichever comes first. No configured limit means no automatic trigger.
 
 ## Deferred rollover and pending announcements

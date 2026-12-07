@@ -70,7 +70,7 @@ Use `/shotbow` to publicly check the Java server at `play.shotbow.net` and its c
 
 ### Minecraft name history
 
-Use `/name history username:<current IGN>` in the server for a public, read-only lookup of a Java account's recorded previous usernames from external providers and the Friendly Wars database. Registration is not required. Results can be incomplete; distinct names are not a count of renames. Organiser-only player-linked records are excluded from the public command; `/modcheck` provides an organiser-only moderation lookup whose result is visible in the invoking channel; use a staff channel. See [Minecraft name history](docs/minecraft-name-history.md) for configuration and privacy.
+Use `/name history username:<current IGN>` in the server or in a DM with the bot for a public-data, read-only lookup of a Java account's recorded previous usernames from external providers and the Friendly Wars database. Registration is not required. DMs omit guild-specific event signups. Results can be incomplete; distinct names are not a count of renames. Organiser-only player-linked records are excluded from the public command; `/modcheck` provides an organiser-only moderation lookup whose result is visible in the invoking channel; use a staff channel. See [Minecraft name history](docs/minecraft-name-history.md) for configuration and privacy.
 
 ### Standalone event controls
 
@@ -85,7 +85,7 @@ promotion rules, and the complete organiser workflow.
 - `/season view [number]` shows season statistics.
 - `/season status` shows the active type, completed games, limits, calendar
   deadline, next-type policy, pending rollover, and announcement retries.
-- `/season configure [game-limit] [month-limit] [start] [current-type] [next-type]` is
+- `/season configure [game-limit] [month-limit] [end] [start] [current-type] [next-type]` is
   organiser-only. Omitted values stay unchanged; `0` clears a limit and
   `next-type:auto` restores alternating successors. The current type can only
   change before the first finished game.
@@ -94,6 +94,10 @@ promotion rules, and the complete organiser workflow.
   limits. Odd game limits round down, with a minimum of one game. Half a calendar
   month means halfway between the start date and the same date next month
   (clamped at month end).
+  `end` overrides the current season's calendar deadline only; the game limit
+  still applies if set. Use `end:off` to restore the normal calendar deadline.
+  The custom deadline is not inherited by successors. For a date-only season,
+  use `end:2026-12-31T23:59:59Z game-limit:0` (midnight UTC for date-only input).
   `start` schedules the first rollover, taking priority over game/month limits
   until then. Use `YYYY-MM-DD` for midnight UTC, or an ISO timestamp with an
   explicit timezone, e.g. `2026-11-13T18:00:00Z`. The date must be in the future;

@@ -12,6 +12,7 @@ import {
 } from "discord.js";
 import { SeasonClosureReason, SeasonType } from "@prisma/client";
 import { Command } from "./CommandInterface";
+import { isBotDirectMessage } from "./CommandContexts";
 import { prismaClient } from "../database/prismaClient";
 import { SeasonService } from "../database/SeasonService";
 import { SeasonActivation, SeasonActivationError } from "../database/SeasonActivation";
@@ -29,6 +30,29 @@ const typeChoices = [
   { name: "Ranked", value: SeasonType.RANKED },
   { name: "Relaxed", value: SeasonType.RELAXED },
 ];
+
+function parseRolloverDate(raw: string | null): Date | null | undefined {
+  if (raw === null) return undefined;
+  const value = raw.trim();
+  if (value.toLowerCase() === "off") return null;
+  if (
+    !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2}))?$/.test(value)
+  ) {
+    throw new Error(
+      "Use YYYY-MM-DD (midnight UTC), an ISO timestamp with a timezone, or off."
+    );
+  }
+  const date = new Date(value);
+  const day = new Date(`${value.slice(0, 10)}T00:00:00Z`);
+  if (
+    !Number.isFinite(date.getTime()) ||
+    !Number.isFinite(day.getTime()) ||
+    day.toISOString().slice(0, 10) !== value.slice(0, 10)
+  ) {
+    throw new Error("The rollover date is not a valid calendar date.");
+  }
+  return date;
+}
 
 export default class SeasonCommand implements Command {
   public name = "season";
@@ -73,6 +97,13 @@ export default class SeasonCommand implements Command {
                 "Ranked calendar months; Relaxed uses half; 0 clears"
               )
               .setMinValue(0)
+          )
+          .addStringOption((option) =>
+            option
+              .setName("end")
+              .setDescription(
+                "Current season deadline: YYYY-MM-DD (UTC), zoned ISO time, or off"
+              )
           )
           .addStringOption((option) =>
             option
@@ -153,34 +184,11 @@ export default class SeasonCommand implements Command {
           "current-type"
         ) as SeasonType | null;
         const nextRaw = interaction.options.getString("next-type");
-        const startRaw = interaction.options.getString("start");
-        let firstRolloverAt: Date | null | undefined;
-        if (startRaw !== null) {
-          if (startRaw.toLowerCase() === "off") firstRolloverAt = null;
-          else {
-            const value = startRaw.trim();
-            if (
-              !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2}))?$/.test(
-                value
-              )
-            ) {
-              throw new Error(
-                "Use YYYY-MM-DD (midnight UTC), an ISO timestamp with a timezone, or off."
-              );
-            }
-            firstRolloverAt = new Date(value);
-            const datePart = value.slice(0, 10);
-            const parsedDay = new Date(`${datePart}T00:00:00Z`);
-            if (
-              !Number.isFinite(firstRolloverAt.getTime()) ||
-              parsedDay.toISOString().slice(0, 10) !== datePart
-            ) {
-              throw new Error("The start date is not a valid calendar date.");
-            }
-          }
-        }
         const season = await SeasonService.configure({
-          firstRolloverAt,
+          firstRolloverAt: parseRolloverDate(
+            interaction.options.getString("start")
+          ),
+          scheduledEndAt: parseRolloverDate(interaction.options.getString("end")),
           gameLimit: gameLimit === null ? undefined : gameLimit || null,
           monthLimit: monthLimit === null ? undefined : monthLimit || null,
           currentType: currentType ?? undefined,
@@ -192,7 +200,7 @@ export default class SeasonCommand implements Command {
                 : (nextRaw as SeasonType),
         });
         await interaction.reply({
-          content: `Season ${season.number} configuration saved.${season.firstRolloverAt ? ` First rollover scheduled for <t:${Math.floor(season.firstRolloverAt.getTime() / 1000)}:F>; game/month limits apply after that rollover.` : ""} Ranked limits apply in full; Relaxed uses half.`,
+          content: `Season ${season.number} configuration saved.${season.firstRolloverAt ? ` First rollover scheduled for <t:${Math.floor(season.firstRolloverAt.getTime() / 1000)}:F>; game/month limits apply after that rollover.` : ""} ${season.scheduledEndAt ? `Current season ends by <t:${Math.floor(season.scheduledEndAt.getTime() / 1000)}:F>${season.gameLimit ? ", or when its game limit is reached" : ""}. ` : ""}Ranked limits apply in full; Relaxed uses half.`,
           flags: MessageFlags.Ephemeral,
         });
         return;
@@ -359,8 +367,9 @@ export default class SeasonCommand implements Command {
     try {
       const { season, finishedGames, pendingAnnouncements } =
         await SeasonService.getStatus();
-      const deadline = season.rolloverDeadline
-        ? `<t:${Math.floor(season.rolloverDeadline.getTime() / 1000)}:F> (<t:${Math.floor(season.rolloverDeadline.getTime() / 1000)}:R>)`
+      const effectiveDeadline = season.firstRolloverAt ?? season.rolloverDeadline;
+      const deadline = effectiveDeadline
+        ? `<t:${Math.floor(effectiveDeadline.getTime() / 1000)}:F> (<t:${Math.floor(effectiveDeadline.getTime() / 1000)}:R>)`
         : "Disabled";
       const embed = new EmbedBuilder()
         .setTitle(`Season ${season.number} Status`)
@@ -373,17 +382,20 @@ export default class SeasonCommand implements Command {
           },
           {
             name: "Games",
-            value: season.gameLimit
-              ? `${finishedGames} / ${season.gameLimit}`
-              : `${finishedGames} (no limit)`,
+            value: SeasonService.formatGameProgress(season, finishedGames),
             inline: true,
           },
           {
             name: "Month limit",
-            value: season.monthLimit?.toString() ?? "Disabled",
+            value: season.scheduledEndAt
+              ? "Overridden for this season"
+              : (season.monthLimit?.toString() ?? "Disabled"),
             inline: true,
           },
-          { name: "Deadline", value: deadline },
+          {
+            name: season.scheduledEndAt ? "Deadline (custom)" : "Deadline",
+            value: deadline,
+          },
           {
             name: "First scheduled rollover",
             value: season.firstRolloverAt
@@ -483,7 +495,7 @@ export default class SeasonCommand implements Command {
       .setFooter({ text: `Requested by ${interaction.user.tag}` })
       .setTimestamp();
     const message = await interaction.editReply({ embeds: [embed] });
-    if (interaction.channelId !== Channels.botCommands.id) {
+    if (!isBotDirectMessage(interaction) && interaction.channelId !== Channels.botCommands?.id) {
       setTimeout(() => message.delete().catch(() => undefined), 120_000);
     }
   }

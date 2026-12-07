@@ -65,14 +65,38 @@ export async function generateSeasonRecap(
 
 export async function loadSeasonRecapData(
   seasonNumber: number,
-  options: { includeGameSupport?: boolean } = {}
+  options: {
+    includeGameSupport?: boolean;
+    personal?: boolean;
+    requireCompleted?: boolean;
+  } = {}
 ): Promise<SeasonRecapData> {
   const season = await prismaClient.season.findUnique({
-    where: { number: seasonNumber },
-    select: { id: true },
+    where: {
+      number: seasonNumber,
+      ...(options.requireCompleted
+        ? {
+            isActive: false,
+            OR: [
+              { lifecycleState: "CLOSED" as const },
+              { lifecycleState: null },
+              { lifecycleState: { isSet: false } },
+            ],
+          }
+        : {}),
+    },
+    select: { id: true, ...(options.personal ? { type: true } : {}) },
   });
 
   if (!season) {
+    if (
+      options.requireCompleted &&
+      (await prismaClient.season.findUnique({
+        where: { number: seasonNumber },
+        select: { id: true },
+      }))
+    )
+      throw new Error("Season is not completed.");
     throw new Error(`Season ${seasonNumber} not found.`);
   }
 
@@ -89,6 +113,9 @@ export async function loadSeasonRecapData(
         type: true,
         doubleElo: true,
         eloRated: true,
+        ...(options.personal
+          ? { scenarioId: true, persistenceFingerprint: true }
+          : {}),
         gameParticipations: {
           select: {
             playerId: true,
@@ -162,6 +189,7 @@ export async function loadSeasonRecapData(
 
   return {
     seasonNumber,
+    ...(options.personal ? { seasonType: season.type } : {}),
     games: games.map((game) => ({
       id: game.id,
       finished: game.finished,
@@ -172,6 +200,12 @@ export async function loadSeasonRecapData(
       type: game.type,
       doubleElo: game.doubleElo,
       eloRated: game.eloRated,
+      ...(options.personal
+        ? {
+            scenarioId: game.scenarioId,
+            ballotCoverage: !!game.persistenceFingerprint,
+          }
+        : {}),
       organiser: supportByGameId.get(game.id)?.organiser ?? "Unknown",
       host: supportByGameId.get(game.id)?.host ?? "Unknown",
       gameParticipations: game.gameParticipations.map((gp) => ({

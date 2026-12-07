@@ -5,6 +5,7 @@ import {
   MessageFlags,
   SlashCommandBuilder,
 } from "discord.js";
+import { isBotDirectMessage } from "./CommandContexts";
 import { Command } from "./CommandInterface";
 import { Channels } from "../Channels";
 import { prismaClient } from "../database/prismaClient";
@@ -179,7 +180,7 @@ export default class HistoryCommand implements Command {
         busy: true,
         lastNavigation: -Infinity,
         expiresAt: Infinity,
-        deleteOnExpiry: interaction.channelId !== Channels.botCommands?.id,
+        deleteOnExpiry: !isBotDirectMessage(interaction) && interaction.channelId !== Channels.botCommands?.id,
       };
       this.sessions.set(message.id, session);
       session.message = await interaction.editReply(historyPage(view, 0));

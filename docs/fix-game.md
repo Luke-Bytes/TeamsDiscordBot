@@ -1,45 +1,43 @@
 # Emergency live-game repair
 
-`/fix-game` is an organiser-only, developer-operated emergency command available in production. Use normal game commands first. This is not a general administration or database editor.
+`/fix-game` is an organiser-only emergency command available in production. Use normal game commands first; this is not a general administration or database editor.
 
-## Before making a repair
+## How to use
 
-1. Run `/fix-game inspect` and `/fix-game validate`. The inspection includes an ephemeral JSON attachment with current in-memory roster, lifecycle, draft, MVP, ban and recovery information. Treat it as operational data.
-2. Check the actual match and Discord channels. Do not assume a displayed status proves whether Minecraft play has started or finished.
-3. Choose the smallest repair. Each mutation requires a reason and a separate confirmation within two minutes. The original organiser must confirm in the same guild and on the original message. Changes to the game/session since preview, active operations, expired buttons and unresolved recovery reject the repair. An unsuccessful confirmation requires a fresh preview.
-4. Inspect again after applying. Repairs do not generally reconcile Discord roles, channel membership or old messages; verify them before using the normal next workflow. Do not repeat a repair merely because its response failed.
+1. Run `/fix-game inspect`. It shows the current phase, team counts, consistency findings and repair commands that pass in-memory preview checks. The attached JSON retains the detailed diagnostics, roster, draft, MVP, bans and recovery data. Treat it as operational data.
+2. Choose the smallest relevant repair from Discord's command picker. Each mutation requires a brief audit reason. Fixed options use dropdown choices; searchable player and class options suggest eligible values, including before typing (up to 25 at a time). Suggestions are not a guarantee of success.
+3. Read the preview and verify what actually happened in Minecraft and Discord. Confirm within two minutes. Only the original organiser may confirm on the original message in the same guild. Changed game/session state, expired buttons, active operations and unresolved recovery reject the repair.
+4. Inspect again after applying. Repairs do not generally reconcile Discord roles, voice channels or old messages. Do not repeat a repair merely because its response failed.
 
 ## Command reference
 
-All paths below begin with `/fix-game`. All mutations require the `reason` option.
+All paths begin with `/fix-game`. Mutations require `reason`.
 
-| Path                                            | Purpose and restrictions                                                                                                                                                                                                                   |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `inspect`                                       | Read-only summary and sanitised export. No database lookup.                                                                                                                                                                                |
-| `validate`                                      | Read-only consistency findings; not a proof of durable persistence or full Discord consistency.                                                                                                                                            |
-| `teams clear-session`                           | Invalidate a stale ordinary team session without changing committed assignments or registrations. Refuses to discard uncommitted draft picks.                                                                                              |
-| `teams unfinalise`                              | Remove the recorded selection method and invalidate an eligible stale session while retaining committed team assignments.                                                                                                                  |
-| `teams finalise`                                | Commit a valid completed ordinary draft; omit method for a draft. For already assembled teams with no session, specify the genuine existing selection method. Only recorded late signups may remain undecided. Does not invent a manual method or draft history. |
-| `teams resume`                                  | Re-arm an interrupted ordinary draft timer without changing picks, if the recorded turn and pool are valid.                                                                                                                                |
-| `draft pick player:<user>`                      | Pick an eligible player on behalf of the current captain using normal draft progression. May advance or complete the draft.                                                                                                                |
-| `draft set-turn team:RED/BLUE`                  | Restore only a turn provable from recorded ordinary draft/snake progression; rejects ambiguous counters and late/veto history.                                                                                                             |
-| `state restore-prestart`                        | Restore idle, unfinished pre-start status only when the actual match has not started and there is no end, winner or MVP evidence. No forced unlock.                                                                                        |
-| `mvp add-vote voter:<user> target:<user>`       | Record a verified missing eligible vote once, including normal voter eligibility.                                                                                                                                                          |
-| `mvp reset`                                     | Clear both teams' aggregate votes, recorded voters and MVP selections together. Voters must vote again; this also resets voting Elo eligibility.                                                                                           |
-| `bans reset-captains`                           | Before start, deadline and announcement: clear captain ban lists, counters and locks, retaining organiser bans.                                                                                                                            |
-| `bans organiser action:add/remove class:<name>` | Before start and ban announcement: modify only organiser-owned bans using a valid class. Cannot add duplicate or modifier-protected bans.                                                                                                  |
-| `settings no-elo`                               | Mark the match explicitly unrated and disable Double Elo. Never force rating eligibility.                                                                                                                                                  |
+| Command                                                | When to use                                                                                                                                                                     |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `inspect`                                              | Read-only status, checks, repair suggestions and detailed export. No database lookup.                                                                                           |
+| `finalise`                                             | Commit a completed ordinary draft or restore a missing selection marker. Leave method blank for a completed pre-start draft; otherwise choose the actual method.                |
+| `unfinalise`                                           | Remove the selection marker and eligible stale session; retain assignments.                                                                                                     |
+| `clear-session`                                        | Clear a stale ordinary team session only if no uncommitted draft picks would be lost.                                                                                           |
+| `repair-draft`                                         | Re-arm an interrupted draft timer or automatically restore its uniquely provable turn. Refuses ambiguous counters, late/veto history when correcting a turn, and stale rosters. |
+| `draft-pick player:<IGN suggestion>`                   | Record a captain's verified pick from the eligible pool using normal draft progression.                                                                                         |
+| `start`                                                | Mark an already-started match started without normal start side effects or voice moves; choose actual method only if missing.                                                   |
+| `restore-prestart`                                     | Return to idle pre-start only if the actual match has not started and no end/result evidence exists.                                                                            |
+| `add-mvp-vote voter:<IGN> target:<IGN>`                | Record a verified missing vote once. Choose voter first, then an eligible teammate.                                                                                             |
+| `reset-mvp`                                            | Clear both teams' votes and recorded voters; players must vote again, including for voting Elo eligibility.                                                                     |
+| `reset-captain-bans`                                   | Clear captain bans, counters and locks before deadline/announcement; retain organiser bans.                                                                                     |
+| `organiser-ban action:<add/remove> class:<suggestion>` | Choose action first, then a valid class. Remove suggestions show only organiser-owned bans.                                                                                     |
+| `no-elo`                                               | Mark explicitly unrated and disable Double Elo. Never force rating eligibility.                                                                                                 |
 
 ## Common incidents
 
-- Team picking is incorrectly active: inspect; if the stale session contains no uncommitted draft picks, use `teams clear-session`, then the normal selection workflow. If picks exist, resume instead.
-- Team picking is incorrectly marked finished: use `teams unfinalise` before the match begins. Verify existing assignments. Do not regenerate if you want to keep them.
-- Draft completed but confirmation was lost: use `teams finalise` without a method. The command validates the actual registered players and captains before committing the proposal. Verify Discord roles and use normal game start.
-- Draft turn is wrong: use inspection to check first pick, counts, mode and remaining pool. Use `draft set-turn` only for the derived expected turn. If the state is valid but the timer stalled, use `teams resume`. Use `draft pick` only on a captain's verified choice.
-- Lifecycle is wrong: use `state restore-prestart` only if you have verified that real play has not started. Then resume normal team/game commands. A running workflow cannot be forcibly unlocked.
-- MVP vote failed: verify the voter and target and use `mvp add-vote`. If the aggregate ledger is unreliable, reset both teams and invite them to vote again. Individual vote deletion is not supported because the original target of each vote is not recorded.
-- Captain or organiser class bans are incorrect: use the relevant pre-start ban repair before announcements/deadline. Once publicly announced, do not silently change rules mid-match.
-- Shutdown failed or persistence is uncertain: inspect and preserve the match ID. Follow the existing operations/recovery procedure, checking durable state and logs before taking further action. Never clear a persistence gate, force another save or award Elo manually.
+- Draft timer stalled or wrong turn: use `repair-draft`. No need to determine RED or BLUE manually. If it refuses, inspect the detailed draft state; do not override it.
+- Draft completed but confirmation lost: use `finalise` without method. For an already assembled or started match with a missing marker, choose the actual method. Verify Discord roles before continuing.
+- Team picking incorrectly active: use `clear-session` if no uncommitted draft picks exist; otherwise use `repair-draft` or `finalise` as appropriate.
+- Lifecycle is wrong: use `start` only if real play started, or `restore-prestart` only if it has not. Neither forcibly unlocks an active workflow.
+- MVP vote failed: verify the voter and target; use `add-mvp-vote`. Individual deletion is unsupported because the original target of each vote is not recorded.
+- Class bans incorrect: choose the appropriate repair before public announcement. Do not silently change rules mid-match.
+- Shutdown failed or persistence uncertain: inspect and preserve the match ID. Follow the existing recovery procedure, checking durable state and logs. Never clear a persistence gate, force another save or award Elo manually.
 
 ## Safety and scope
 

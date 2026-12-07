@@ -6,8 +6,8 @@ import {
   ButtonStyle,
   ChatInputCommandInteraction,
   MessageFlags,
-  SlashCommandBuilder,
-  SlashCommandSubcommandBuilder,
+  AutocompleteInteraction,
+  GuildMember,
 } from "discord.js";
 import { randomUUID } from "node:crypto";
 import { AnniClass } from "@prisma/client";
@@ -31,21 +31,18 @@ import { DiscordUtil } from "../util/DiscordUtil";
 import { PermissionsUtil } from "../util/PermissionsUtil";
 import { Command } from "./CommandInterface";
 import type TeamCommand from "./TeamCommand";
+import {
+  buildFixGameCommand,
+  fixGameSuggestions,
+  formatFixGameStatus,
+  legacyRepairPaths,
+  resolveDraftRepair,
+} from "./FixGamePresentation";
 
 const PREFIX = "fix-game-confirm:";
 const CANCEL = "fix-game-cancel:";
 const TTL = 120_000;
 const MAX_PENDING = 32;
-const reasonOption = (s: SlashCommandSubcommandBuilder) =>
-  s.addStringOption((o) =>
-    o
-      .setName("reason")
-      .setDescription("Why this emergency repair is necessary")
-      .setMinLength(3)
-      .setMaxLength(200)
-      .setRequired(true)
-  );
-
 type Pending = {
   user: string;
   guild: string;
@@ -61,220 +58,13 @@ type Pending = {
 export default class FixGameCommand implements Command {
   name = "fix-game";
   description =
-    "Emergency developer maintenance of the current game (not normal organiser workflow)";
+    "Inspect or repair the current game without running the normal game workflow";
   buttonIds = [PREFIX, CANCEL];
   private readonly pending = new Map<string, Pending>();
 
   constructor(private readonly teamCommand: TeamCommand) {}
 
-  data = new SlashCommandBuilder()
-    .setName(this.name)
-    .setDescription(this.description)
-    .addSubcommand((s) =>
-      s
-        .setName("inspect")
-        .setDescription("Inspect current game and sanitised recovery details")
-    )
-    .addSubcommand((s) =>
-      s
-        .setName("validate")
-        .setDescription(
-          "Check in-memory game consistency without changing anything"
-        )
-    )
-    .addSubcommandGroup((g) =>
-      g
-        .setName("teams")
-        .setDescription("Emergency team selection repairs")
-        .addSubcommand((s) =>
-          reasonOption(
-            s
-              .setName("clear-session")
-              .setDescription(
-                "Clear a stale session only if no draft picks would be lost"
-              )
-          )
-        )
-        .addSubcommand((s) =>
-          reasonOption(
-            s
-              .setName("unfinalise")
-              .setDescription("Remove finalisation marker, keeping assignments")
-          )
-        )
-        .addSubcommand((s) =>
-          reasonOption(
-            s
-              .setName("resume")
-              .setDescription(
-                "Re-arm an ordinary interrupted draft turn without changing picks"
-              )
-          )
-        )
-        .addSubcommand((s) =>
-          reasonOption(
-            s
-              .setName("finalise")
-              .setDescription(
-                "Finalise completed teams or restore a missing selection method on a started game"
-              )
-          ).addStringOption((o) =>
-            o
-              .setName("method")
-              .setDescription(
-                "Actual selection method; omit for a completed pre-start draft session"
-              )
-              .addChoices(...selectionMethods.map((m) => ({ name: m, value: m })))
-          )
-        )
-    )
-    .addSubcommandGroup((g) =>
-      g
-        .setName("draft")
-        .setDescription("Emergency ordinary draft progression")
-        .addSubcommand((s) =>
-          reasonOption(
-            s
-              .setName("pick")
-              .setDescription(
-                "Pick an eligible player on behalf of the current captain"
-              )
-          ).addUserOption((o) =>
-            o
-              .setName("player")
-              .setDescription("Player in the current draft pool")
-              .setRequired(true)
-          )
-        )
-        .addSubcommand((s) =>
-          reasonOption(
-            s
-              .setName("set-turn")
-              .setDescription(
-                "Restore the turn only if the recorded draft order proves it"
-              )
-          ).addStringOption((o) =>
-            o
-              .setName("team")
-              .setDescription("Expected team")
-              .setRequired(true)
-              .addChoices(
-                { name: "Red", value: "RED" },
-                { name: "Blue", value: "BLUE" }
-              )
-          )
-        )
-    )
-    .addSubcommandGroup((g) =>
-      g
-        .setName("state")
-        .setDescription("Conservative lifecycle repair")
-        .addSubcommand((s) =>
-          reasonOption(
-            s
-              .setName("start")
-              .setDescription("Mark the game started without moving players or running game start")
-          ).addStringOption((o) =>
-            o
-              .setName("method")
-              .setDescription("Actual selection method, only if missing")
-              .addChoices(...selectionMethods.map((m) => ({ name: m, value: m })))
-          )
-        )
-        .addSubcommand((s) =>
-          reasonOption(
-            s
-              .setName("restore-prestart")
-              .setDescription(
-                "Restore pre-start only if the match has not actually started"
-              )
-          )
-        )
-    )
-    .addSubcommandGroup((g) =>
-      g
-        .setName("mvp")
-        .setDescription("Emergency MVP voting corrections")
-        .addSubcommand((s) =>
-          reasonOption(
-            s
-              .setName("reset")
-              .setDescription("Reset all votes and recorded voters")
-          )
-        )
-        .addSubcommand((s) =>
-          reasonOption(
-            s
-              .setName("add-vote")
-              .setDescription("Record a verified missing vote")
-          )
-            .addUserOption((o) =>
-              o
-                .setName("voter")
-                .setDescription("Registered voter")
-                .setRequired(true)
-            )
-            .addUserOption((o) =>
-              o
-                .setName("target")
-                .setDescription("Eligible teammate")
-                .setRequired(true)
-            )
-        )
-    )
-    .addSubcommandGroup((g) =>
-      g
-        .setName("bans")
-        .setDescription("Emergency pre-start class ban corrections")
-        .addSubcommand((s) =>
-          reasonOption(
-            s
-              .setName("reset-captains")
-              .setDescription(
-                "Reset captain bans, counts and locks before announcement"
-              )
-          )
-        )
-        .addSubcommand((s) =>
-          reasonOption(
-            s
-              .setName("organiser")
-              .setDescription(
-                "Add or remove an organiser ban before announcement"
-              )
-          )
-            .addStringOption((o) =>
-              o
-                .setName("action")
-                .setDescription("Add or remove")
-                .setRequired(true)
-                .addChoices(
-                  { name: "Add", value: "add" },
-                  { name: "Remove", value: "remove" }
-                )
-            )
-            .addStringOption((o) =>
-              o
-                .setName("class")
-                .setDescription("Exact class name (e.g. SNIPER)")
-                .setRequired(true)
-            )
-        )
-    )
-    .addSubcommandGroup((g) =>
-      g
-        .setName("settings")
-        .setDescription("Emergency rating protection")
-        .addSubcommand((s) =>
-          reasonOption(
-            s
-              .setName("no-elo")
-              .setDescription(
-                "Make the game explicitly unrated; disable Double Elo"
-              )
-          )
-        )
-    );
+  data = buildFixGameCommand(this.name, this.description);
 
   private async authorised(
     interaction: ChatInputCommandInteraction | ButtonInteraction
@@ -302,71 +92,96 @@ export default class FixGameCommand implements Command {
   }
 
   private parse(interaction: ChatInputCommandInteraction): GameRepair {
-    const group = interaction.options.getSubcommandGroup();
+    const group = interaction.options.getSubcommandGroup(false);
     const sub = interaction.options.getSubcommand();
-    switch (`${group}/${sub}`) {
-      case "teams/clear-session":
-        return { kind: "clear-session" };
-      case "teams/unfinalise":
-        return { kind: "unfinalise" };
-      case "teams/resume":
-        return { kind: "resume" };
-      case "teams/finalise":
-      case "state/start": {
+    // Accept old registered paths during Discord's command propagation window.
+    const action = group ? legacyRepairPaths[`${group}/${sub}`] : sub;
+    const player = (key: string) =>
+      group
+        ? interaction.options.getUser(key, true).id
+        : interaction.options.getString(key, true);
+    switch (action) {
+      case "clear-session":
+      case "unfinalise":
+      case "restore-prestart":
+      case "reset-mvp":
+      case "reset-captain-bans":
+      case "no-elo":
+        return { kind: action };
+      case "finalise":
+      case "start": {
         const method = interaction.options.getString("method");
         if (
           method &&
-          !selectionMethods.includes(method as (typeof selectionMethods)[number])
+          !selectionMethods.includes(
+            method as (typeof selectionMethods)[number]
+          )
         )
           throw new Error("Invalid selection method.");
         return {
-          kind: sub === "start" ? "start" : "finalise",
+          kind: action,
           method: (method ?? undefined) as
             | (typeof selectionMethods)[number]
             | undefined,
         };
       }
-      case "draft/pick":
-        return {
-          kind: "manual-pick",
-          target: interaction.options.getUser("player", true).id,
-        };
-      case "draft/set-turn": {
-        const team = interaction.options.getString("team", true);
-        if (team !== "RED" && team !== "BLUE")
-          throw new Error("Invalid draft team.");
-        return { kind: "set-turn", team };
+      case "draft-pick":
+        return { kind: "manual-pick", target: player("player") };
+      case "repair-draft": {
+        const team = interaction.options.getString("team");
+        if (team === "RED" || team === "BLUE")
+          return { kind: "set-turn", team };
+        if (team) throw new Error("Invalid draft team.");
+        if (group === "teams") return { kind: "resume" };
+        return resolveDraftRepair(GameInstance.getInstance(), this.teamCommand);
       }
-      case "state/restore-prestart":
-        return { kind: "restore-prestart" };
-      case "mvp/reset":
-        return { kind: "reset-mvp" };
-      case "mvp/add-vote":
+      case "add-mvp-vote":
         return {
           kind: "add-vote",
-          voter: interaction.options.getUser("voter", true).id,
-          target: interaction.options.getUser("target", true).id,
+          voter: player("voter"),
+          target: player("target"),
         };
-      case "bans/reset-captains":
-        return { kind: "reset-captain-bans" };
-      case "bans/organiser": {
-        const action = interaction.options.getString("action", true);
+      case "organiser-ban": {
+        const operation = interaction.options.getString("action", true);
         const value = interaction.options
           .getString("class", true)
           .trim()
           .toUpperCase() as AnniClass;
         if (
-          (action !== "add" && action !== "remove") ||
+          (operation !== "add" && operation !== "remove") ||
           !Object.values(AnniClass).includes(value)
         )
           throw new Error("Invalid class or action.");
-        return { kind: "organiser-ban", action, value };
+        return { kind: "organiser-ban", action: operation, value };
       }
-      case "settings/no-elo":
-        return { kind: "no-elo" };
       default:
         throw new Error("Unknown repair operation.");
     }
+  }
+
+  async handleAutocomplete(
+    interaction: AutocompleteInteraction
+  ): Promise<void> {
+    // Autocomplete is read-only and can fire on each keystroke. Use Discord's
+    // interaction member payload; previews and confirmations still force-fetch.
+    const member = interaction.member;
+    const allowed =
+      interaction.guildId === Channels.gameFeed?.guild?.id &&
+      !!member &&
+      (Array.isArray(member.roles)
+        ? member.roles.includes(PermissionsUtil.config.roles.organiserRole)
+        : PermissionsUtil.hasRole(member as GuildMember, "organiserRole"));
+    if (!allowed) {
+      await interaction.respond([]);
+      return;
+    }
+    await interaction.respond(
+      fixGameSuggestions(
+        interaction,
+        GameInstance.getInstance(),
+        this.teamCommand
+      )
+    );
   }
 
   private inspect(game: GameInstance) {
@@ -381,6 +196,7 @@ export default class FixGameCommand implements Command {
       })),
     }));
     return {
+      diagnostics: formatGameDiagnostics(game),
       match: game.gameId,
       announced: game.announced,
       startStatus: game.getGameStartStatus(),
@@ -453,7 +269,7 @@ export default class FixGameCommand implements Command {
       await interaction.reply({
         content:
           sub === "inspect"
-            ? formatGameDiagnostics(game)
+            ? formatFixGameStatus(game, this.teamCommand)
             : findings.length
               ? findings.join("\n")
               : "No supported in-memory inconsistencies detected. Persistence was not queried.",

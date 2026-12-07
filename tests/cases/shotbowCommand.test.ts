@@ -221,17 +221,16 @@ test("Shotbow command defers publicly and edits with a clean embed for every out
       (field: { name: string }) => field.name === "Minecraft service checks"
     );
     assert(
-      serviceField?.value.includes("Possible issue") && !serviceField.inline,
+      serviceField?.value.includes("Issues being reported") && !serviceField.inline,
       "Auth check failure does not hide Shotbow status"
     );
     assert(
-      embed.description.includes("`play.shotbow.net`"),
-      "Server address visible in every outcome"
+      embed.description.startsWith(`${expected} · \`play.shotbow.net\``),
+      "Server status and address share one line"
     );
     assert(
-      embed.footer?.text.includes("Healthy means the public check passed") &&
-        embed.footer.text.includes("Actual sign-in and Xbox network health are not tested"),
-      "Endpoint-only disclaimer"
+      embed.footer?.text === "0/3 checks passed",
+      "Concise check summary without disclaimer"
     );
     assert(
       reply.flags == null && reply.allowedMentions.parse.length === 0,
@@ -544,17 +543,15 @@ test("Minecraft services uses credential-free public probes and caches independe
       status.keysProbe === "responding",
     "All direct checks succeed"
   );
-  const field =
-    addMinecraftServices(
-      buildShotbowEmbed({ kind: "online", online: 39, max: 100 }),
-      status
-    ).toJSON().fields?.find((field) => field.name === "Minecraft service checks")?.value ?? "";
+  const embed = addMinecraftServices(
+    buildShotbowEmbed({ kind: "online", online: 39, max: 100 }),
+    status
+  ).toJSON();
   assert(
-    field.split("\n").length === 3 &&
-      field
-        .split("\n")
-        .every((line) => line.startsWith("🟢") && line.endsWith("Healthy")),
-    "Green indicates endpoint response only"
+    embed.fields?.length === 1 &&
+      embed.fields[0].name === "Players online" &&
+      embed.footer?.text === "🟢 Minecraft services: 3/3",
+    "Healthy checks are summarized in the footer without an extra field"
   );
   assert(
     messages.some((message) =>
@@ -562,6 +559,30 @@ test("Minecraft services uses credential-free public probes and caches independe
     ),
     "Rate limit logged"
   );
+});
+
+test("Minecraft service warnings expand only affected checks", () => {
+  const embed = addMinecraftServices(
+    buildShotbowEmbed({ kind: "online", online: 39, max: 100 }),
+    {
+      sessionProbe: "responding",
+      microsoftProbe: "error",
+      keysProbe: "unknown",
+    }
+  ).toJSON();
+  const field = embed.fields?.find(
+    (field) => field.name === "Minecraft service checks"
+  );
+  assert(
+    field?.value ===
+      "🟠 **Microsoft sign-in check:** Issues being reported\n⚪ **Minecraft security keys:** Check unavailable",
+    "Only affected checks are listed, with distinct uncertainty and error indicators"
+  );
+  assert(
+    embed.footer?.text === "1/3 checks passed",
+    "Successful check is counted without a separate row"
+  );
+  assert(embed.color === 0x57f287, "Shotbow reachability colour is preserved");
 });
 
 test("Minecraft services handles invalid responses, endpoint errors and unknown states", async () => {
@@ -594,7 +615,7 @@ test("Minecraft services handles invalid responses, endpoint errors and unknown 
       status
     ).toJSON().fields?.[0]?.value ?? "";
   assert(
-    field.includes("🟠 **Session verification:** Possible issue") &&
+    field.includes("🟠 **Session verification:** Issues being reported") &&
       field.includes("⚪ **Microsoft sign-in check:** Check unavailable") &&
       field.includes("⚪ **Minecraft security keys:** Check unavailable") &&
       !field.includes("🟢"),
@@ -653,9 +674,15 @@ test("Shotbow command preserves successful results on unexpected diagnostic reje
         : embed.fields[0].value === "**12/100**",
       "Shotbow evidence preserved"
     );
+    const serviceField = embed.fields.find(
+      (field: { name: string }) => field.name === "Minecraft service checks"
+    );
     assert(
-      embed.fields.find((field: { name: string }) => field.name === "Minecraft service checks")?.value.includes(failShotbow ? "Healthy" : "Check unavailable"),
-      "Service evidence preserved"
+      serviceField?.value.split("\n").length === (failShotbow ? 2 : 3) &&
+        serviceField.value.includes("Check unavailable") &&
+        serviceField.value.includes("Session verification") === !failShotbow &&
+        embed.footer.text.startsWith(failShotbow ? "1/3" : "0/3"),
+      "Only unavailable checks are expanded; successful checks are counted"
     );
   }
 });

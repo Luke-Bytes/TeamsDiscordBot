@@ -16,7 +16,7 @@ export default class NameHistoryCommand implements Command {
   data = new SlashCommandBuilder()
     .setName(this.name)
     .setDescription(this.description)
-    .setContexts(InteractionContextType.Guild)
+    .setContexts(InteractionContextType.Guild, InteractionContextType.BotDM)
     .addSubcommand((sub) => sub.setName("history")
       .setDescription("Look up previous names of a Minecraft account")
       .addStringOption((option) => option.setName("username")
@@ -24,10 +24,6 @@ export default class NameHistoryCommand implements Command {
 
   async execute(interaction: ChatInputCommandInteraction): Promise<void> {
     const privateReply = { flags: MessageFlags.Ephemeral as const, allowedMentions: { parse: [] as never[] } };
-    if (!interaction.guildId && !interaction.guild?.id) {
-      await interaction.reply({ ...privateReply, content: "Use this command in the server." });
-      return;
-    }
     if (interaction.options.getSubcommand() !== "history") return;
     const username = interaction.options.getString("username", true).trim();
     if (!MojangAPI.validateUsername(username)) {

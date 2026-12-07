@@ -263,6 +263,14 @@ test("match generated teams cleanup recovery correction and game limit rollover"
       playerId: blueId,
     });
     equal(wrapped?.summary.wins, 1, "Wrapped reflects correction");
+    await rejects(
+      generatePersonalSeasonWrapped({
+        seasonNumber: s.number,
+        playerId: blueId,
+        requireCompleted: true,
+      }),
+      /not completed/
+    );
     const history = await loadMatchHistory(blueId, s.id, s.type);
     equal(history.matches[0].result, "win", "History reflects corrected team");
     equal(history.matches[0].eloChange, corrected.find((p) => p.playerId === blueId)!.elo - 1000, "History reflects corrected checkpoint");
@@ -291,6 +299,16 @@ test("match generated teams cleanup recovery correction and game limit rollover"
         .successorSeasonId,
       next.id,
       "Persisted successor linkage"
+    );
+    const closedWrapped = await generatePersonalSeasonWrapped({
+      seasonNumber: s.number,
+      playerId: blueId,
+      requireCompleted: true,
+    });
+    equal(
+      closedWrapped?.summary.wins,
+      1,
+      "Completed-season Wrapped reflects corrected saved participation"
     );
   } finally {
     DiscordUtil.batchRemoveRoleFromMembers = original.roles;

@@ -16,10 +16,12 @@ import {
 } from "../api/MinecraftServicesAPI";
 import { Command } from "./CommandInterface";
 
-function serviceLine(name: string, probe: ProbeStatus): string {
+function serviceLine(
+  name: string,
+  probe: Exclude<ProbeStatus, "responding">
+): string {
   const label = `**${name}:**`;
-  if (probe === "responding") return `🟢 ${label} Healthy`;
-  if (probe === "error") return `🟠 ${label} Possible issue`;
+  if (probe === "error") return `🟠 ${label} Issues being reported`;
   return `⚪ ${label} Check unavailable`;
 }
 
@@ -27,18 +29,27 @@ export function addMinecraftServices(
   embed: EmbedBuilder,
   status: MinecraftServicesStatus
 ): EmbedBuilder {
-  const lines = [
-    serviceLine("Session verification", status.sessionProbe),
-    serviceLine("Microsoft sign-in check", status.microsoftProbe),
-    serviceLine("Minecraft security keys", status.keysProbe),
+  const checks: [string, ProbeStatus][] = [
+    ["Session verification", status.sessionProbe],
+    ["Microsoft sign-in check", status.microsoftProbe],
+    ["Minecraft security keys", status.keysProbe],
   ];
+  const issues = checks.flatMap(([name, probe]) =>
+    probe === "responding" ? [] : [serviceLine(name, probe)]
+  );
+  const summary = `${checks.length - issues.length}/${checks.length}`;
+
+  if (issues.length === 0) {
+    return embed.setFooter({ text: `🟢 Minecraft services: ${summary}` });
+  }
+
   return embed
     .addFields({
       name: "Minecraft service checks",
-      value: lines.join("\n"),
+      value: issues.join("\n"),
     })
     .setFooter({
-      text: "Healthy means the public check passed. Actual sign-in and Xbox network health are not tested.",
+      text: `${summary} checks passed`,
     });
 }
 
@@ -78,7 +89,7 @@ export function buildShotbowEmbed(status: ShotbowStatus): EmbedBuilder {
       status.max > 0 && status.max >= total
         ? `${online}/${status.max.toLocaleString("en-GB")}`
         : online;
-    embed.setColor(0x57f287).setDescription(`🟢 **Online**\n${address}`);
+    embed.setColor(0x57f287).setDescription(`🟢 **Online** · ${address}`);
     return addPlayers(players);
   }
   if (status.kind === "reported-online") {
@@ -89,7 +100,7 @@ export function buildShotbowEmbed(status: ShotbowStatus): EmbedBuilder {
     embed
       .setColor(0xfaa61a)
       .setDescription(
-        `🟠 **Online (reported by Shotbow)**\n${address}\n\n${warning}`
+        `🟠 **Online (reported by Shotbow)** · ${address}\n${warning}`
       );
     return addPlayers(status.population.total.toLocaleString("en-GB"), true);
   }
@@ -97,12 +108,12 @@ export function buildShotbowEmbed(status: ShotbowStatus): EmbedBuilder {
     return embed
       .setColor(0xed4245)
       .setDescription(
-        `🔴 **Server address unreachable**\n${address}\n\nThe status provider could not reach Shotbow.`
+        `🔴 **Server address unreachable** · ${address}\nThe status provider could not reach Shotbow.`
       );
   }
   embed
     .setColor(0xfaa61a)
-    .setDescription(`🟠 **Status unavailable**\n${address}`);
+    .setDescription(`🟠 **Status unavailable** · ${address}`);
   return population
     ? addPlayers(population.total.toLocaleString("en-GB"), true)
     : embed;
@@ -116,7 +127,7 @@ export default class ShotbowCommand implements Command {
   data = new SlashCommandBuilder()
     .setName(this.name)
     .setDescription(this.description)
-    .setContexts(InteractionContextType.Guild);
+    .setContexts(InteractionContextType.Guild, InteractionContextType.BotDM);
 
   constructor(
     private readonly api = new ShotbowStatusAPI(),

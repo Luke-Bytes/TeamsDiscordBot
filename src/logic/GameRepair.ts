@@ -6,6 +6,7 @@ import { DraftTeamPickingSession } from "./teams/DraftTeamPickingSession";
 import { RandomTeamPickingSession } from "./teams/RandomTeamPickingSession";
 import { MatchRecoveryGate } from "./MatchRecoveryGate";
 import { GameRecoveryCoordinator } from "./ActiveGameRecovery";
+import { escapeIgn } from "../util/Utils";
 
 export const selectionMethods = [
   "DRAFT",
@@ -212,7 +213,7 @@ export function describeRepair(
         throw new Error("No eligible unfinished ordinary draft.");
       if (repair.kind === "manual-pick") {
         const pick = session.validateManualPick(game, repair.target);
-        return `Pick ${repair.target} for ${pick.team} from ${pick.pool} using normal draft rules.`;
+        return `Pick ${escapeIgn(pick.player.ignUsed || repair.target)} for ${pick.team} from ${pick.pool} using normal draft rules.`;
       }
       const expected = session.validateRepairTurn(
         game,
@@ -334,7 +335,11 @@ export function describeRepair(
         )
       )
         throw new Error("Invalid or already recorded MVP vote.");
-      return `Record verified ${team} vote ${repair.voter} → ${repair.target}; count ${game.mvpVotes[team][repair.target] ?? 0} → ${(game.mvpVotes[team][repair.target] ?? 0) + 1}.`;
+      const label = (id: string) =>
+        escapeIgn(
+          game.teams[team].find((p) => p.discordSnowflake === id)?.ignUsed || id
+        );
+      return `Record verified ${team} vote ${label(repair.voter)} → ${label(repair.target)}; count ${game.mvpVotes[team][repair.target] ?? 0} → ${(game.mvpVotes[team][repair.target] ?? 0) + 1}.`;
     }
     case "reset-captain-bans":
       if (!game.startTime || game.startTime.getTime() <= Date.now())
@@ -480,11 +485,15 @@ export function repairFindings(game: GameInstance, session: Session): string[] {
     session.state === "inProgress"
   )
     findings.push(
-      "Completed draft awaiting confirmation; use teams finalise if the normal button is unavailable."
+      "Completed draft awaiting confirmation; use /fix-game finalise if the normal button is unavailable."
     );
   if (session?.state === "finalized" && !game.teamsDecidedBy)
     findings.push(
       "Finalised session has no recorded selection method. Inspect assignments before repairing."
+    );
+  if (game.getGameStartStatus() === "started" && !game.teamsDecidedBy)
+    findings.push(
+      "Started game has no selection method; verify the teams and actual method before finalising."
     );
   if (game.teamsDecidedBy && !game.hasFinalizedPlayableTeams())
     findings.push("Selection method recorded without two playable teams.");
@@ -498,9 +507,13 @@ export function repairFindings(game: GameInstance, session: Session): string[] {
   if (
     game.endWorkflowStatus !== "idle" ||
     game.isRestarting ||
-    MatchRecoveryGate.getBlockReason()
+    game.getGameStartStatus() === "starting" ||
+    MatchRecoveryGate.getBlockReason() ||
+    GameRecoveryCoordinator.getBlockReason()
   )
-    findings.push("End/shutdown or persistence unresolved: mutations blocked.");
+    findings.push("Lifecycle or recovery unresolved: mutations blocked.");
+  if (game.scenarios.selectedId || game.scenarios.hasRuntime)
+    findings.push("Scenario active: use scenario recovery rather than these repairs.");
   for (const team of ["RED", "BLUE"] as const) {
     if (
       Object.entries(game.mvpVotes[team]).some(

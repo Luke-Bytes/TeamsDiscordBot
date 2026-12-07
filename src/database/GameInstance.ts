@@ -61,6 +61,8 @@ export class GameInstance {
   private lifecycleVersion = 0;
   private lifecycleToken = randomUUID();
   startTime?: Date;
+  /** Cosmetic-only timestamp of a successful live start; not inferred on recovery. */
+  liveStartedAt?: Date;
   endTime?: Date;
   settings: {
     organiserBannedClasses: $Enums.AnniClass[];
@@ -163,6 +165,7 @@ export class GameInstance {
     this.scenarios.reset();
     this.gameStartStatus = "idle";
     this.startTime = undefined;
+    this.liveStartedAt = undefined;
     this.endTime = undefined;
     this.gameWinner = undefined;
     this.organiser = undefined;
@@ -245,6 +248,7 @@ export class GameInstance {
     this.lifecycleToken = lifecycleToken as ReturnType<typeof randomUUID>;
     this.gameId = gameId;
     this.gameStartStatus = "idle";
+    this.liveStartedAt = undefined;
     this.captainBanCounts.clear();
     metadata.captainBanCounts.forEach(([id, count]) => this.captainBanCounts.set(id, count));
     this.captainBanLocked.clear();
@@ -274,6 +278,7 @@ export class GameInstance {
         Object.keys(this.mvpVotes.BLUE).length || this.MVPPlayerRed || this.MVPPlayerBlue)
       throw new Error("Start/end evidence or active workflow prevents reopening.");
     this.gameStartStatus = "idle";
+    this.liveStartedAt = undefined;
     this.isFinished = false;
   }
 
@@ -306,6 +311,7 @@ export class GameInstance {
     }
     this.noElo = this.organiserNoElo || this.isRelaxedSeason;
     this.gameStartStatus = "idle";
+    this.liveStartedAt = undefined;
     this.endTime = undefined;
     this.gameWinner = undefined;
 

@@ -18,6 +18,7 @@ test("season configure parses UTC dates, explicit offsets, and off, and rejects 
   const originalAuthorised = PermissionsUtil.isUserAuthorised;
   try {
     (PermissionsUtil as any).isUserAuthorised = async () => true;
+    for (const option of ["start", "end"]) {
     for (const [input, expected] of [
       ["2099-11-13", "2099-11-13T00:00:00.000Z"],
       ["2099-11-13T18:30:00+01:00", "2099-11-13T17:30:00.000Z"],
@@ -31,7 +32,7 @@ test("season configure parses UTC dates, explicit offsets, and off, and rejects 
       (SeasonService as any).configure = async (configuration: any) => {
         called = true;
         assert(
-          (configuration.firstRolloverAt?.toISOString() ?? null) === expected,
+          ((option === "start" ? configuration.firstRolloverAt : configuration.scheduledEndAt)?.toISOString() ?? null) === expected,
           "Start parses to the intended instant"
         );
         return { number: 6, firstRolloverAt: configuration.firstRolloverAt };
@@ -40,7 +41,7 @@ test("season configure parses UTC dates, explicit offsets, and off, and rejects 
         options: {
           getSubcommand: () => "configure",
           getInteger: () => null,
-          getString: (name: string) => (name === "start" ? input : null),
+          getString: (name: string) => (name === option ? input : null),
         },
         reply: async ({ content }: any) => {
           reply = content;
@@ -54,6 +55,7 @@ test("season configure parses UTC dates, explicit offsets, and off, and rejects 
         reply.length > 0,
         "The organiser receives a result or validation error"
       );
+    }
     }
   } finally {
     SeasonService.configure = originalConfigure;
@@ -231,20 +233,20 @@ test("post-game status reads only the counts needed for its message", async () =
       };
       await SeasonService.afterGameSaved();
       assert(
-        messages[0].includes("first rollover scheduled") && counts === 0,
-        "Scheduled message needs no count"
+        messages[0].includes("3 games •") && counts === 1,
+        "Scheduled message shows played games and remaining time"
       );
       season.firstRolloverAt = null;
       await SeasonService.afterGameSaved();
       assert(
-        messages[1].includes("7 game(s) remaining") && Number(counts) === 1,
-        "Game limit uses a fresh count"
+        messages[1].includes("3/10 games") && Number(counts) === 2,
+        "Game-only limit uses a fresh count"
       );
       season.gameLimit = null;
       await SeasonService.afterGameSaved();
       assert(
-        messages[2].includes("no game limit") && Number(counts) === 1,
-        "Unlimited message needs no count"
+        messages[2].includes("3 games") && Number(counts) === 3,
+        "Unlimited message shows played games"
       );
     });
   } finally {
@@ -295,8 +297,8 @@ test("season presence counts only visible game progress", async () => {
     season.firstRolloverAt = new Date("2099-01-01T00:00:00Z");
     await SeasonService.refreshPresence();
     assert(
-      activity.includes("2099-01-01 UTC") && counts === 1,
-      "Scheduled progress avoids count"
+      activity.includes("3 games •") && Number(counts) === 2,
+      "Scheduled progress shows played games"
     );
     season.firstRolloverAt = null;
     season.gameLimit = null;
@@ -304,8 +306,8 @@ test("season presence counts only visible game progress", async () => {
     season.rolloverDeadline = new Date(Date.now() + 86_400_000);
     await SeasonService.refreshPresence();
     assert(
-      activity.includes("1d left") && counts === 1,
-      "Time-only progress avoids count"
+      activity.includes("3 games • 1d left") && Number(counts) === 3,
+      "Time-only progress shows played games"
     );
   } finally {
     service.client = oldClient;
@@ -366,6 +368,55 @@ test("configure preserves omitted scheduling and ranked limits, supports clearin
   });
 });
 
+test("public progress reveals a game cap only near it when a deadline applies", () => {
+  const season = { gameLimit: 30, rolloverDeadline: new Date(), firstRolloverAt: null };
+  assert(SeasonService.formatGameProgress(season, 11) === "11 games", "Distant cap hidden");
+  assert(SeasonService.formatGameProgress(season, 24) === "24 games", "Six games left");
+  assert(SeasonService.formatGameProgress(season, 25) === "25/30 games", "Five games left");
+  assert(SeasonService.formatGameProgress({...season, gameLimit: null}, 1) === "1 game", "Date-only count");
+  assert(SeasonService.formatGameProgress({...season, rolloverDeadline: null}, 11) === "11/30 games", "Game-only cap visible");
+  assert(SeasonService.formatGameProgress({...season, firstRolloverAt: new Date()}, 29) === "29 games", "Legacy scheduled rollover ignores cap");
+});
+
+test("custom end date persists, replaces calendar deadline and permits date-only rollover", async () => {
+  await withSeasonMocks(async (service) => {
+    const season: any = {
+      id: "custom-end",
+      type: SeasonType.RANKED,
+      startDate: new Date(),
+      rankedGameLimit: 30,
+      rankedMonthLimit: 2,
+      gameLimit: 30,
+      monthLimit: 2,
+      firstRolloverAt: new Date(Date.now() + 100_000),
+    };
+    service.requireActiveSeason = service.getActiveSeason = async () => season;
+    (prismaClient.season as any).update = async ({ data }: any) => {
+      for (const [key, value] of Object.entries(data))
+        if (value !== undefined) season[key] = value;
+      return season;
+    };
+    let games = 11;
+    (prismaClient.game as any).count = async () => games;
+    let reason: SeasonClosureReason | undefined;
+    service.closeSeason = async (_season: any, value: SeasonClosureReason) => { reason = value; };
+    const end = new Date(Date.now() + 86_400_000);
+    await SeasonService.configure({ scheduledEndAt: end });
+    assert(season.firstRolloverAt === null && season.rolloverDeadline === end && season.gameLimit === 30, "Custom date replaces legacy schedule but retains cap");
+    await SeasonService.configure({ nextTypeOverride: SeasonType.RELAXED });
+    assert(season.rolloverDeadline === end, "Unrelated configuration preserves custom date");
+    games = 30;
+    assert((await SeasonService.evaluateRollover(false)).closed && reason === SeasonClosureReason.GAME_LIMIT, "Game limit can close before custom date");
+    await SeasonService.configure({ gameLimit: null });
+    assert(!(await SeasonService.evaluateRollover(false)).closed, "Date-only ignores number of games");
+    season.scheduledEndAt = season.rolloverDeadline = new Date(0);
+    assert((await SeasonService.evaluateRollover(true)).pending, "Due custom end waits for current game");
+    assert((await SeasonService.evaluateRollover(false)).closed && String(reason) === SeasonClosureReason.SCHEDULED, "Date-only closes when due");
+    await SeasonService.configure({ scheduledEndAt: null });
+    assert(season.scheduledEndAt === null && season.rolloverDeadline.getTime() === SeasonService.calculateDeadline(season.startDate, 2)?.getTime(), "Clearing custom date restores calendar deadline");
+  });
+});
+
 test("successive ranked and relaxed rollovers retain baseline limits and consume the first schedule", async () => {
   await withSeasonMocks(async (service) => {
     let closing: any = {
@@ -375,6 +426,7 @@ test("successive ranked and relaxed rollovers retain baseline limits and consume
       gameLimit: 30,
       monthLimit: 2,
       firstRolloverAt: new Date(0),
+      scheduledEndAt: new Date(0),
       recapProcessedAt: new Date(),
       titlesProcessedAt: new Date(),
     };
@@ -396,8 +448,8 @@ test("successive ranked and relaxed rollovers retain baseline limits and consume
       "Legacy ranked limits create a half-length relaxed successor"
     );
     assert(
-      !relaxed.firstRolloverAt,
-      "One-time first rollover date is not inherited"
+      !relaxed.firstRolloverAt && !relaxed.scheduledEndAt,
+      "One-time dates are not inherited"
     );
     closing = {
       ...relaxed,

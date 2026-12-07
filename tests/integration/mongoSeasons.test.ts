@@ -359,6 +359,13 @@ test("season concurrent bootstrap rollover deferral and stale closure", async ()
         messages.includes(delivered.content),
       "Delayed announcement uses current season type and limits"
     );
+    const customEnd = new Date(Date.now() + 86_400_000);
+    await SeasonService.configure({ scheduledEndAt: customEnd, gameLimit: null });
+    const custom = await SeasonService.requireActiveSeason();
+    equal([custom.scheduledEndAt, custom.rolloverDeadline, custom.gameLimit], [customEnd, customEnd, null], "Date-only override persists in MongoDB");
+    await SeasonService.configure({ scheduledEndAt: null, gameLimit: 20 });
+    const restored = await SeasonService.requireActiveSeason();
+    equal([restored.scheduledEndAt, restored.rolloverDeadline], [null, SeasonService.calculateDeadline(restored.startDate, 2)], "Clearing custom date restores calendar deadline");
     // Legacy missing lifecycle state and scheduled rollover with active game.
     await db.$runCommandRaw({
       update: "Season",
@@ -433,6 +440,7 @@ test("restore exact previous season safely and permit its successor number to be
   const original = Channels.announcements;
   Channels.announcements = { send: async () => ({ id: "activation-message" }) } as any;
   try {
+    await SeasonService.configure({ scheduledEndAt: new Date(Date.now() + 86_400_000) });
     const current = await SeasonService.closeActiveSeason("MANUAL", undefined, previous.id);
     const request = await SeasonService.previewActivation(previous.number);
     const unused = await db.playerStats.create({
@@ -443,7 +451,7 @@ test("restore exact previous season safely and permit its successor number to be
     await db.playerStats.update({ where: { id: unused.id }, data: { wins: 0 } });
     const result = await SeasonService.activate(request);
     equal([result.id, result.isActive, result.lifecycleState], [previous.id, true, "ACTIVE"], "Same previous season restored");
-    equal([result.gameLimit, result.monthLimit, result.firstRolloverAt, result.rolloverDeadline, result.closureReason, result.successorSeasonId, result.closedAt, result.titlesProcessedAt, result.recapProcessedAt], Array(9).fill(null), "Closure and automatic rollover state cleared");
+    equal([result.gameLimit, result.monthLimit, result.firstRolloverAt, result.scheduledEndAt, result.rolloverDeadline, result.closureReason, result.successorSeasonId, result.closedAt, result.titlesProcessedAt, result.recapProcessedAt], Array(10).fill(null), "Closure and automatic rollover state cleared");
     equal(await db.playerStats.findUnique({ where: { id: stats.id } }), stats, "Original Elo and stats untouched");
     equal(await db.season.count({ where: { id: current.id } }), 0, "Unused successor removed");
     equal(await db.playerStats.count({ where: { seasonId: current.id } }), 0, "Only baseline rows removed");

@@ -24,6 +24,8 @@ import { escapeText, withTimeout } from "../util/Utils";
 import { PrismaUtils } from "../util/PrismaUtils";
 import { syncRegistrationNickname } from "../util/AutoNickname";
 import { deliverScenarioRegistrationPrompt } from "../logic/scenarios/ScenarioPromptDelivery";
+import { registrationEasterEgg } from "../logic/EasterEggs";
+import { RegistrationMilestones } from "../logic/RegistrationMilestones";
 
 const REGISTER_BUTTON = "fw-register:";
 const REGISTER_MODAL = "fw-register-ign:";
@@ -52,6 +54,7 @@ export default class RegisterCommand implements Command {
   public buttonIds = [REGISTER_BUTTON];
   public modalIds = [REGISTER_MODAL];
   private readonly teamCommand: TeamCommand;
+  private readonly milestones = new RegistrationMilestones();
 
   constructor(teamCommand: TeamCommand) {
     this.teamCommand = teamCommand;
@@ -274,6 +277,7 @@ export default class RegisterCommand implements Command {
 
     let result;
     let registrationCommitted = false;
+    let registeredAt: number | undefined;
     try {
       result = await this.teamCommand.runRosterOperation(async () => {
         // I/O or game shutdown may have replaced the announcement while waiting.
@@ -294,7 +298,10 @@ export default class RegisterCommand implements Command {
           this.teamCommand.isTeamPickingSessionActive()
         );
         const session = this.teamCommand.teamPickingSession;
-        if (added.error === false) registrationCommitted = true;
+        if (added.error === false) {
+          registrationCommitted = true;
+          registeredAt = Date.now();
+        }
         if (added.error === false && game.getLifecycleToken() === gameToken && session instanceof DraftTeamPickingSession && !session.latePickingStarted) {
           await session.registerLateSignup(added.playerInstance);
         }
@@ -350,10 +357,24 @@ export default class RegisterCommand implements Command {
       ? " You don't need to type your IGN next time."
       : "";
 
+    let easterEgg = "";
+    if (interaction.user.id === targetUser.id && !nicknameNote) {
+      easterEgg = registrationEasterEgg(game.startTime, registeredAt);
+      const milestones = await this.milestones.getLines(
+        result.playerInstance,
+        !game.isRelaxedSeason
+      );
+      if (game.getLifecycleToken() !== gameToken || !game.announced) {
+        await interaction.editReply({ content: "The game changed while you were registering. Please check the current announcement." });
+        return;
+      }
+      if (milestones.length) easterEgg += "\n" + milestones.join("\n");
+    }
+
     if (this.teamCommand.isTeamPickingSessionActive()) {
       if (interaction.user.id === targetUser.id) {
         await interaction.editReply({
-          content: `You have successfully registered as \`${resolvedUsername}\` but please note this is a late sign-up as team picking is currently ongoing. You may be unable to play.${ignNudge}${nicknameNote}`,
+          content: `You have successfully registered as \`${resolvedUsername}\` but please note this is a late sign-up as team picking is currently ongoing. You may be unable to play.${ignNudge}${nicknameNote}${easterEgg}`,
         });
       } else {
         await interaction.editReply({
@@ -367,7 +388,7 @@ export default class RegisterCommand implements Command {
     if (CurrentGameManager.getCurrentGame().teamsDecidedBy !== null) {
       if (interaction.user.id === targetUser.id) {
         await interaction.editReply({
-          content: `You have successfully registered as \`${resolvedUsername}\` but please note this is a late sign-up as team picking has been completed. You may be unable to play.${ignNudge}${nicknameNote}`,
+          content: `You have successfully registered as \`${resolvedUsername}\` but please note this is a late sign-up as team picking has been completed. You may be unable to play.${ignNudge}${nicknameNote}${easterEgg}`,
         });
       } else {
         await interaction.editReply({
@@ -386,7 +407,7 @@ export default class RegisterCommand implements Command {
     // success messages
     if (interaction.user.id === targetUser.id) {
       await interaction.editReply({
-        content: `You have successfully registered as \`${resolvedUsername}\`!${ignNudge}${nicknameNote}${electionNote}`,
+        content: `You have successfully registered as \`${resolvedUsername}\`!${ignNudge}${nicknameNote}${electionNote}${easterEgg}`,
       });
     } else {
       await interaction.editReply({

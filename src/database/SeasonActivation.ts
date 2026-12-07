@@ -102,6 +102,7 @@ export async function restorePreviousSeason(
       recapProcessedAt: null,
       rolloverPending: false,
       firstRolloverAt: null,
+      scheduledEndAt: null,
       rolloverDeadline: null,
       gameLimit: null,
       monthLimit: null,

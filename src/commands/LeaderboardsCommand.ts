@@ -9,6 +9,7 @@ import {
   SlashCommandOptionsOnlyBuilder,
   MessageFlags,
 } from "discord.js";
+import { isBotDirectMessage } from "./CommandContexts";
 import { Command } from "./CommandInterface";
 import { EloUtil } from "../util/EloUtil";
 import { prismaClient } from "../database/prismaClient";
@@ -381,7 +382,7 @@ export default class LeaderboardsCommand implements Command {
         await this.clearObsoleteControls(interaction);
       }
 
-      if (interaction.channelId !== Channels.botCommands.id && leaderboardMessage.id) {
+      if (!isBotDirectMessage(interaction) && interaction.channelId !== Channels.botCommands?.id && leaderboardMessage.id) {
         const messageId = leaderboardMessage.id;
         const channel = interaction.channel;
         const timer = setTimeout(async () => {

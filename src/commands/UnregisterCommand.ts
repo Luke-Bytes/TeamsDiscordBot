@@ -14,6 +14,7 @@ import { Team } from "@prisma/client";
 import TeamCommand from "../commands/TeamCommand";
 import { ConfigManager } from "../ConfigManager";
 import { discordErrorCode } from "../util/DiscordFailures";
+import { unregistrationEasterEgg } from "../logic/EasterEggs";
 
 const UNREGISTER_BUTTON = "fw-unregister:";
 
@@ -186,8 +187,13 @@ export default class UnregisterCommand implements Command {
       const message = interaction.user.id === targetUser.id
         ? "You have successfully unregistered from the game!"
         : `${discordUserName} has been successfully unregistered.`;
+      const easterEgg =
+        interaction.user.id === targetUser.id && !warnings.length
+          ? unregistrationEasterEgg()
+          : "";
       await interaction.editReply({
-        content: [message + policyWarning, ...new Set(warnings)].join(" "),
+        content:
+          [message + policyWarning, ...new Set(warnings)].join(" ") + easterEgg,
       });
     } else {
       await interaction.editReply({

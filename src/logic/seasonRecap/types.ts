@@ -93,6 +93,9 @@ export type SeasonRecapGame = {
   type?: gameType | null;
   doubleElo?: boolean | null;
   eloRated?: boolean | null;
+  scenarioId?: string | null;
+  /** Modern persistence explicitly records every participant's MVP ballot. */
+  ballotCoverage?: boolean;
   organiser: string;
   host: string;
   gameParticipations: SeasonRecapParticipation[];
@@ -107,6 +110,7 @@ export type SeasonRecapEloHistory = {
 
 export type SeasonRecapData = {
   seasonNumber: number;
+  seasonType?: string | null;
   games: SeasonRecapGame[];
   playerStats: SeasonRecapPlayerStats[];
   histories: SeasonRecapEloHistory[];

@@ -17,6 +17,7 @@ import { AiCaller } from "./AiTools";
 import { getGameDiscordDiagnostics } from "./GameDiscordRead";
 import { buildApprovedKnowledge, KnowledgeChunk } from "./Knowledge";
 import { NaviTrace } from "./NaviTrace";
+import { naviEasterEgg } from "./NaviEasterEggs";
 
 // These checks apply to both entry points, before admission or any provider read.
 const CREDENTIAL_INPUT =
@@ -192,6 +193,15 @@ export class AiRequestService {
       if (request.hasAttachment && /\b(?:picture|image|screenshot|photo|attachment)\b/i.test(question)) {
         trace.outcome = "unsupported_attachment";
         await deliver("I can read your message, but not the attached image. Describe what it shows and I can help interpret it.");
+        return;
+      }
+      const easterEgg = request.hasAttachment
+        ? undefined
+        : naviEasterEgg(question);
+      if (easterEgg) {
+        trace.outcome = "deterministic";
+        trace.stage = "answer";
+        await deliver(easterEgg);
         return;
       }
       trace.stage = "provider_selection";

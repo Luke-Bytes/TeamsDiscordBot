@@ -690,6 +690,7 @@ function publicSeason(season: {
   monthLimit: number | null;
   rolloverDeadline: Date | null;
   firstRolloverAt: Date | null;
+  scheduledEndAt?: Date | null;
 }) {
   return {
     season: season.number,
@@ -700,7 +701,7 @@ function publicSeason(season: {
     rolloverDeadline: season.rolloverDeadline?.toISOString() ?? null,
     scheduledFirstRollover: season.firstRolloverAt?.toISOString() ?? null,
     deadlineIsEstimated:
-      !season.firstRolloverAt && Boolean(season.rolloverDeadline),
+      !season.firstRolloverAt && !season.scheduledEndAt && Boolean(season.rolloverDeadline),
   };
 }
 

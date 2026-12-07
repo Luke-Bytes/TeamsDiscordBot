@@ -7,6 +7,7 @@ import {
 import { Command } from "./CommandInterface";
 import { escapeText } from "../util/Utils";
 import { ConfigManager } from "../ConfigManager";
+import { isBotDirectMessage, isGuildOnlyCommand } from "./CommandContexts";
 
 type HelpCategory = "user" | "organiser" | "dev";
 
@@ -210,12 +211,16 @@ export default class HelpCommand implements Command {
     const scope =
       (interaction.options.getString("scope") as HelpCategory | null) ?? "user";
 
-    const commands = this.getCommands().filter((cmd) => cmd.name !== this.name);
+    const directMessage = isBotDirectMessage(interaction);
+    const commands = this.getCommands().filter(
+      (cmd) => cmd.name !== this.name && (!directMessage || !isGuildOnlyCommand(cmd.name))
+    );
     const filtered = commands.flatMap((command) => {
       const category = this.inferCategory(command);
       if (MIXED_ROOTS.has(command.name)) {
         return commandPaths(command).filter(
-          (entry) => (USER_PATHS.has(entry.name) ? "user" : "organiser") === scope
+          (entry) => (USER_PATHS.has(entry.name) ? "user" : "organiser") === scope &&
+            (!directMessage || USER_PATHS.has(entry.name))
         );
       }
       if (category !== scope) return [];

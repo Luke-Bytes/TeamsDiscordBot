@@ -53,7 +53,7 @@ If no channel is found, there is nothing to manage. The optional `user` option o
 ## Can I get a personal end-of-season recap? `/wrapped`
 
 Use `/wrapped` for your most recently completed season, or `/wrapped season:<number>` for another **completed** season. You need an existing player record; it does not work for the current active season.
-If it says no wrapped data was found for that season, try a completed season you participated in. `/wrapped` displays a recap; it does not alter a game or your record.
+If it says no wrapped data was found for that season, try a completed season you participated in. The recap has a cosmetic identity, highlights and optional People, Journey, Maps and Achievements buttons; only you can switch pages, for ten minutes. `/wrapped` is read-only and does not grant actual titles or change your record.
 
 ## Where can I find maps, wiki links or a command list?
 

@@ -1,4 +1,4 @@
-import { MessageFlags } from "discord.js";
+import { InteractionContextType, MessageFlags } from "discord.js";
 import { MojangAPI } from "../../src/api/MojangAPI";
 import { MinecraftNameHistoryAPI } from "../../src/api/MinecraftNameHistoryAPI";
 import { mergeNameHistory } from "../../src/api/NameHistoryMerge";
@@ -248,6 +248,28 @@ test("/name history registers, defers publicly and renders an unregistered accou
   await command.execute(invalid);
   assertEqual(invalid.replies[0].payload.flags, MessageFlags.Ephemeral);
 }));
+
+test("/name history works in DMs without requesting guild or private player records", async () => {
+  const lookup = MinecraftNameHistoryAPI.lookup;
+  const command = new NameHistoryCommand();
+  assert(command.data.toJSON().contexts?.includes(InteractionContextType.BotDM), "DM context registered");
+  let scope: any;
+  try {
+    MinecraftNameHistoryAPI.lookup = async (_username, requestScope) => {
+      scope = requestScope;
+      return { status: "notFound", names: [], providers: [], suppressed: false, partial: true };
+    };
+    const request = createChatInputInteraction("dm-name-tester", {
+      subcommand: "history", strings: { username: "Current" },
+    });
+    Object.assign(request, { context: InteractionContextType.BotDM });
+    await command.execute(request);
+    assert(request.deferred, "DM lookup acknowledged");
+    assertEqual(scope.guildId, undefined);
+    assertEqual(scope.includePlayerRecords, false);
+    assertEqual(request.replies[0].payload.content, "No current Minecraft account found for that username.");
+  } finally { MinecraftNameHistoryAPI.lookup = lookup; }
+});
 
 test("/name history allows another lookup after five seconds but blocks immediate repeats", async () => {
   const originalNow = Date.now;

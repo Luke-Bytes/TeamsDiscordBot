@@ -30,7 +30,7 @@ A season can remain active with game-count or calendar-month limits, or a separa
 
 ## /wrapped: completed-season personal recap
 
-Run `/wrapped` for the previous season by default, or supply `season` for a particular completed season. It uses saved seasonal records and finished-game participation to produce personal highlights such as teammates, memorable games, maps and roles where supported.
+Run `/wrapped` for the previous season by default, or supply `season` for a particular completed season. It shows a cosmetic season identity, saved-game counts, personalised highlights and owner-controlled People, Journey, Maps and Achievements pages. Social records, form, maps, draft slots, captaincy and MVPs appear only when supported; rating stories require verified rated history. Page buttons expire after 10 minutes. See [Wrapped data contracts](../wrapped.md).
 
 The active season cannot have a Wrapped recap. A missing recap means the required player record or completed participation was not found; it does not establish that the person never played. Recap highlights are summaries, not proof of every historical event.
 

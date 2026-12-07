@@ -11,6 +11,7 @@ import { Channels } from "../Channels";
 import RestartCommand from "../commands/RestartCommand";
 import { Scheduler } from "../util/SchedulerUtil";
 import { SeasonService } from "../database/SeasonService";
+import { postGameEasterEggs } from "./EasterEggs";
 
 export async function cleanUpAfterGame(guild: Guild) {
   const game = CurrentGameManager.getCurrentGame();
@@ -22,7 +23,7 @@ export async function cleanUpAfterGame(guild: Guild) {
   // A failed/uncertain commit leaves the in-memory result intact for inspection.
   game.scenarios.assertRuntimeResetSafe();
   await game.countMVPVotes();
-  await prismaClient.game.saveGameFromInstance(game);
+  const saved = await prismaClient.game.saveGameFromInstance(game);
   console.info(`event=match.persist game=${matchId} outcome=succeeded duration_ms=${Date.now() - cleanupStartedAt}`);
   Scheduler.cancel("mapVote");
   Scheduler.cancel("minerushVote");
@@ -68,7 +69,15 @@ export async function cleanUpAfterGame(guild: Guild) {
   gameFeed.removeAllFeedMessages();
   const messageText = `🎉 **The Game is Over!** 🎉\n🏅 **Winning Team:** ${game.gameWinner}\n👏 Thanks for playing everyone, and a special thanks to ${game.host} for hosting!`;
 
-  await DiscordUtil.sendMessage("gameFeed", messageText);
+  const flavour = postGameEasterEggs({
+    startedAt: game.liveStartedAt,
+    endedAt: game.endTime,
+    winner: game.gameWinner,
+    rated: saved?.eloRated === true,
+    redMeanElo: game.redMeanElo,
+    blueMeanElo: game.blueMeanElo,
+  });
+  await DiscordUtil.sendMessage("gameFeed", [messageText, ...flavour].join("\n"));
 
   // Do not reset the only in-memory cleanup context yet.
   // Failure handling below must retain the original match token and result.
