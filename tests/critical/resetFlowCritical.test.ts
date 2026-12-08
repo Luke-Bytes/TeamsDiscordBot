@@ -57,6 +57,7 @@ test("resetCurrentGame clears timers, sessions, votes, and state in-place", asyn
     () => {},
     1000000
   );
+  CurrentGameManager.classBanFinalWarningTimeout = setTimeout(() => {}, 1000000);
   (CurrentGameManager as any).classBanDeadlineTimeout = setTimeout(
     () => {},
     1000000
@@ -89,6 +90,8 @@ test("resetCurrentGame clears timers, sessions, votes, and state in-place", asyn
     throw new Error("gameFeed.removeAllFeedMessages was not called");
   if ((CurrentGameManager as any).classBanWarningTimeout)
     throw new Error("classBanWarningTimeout not cleared");
+  if (CurrentGameManager.classBanFinalWarningTimeout)
+    throw new Error("classBanFinalWarningTimeout not cleared");
   if ((CurrentGameManager as any).classBanDeadlineTimeout)
     throw new Error("classBanDeadlineTimeout not cleared");
   if ((TeamCommand.instance as any).teamPickingSession)

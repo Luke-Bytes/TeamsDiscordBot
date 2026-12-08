@@ -578,6 +578,11 @@ fastTest(
           /auto-selected/i.test(String(s.content))
       );
       assert(!!announce, "Should announce auto-selected captains to gameFeed");
+      assert(
+        announce.content ===
+          "**Captains have been auto-selected:**\n🔵 Blue: **P1050**\n🔴 Red: **P1060**",
+        "Should format each captain with their team colour and bold IGN"
+      );
     } finally {
       (DiscordUtil as any).sendMessage = origSend;
       (DiscordUtil as any).assignRole = origAssignRole;
@@ -780,7 +785,7 @@ fastTest(
   }
 );
 
-fastTest("Class-ban 1m reminders and deadline summary", async () => {
+fastTest("Class-ban 1m and 30s reminders and deadline summary", async () => {
   const base = Date.now();
   const game = CurrentGameManager.getCurrentGame();
   game.reset();
@@ -833,7 +838,14 @@ fastTest("Class-ban 1m reminders and deadline summary", async () => {
       !!redReminder && !!blueReminder,
       "Should send last-minute class-ban reminders to both teams"
     );
-    for (const [reminder, id] of [[redReminder, "R1"], [blueReminder, "B1"]]) {
+    const redFinal = sent.find(
+      (s) => s.channelKey === "redTeamChat" && /30 seconds left/i.test(s.content?.content)
+    );
+    const blueFinal = sent.find(
+      (s) => s.channelKey === "blueTeamChat" && /30 seconds left/i.test(s.content?.content)
+    );
+    assert(!!redFinal && !!blueFinal, "Both captains receive the 30s warning");
+    for (const [reminder, id] of [[redReminder, "R1"], [blueReminder, "B1"], [redFinal, "R1"], [blueFinal, "B1"]]) {
       assert(
         reminder.content.content.includes(`<@${id}>`),
         "Mentions own captain"
@@ -901,8 +913,9 @@ test("Class-ban planning reminders only ping eligible captains", async () => {
     game.markCaptainHasBanned("B1");
     game.markCaptainHasBanned("B1");
 
-    await CurrentGameManager.sendClassBanReminders(game);
+    await CurrentGameManager.sendClassBanReminders(game, "draft");
     assertEqual(sent.length, 1, "Only captain with unused quota is reminded");
+    assert(sent[0].content.content.includes("during team picking"), "Encourages early bans");
     assertEqual(sent[0].channel, "redTeamChat", "Reminder stays in own team chat");
     assert(
       sent[0].content.content.includes("<@R1>"),
@@ -917,7 +930,7 @@ test("Class-ban planning reminders only ping eligible captains", async () => {
 
     sent.length = 0;
     game.lockCaptainBan("R1");
-    await CurrentGameManager.sendClassBanReminders(game, true);
+    await CurrentGameManager.sendClassBanReminders(game, "30s");
     assertEqual(
       sent.length,
       0,

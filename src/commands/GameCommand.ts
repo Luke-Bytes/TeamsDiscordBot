@@ -35,8 +35,8 @@ import {
   parseDiscordTimestampInput,
   TIMESTAMP_TIMEZONES,
 } from "../util/TimestampUtil";
-import { setTimeout as delay } from "timers/promises";
-import { discordErrorCode, fetchGuildMember } from "../util/DiscordFailures";
+import { discordErrorCode, fetchGuildMember, fetchGuildMembers } from "../util/DiscordFailures";
+import { syncTeamRole } from "../util/TeamRoleSync";
 import TeamCommand from "./TeamCommand";
 import { configureHexPool, reportUnavailableClass } from "../logic/scenarios/classHex/ClassHex";
 import { scenarioDashboard } from "../logic/scenarios/ScenarioDashboard";
@@ -218,7 +218,7 @@ export default class GameCommand implements Command {
     }
     if (interaction.options.getSubcommandGroup?.(false) === "scenario") {
       if (subCommand === "guide") {
-        await interaction.reply({ ...scenarioGuide()!, flags: MessageFlags.Ephemeral });
+        await interaction.reply(scenarioGuide()!);
         return;
       }
       const game = GameInstance.getInstance();
@@ -680,6 +680,7 @@ export default class GameCommand implements Command {
     gameInstance.refreshNoElo();
     const activePlayerCount = gameInstance.getActivePlayerCount();
 
+    const memberFetchStarted = Date.now();
     const memberCache = await buildMemberCache(
       guild,
       [
@@ -688,12 +689,13 @@ export default class GameCommand implements Command {
       ].map((player) => player.discordSnowflake)
     );
 
+    console.info(`event=game.members.validate game=${gameInstance.getLifecycleToken()} duration_ms=${Date.now() - memberFetchStarted} players=${memberCache.size}`);
     const voiceStart = Date.now();
-    await assignTeamVCAfterPicking(guild, memberCache);
-    console.info(`event=game.voice.assign game=${gameInstance.getLifecycleToken()} outcome=succeeded duration_ms=${Date.now() - voiceStart} players=${activePlayerCount}`);
+    const voice = await assignTeamVCAfterPicking(guild, memberCache);
+    console.info(`event=game.voice.assign game=${gameInstance.getLifecycleToken()} outcome=succeeded duration_ms=${Date.now() - voiceStart} players=${activePlayerCount} moved=${voice.moved} skipped=${voice.skipped}`);
     const rolesStart = Date.now();
-    await assignTeamRolesAfterPicking(guild, memberCache);
-    console.info(`event=game.roles.assign game=${gameInstance.getLifecycleToken()} outcome=succeeded duration_ms=${Date.now() - rolesStart} players=${activePlayerCount}`);
+    const roles = await assignTeamRolesAfterPicking(guild, memberCache);
+    console.info(`event=game.roles.assign game=${gameInstance.getLifecycleToken()} outcome=succeeded duration_ms=${Date.now() - rolesStart} players=${activePlayerCount} changed=${roles.changed} avoided=${roles.avoided}`);
 
     if (gameInstance.noElo) {
       const noEloMessage = gameInstance.isRelaxedSeason
@@ -1067,57 +1069,50 @@ export async function assignTeamVCAfterPicking(
   memberCache?: Map<string, GuildMember>
 ) {
   const config = ConfigManager.getConfig();
-  const blueTeamRoleId = config.roles.blueTeamRole;
-  const redTeamRoleId = config.roles.redTeamRole;
-
   const gameInstance = GameInstance.getInstance();
   const cache = memberCache ?? new Map<string, GuildMember>();
-  const BATCH_SIZE = 5;
-  const DELAY_MS = 250;
+  const totals = { moved: 0, skipped: 0 };
 
-  const moveTeam = async (
-    team: "RED" | "BLUE",
-    vcId: string,
-    roleId: string
-  ) => {
-    const players = gameInstance.getPlayersOfTeam(team);
-    for (let i = 0; i < players.length; i += BATCH_SIZE) {
-      const batch = players.slice(i, i + BATCH_SIZE);
-      const results = await Promise.allSettled(
-        batch.map(async (player) => {
-          const member = await getCachedMember(
-            guild,
-            cache,
-            player.discordSnowflake
-          );
-          if (!member) throw new Error(`Cannot move departed player ${player.discordSnowflake}`);
-          await DiscordUtil.moveToVC(
-            guild,
-            vcId,
-            roleId,
-            player.discordSnowflake,
-            member
-          );
-        })
-      );
-      const rejected = results.filter(
-        (result): result is PromiseRejectedResult => result.status === "rejected"
-      );
-      if (rejected.length) {
-        console.error(`[game-start] voice changes partially applied team=${team} lifecycle=${gameInstance.getLifecycleToken()}`, rejected.map((result) => result.reason));
-        throw new Error(`Game start voice assignment incomplete team=${team} failed=${rejected.length}; inspect Discord before retry`);
-      }
-      if (i + BATCH_SIZE < players.length) {
-        await delay(DELAY_MS);
+  // One contiguous team at a time. The member PATCH bucket is shared;
+  // avoid queuing the other team or sleeping between successful requests.
+  for (const team of ["RED", "BLUE"] as const) {
+    const started = performance.now();
+    const vcId = team === "RED" ? config.channels.redTeamVC : config.channels.blueTeamVC;
+    const roleId = team === "RED" ? config.roles.redTeamRole : config.roles.blueTeamRole;
+    const counts = { moved: 0, skipped: 0, failed: 0 };
+    let first: number | undefined;
+    let last: number | undefined;
+    let maxGap = 0;
+    const errors: unknown[] = [];
+    for (const player of gameInstance.getPlayersOfTeam(team)) {
+      try {
+        const member = await getCachedMember(guild, cache, player.discordSnowflake);
+        if (!member) throw new Error(`Cannot move departed player ${player.discordSnowflake}`);
+        // moveToVC checks the live voice state immediately before submitting.
+        const result = await DiscordUtil.moveToVC(guild, vcId, roleId, player.discordSnowflake, member);
+        if (result === "moved") {
+          const now = performance.now();
+          first ??= now;
+          if (last !== undefined) maxGap = Math.max(maxGap, now - last);
+          last = now;
+          counts.moved++;
+        } else counts.skipped++;
+      } catch (error) {
+        counts.failed++;
+        errors.push(error);
       }
     }
-  };
-
-  await Promise.all([
-    moveTeam("RED", config.channels.redTeamVC, redTeamRoleId),
-    moveTeam("BLUE", config.channels.blueTeamVC, blueTeamRoleId),
-  ]);
+    const ms = (value: number | undefined) => value === undefined ? "none" : Math.round(value);
+    console.info(`event=game.start.voice.group game=${gameInstance.getLifecycleToken()} team=${team} moved=${counts.moved} skipped=${counts.skipped} failed=${counts.failed} first_move_ms=${ms(first === undefined ? undefined : first - started)} span_ms=${ms(first === undefined || last === undefined ? undefined : last - first)} max_gap_ms=${ms(maxGap)} duration_ms=${ms(performance.now() - started)}`);
+    totals.moved += counts.moved;
+    totals.skipped += counts.skipped;
+    if (errors.length) {
+      console.error(`[game-start] voice changes partially applied team=${team} lifecycle=${gameInstance.getLifecycleToken()}`, errors);
+      throw new Error(`Game start voice assignment incomplete team=${team} failed=${errors.length}; inspect Discord before retry`);
+    }
+  }
   console.log("Finished assigning players to team voice channels.");
+  return totals;
 }
 
 export async function assignTeamRolesAfterPicking(
@@ -1125,38 +1120,25 @@ export async function assignTeamRolesAfterPicking(
   memberCache?: Map<string, GuildMember>
 ) {
   const config = ConfigManager.getConfig();
-  const blueTeamRoleId = config.roles.blueTeamRole;
-  const redTeamRoleId = config.roles.redTeamRole;
   const gameInstance = GameInstance.getInstance();
-
-  const BATCH_SIZE = 5;
   const cache = memberCache ?? new Map<string, GuildMember>();
-
-  async function assignRolesForTeam(team: "RED" | "BLUE", roleId: string) {
+  const counts = { changed: 0, avoided: 0 };
+  for (const team of ["RED", "BLUE"] as const) {
     const players = gameInstance.getPlayersOfTeam(team);
-
-    for (let i = 0; i < players.length; i += BATCH_SIZE) {
-      const batch = players.slice(i, i + BATCH_SIZE);
-
-      await Promise.all(
-        batch.map(async (player) => {
-          const member = await getCachedMember(
-            guild,
-            cache,
-            player.discordSnowflake
-          );
-          if (!member) throw new Error(`Cannot assign game role to departed member ${player.discordSnowflake}`);
-          await DiscordUtil.assignRole(member, roleId);
-        })
-      );
+    const correctRole = team === "RED" ? config.roles.redTeamRole : config.roles.blueTeamRole;
+    const wrongRole = team === "RED" ? config.roles.blueTeamRole : config.roles.redTeamRole;
+    for (let i = 0; i < players.length; i += 5) {
+      const results = await Promise.allSettled(players.slice(i, i + 5).map(async (player) => {
+        const member = await getCachedMember(guild, cache, player.discordSnowflake);
+        if (!member) throw new Error(`Cannot assign game role to departed member ${player.discordSnowflake}`);
+        await syncTeamRole(member, correctRole, wrongRole, counts);
+      }));
+      const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+      if (failure) throw failure.reason;
     }
   }
-
-  await Promise.all([
-    assignRolesForTeam("RED", redTeamRoleId),
-    assignRolesForTeam("BLUE", blueTeamRoleId),
-  ]);
   console.log("Roles assigned successfully for both teams.");
+  return counts;
 }
 
 export async function movePlayersToTeamPickingAfterGameEnd(
@@ -1229,16 +1211,15 @@ async function buildMemberCache(
     return cache;
   }
 
-  // The cache cannot prove a member is still in the guild. Validate everyone
-  // before starting; 10007 and uncertain failures must both abort the start.
-  const BATCH_SIZE = 10;
-  for (let i = 0; i < uniqueIds.length; i += BATCH_SIZE) {
-    const chunk = uniqueIds.slice(i, i + BATCH_SIZE);
-    await Promise.all(chunk.map(async (id) => {
-      const member = await fetchGuildMember(guild, id);
-      if (!member) throw new Error(`Cannot start game: member ${id} left the server.`);
-      cache.set(id, member);
-    }));
+  // Fresh Gateway membership, with forced REST fallback for missing results.
+  // Wait for all verification to settle before releasing the roster lock.
+  const results = await fetchGuildMembers(guild, uniqueIds);
+  for (const id of uniqueIds) {
+    const result = results.get(id);
+    if (!result) throw new Error(`Cannot verify game member ${id}`);
+    if (result.status === "rejected") throw result.reason;
+    if (!result.value) throw new Error(`Cannot start game: member ${id} left the server.`);
+    cache.set(id, result.value);
   }
 
   return cache;

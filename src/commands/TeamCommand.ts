@@ -28,7 +28,8 @@ import { GameRecoveryCoordinator } from "../logic/ActiveGameRecovery";
 import { ScenarioTeamPickingSession } from "../logic/scenarios/ScenarioTeamPickingSession";
 import { ScenarioDraftSession, ScenarioDraftMode } from "../logic/scenarios/drafts/ScenarioDraftSession";
 import { ScenarioTeamProposal } from "../logic/scenarios/ScenarioTypes";
-import { bestEffortPresentation, discordErrorCode, fetchGuildMember } from "../util/DiscordFailures";
+import { bestEffortPresentation, discordErrorCode, fetchGuildMember, fetchGuildMembers } from "../util/DiscordFailures";
+import { syncTeamRole } from "../util/TeamRoleSync";
 
 export default class TeamCommand implements Command {
   static instance?: TeamCommand;
@@ -55,8 +56,11 @@ export default class TeamCommand implements Command {
     const previous = this.serialTail;
     let release!: () => void;
     this.serialTail = new Promise<void>((resolve) => { release = resolve; });
+    const queuedAt = Date.now();
     try {
       await previous;
+      const wait = Date.now() - queuedAt;
+      if (wait >= 250) console.info(`event=game.roster.lock wait_ms=${wait}`);
       return await task();
     } finally {
       release();
@@ -138,6 +142,9 @@ export default class TeamCommand implements Command {
     this.teamPickingSession = session;
     try {
       await session.initialize({ editReply: async () => {} } as unknown as ChatInputCommandInteraction);
+      await bestEffortPresentation("scenario-draft.class-ban-reminder", () =>
+        CurrentGameManager.sendClassBanReminders(game, "draft")
+      );
     } catch (error) {
       await session.cancelSession();
       if (this.teamPickingSession === session) this.teamPickingSession = undefined;
@@ -668,32 +675,44 @@ export default class TeamCommand implements Command {
     const warnings: string[] = [];
     const game = CurrentGameManager.getCurrentGame();
     const config = ConfigManager.getConfig();
+    const started = Date.now();
+    const counts = { changed: 0, avoided: 0 };
+    const members = await fetchGuildMembers(guild, [
+      ...game.getPlayersOfTeam("RED"),
+      ...game.getPlayersOfTeam("BLUE"),
+    ].map((player) => player.discordSnowflake));
     for (const team of ["RED", "BLUE"] as const) {
-      for (const player of [...game.getPlayersOfTeam(team)]) {
-        try {
-          const member = await fetchGuildMember(guild, player.discordSnowflake);
-          if (!member) {
+      const players = [...game.getPlayersOfTeam(team)];
+      const wrongRole = team === "RED" ? config.roles.blueTeamRole : config.roles.redTeamRole;
+      const correctRole = team === "RED" ? config.roles.redTeamRole : config.roles.blueTeamRole;
+      for (let i = 0; i < players.length; i += 5) {
+        const batch = players.slice(i, i + 5);
+        const results = await Promise.allSettled(batch.map(async (player) => {
+          const result = members.get(player.discordSnowflake);
+          if (!result) throw new Error("Missing membership verification");
+          if (result.status === "rejected") throw result.reason;
+          if (!result.value) return false;
+          await syncTeamRole(result.value, correctRole, wrongRole, counts,
+            syncCaptains ? { role: config.roles.captainRole, enabled: Boolean(player.captain) } : undefined);
+          return true;
+        }));
+        // Departure handling mutates the roster/session; keep it serial.
+        for (const [index, result] of results.entries()) {
+          const player = batch[index];
+          if (result.status === "fulfilled" && result.value) continue;
+          if (result.status === "fulfilled" || discordErrorCode(result.reason) === 10007) {
             await GuildMembership.handleDeparture(player.discordSnowflake, this);
+          }
+          if (result.status === "fulfilled") {
             warnings.push(`${player.ignUsed ?? player.discordSnowflake} left the guild`);
-            continue;
+          } else {
+            console.error(`Final role sync failed guild=${guild.id} member=${player.discordSnowflake} team=${team} code=${discordErrorCode(result.reason) ?? "other"}`, result.reason);
+            warnings.push(player.ignUsed ?? player.discordSnowflake);
           }
-          const wrongRole = team === "RED" ? config.roles.blueTeamRole : config.roles.redTeamRole;
-          const correctRole = team === "RED" ? config.roles.redTeamRole : config.roles.blueTeamRole;
-          await member.roles.remove(wrongRole);
-          await member.roles.add(correctRole);
-          if (syncCaptains && member.roles.cache.has(config.roles.captainRole) !== Boolean(player.captain)) {
-            if (player.captain) await member.roles.add(config.roles.captainRole);
-            else await member.roles.remove(config.roles.captainRole);
-          }
-        } catch (error) {
-          if (discordErrorCode(error) === 10007) {
-            await GuildMembership.handleDeparture(player.discordSnowflake, this);
-          }
-          console.error(`Final role sync failed guild=${guild.id} member=${player.discordSnowflake} team=${team} code=${discordErrorCode(error) ?? "other"}`, error);
-          warnings.push(player.ignUsed ?? player.discordSnowflake);
         }
       }
     }
+    console.info(`event=team.roles.sync game=${game.getLifecycleToken()} changed=${counts.changed} avoided=${counts.avoided} warnings=${warnings.length} duration_ms=${Date.now() - started}`);
     return warnings;
   }
 

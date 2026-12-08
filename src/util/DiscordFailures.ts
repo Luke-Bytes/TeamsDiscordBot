@@ -30,6 +30,48 @@ export async function fetchGuildMember(
   }
 }
 
+/**
+ * Targeted Gateway fetch avoids consuming the member GET bucket. Missing
+ * results (including timeouts) are not proof of departure: verify via REST.
+ * Return per-member outcomes so callers can preserve their failure policies.
+ */
+export async function fetchGuildMembers(
+  guild: Guild,
+  userIds: string[]
+): Promise<Map<string, PromiseSettledResult<GuildMember | null>>> {
+  const started = Date.now();
+  const ids = [...new Set(userIds)];
+  const results = new Map<string, PromiseSettledResult<GuildMember | null>>();
+  let gateway = 0;
+  let fallback = 0;
+  for (let i = 0; i < ids.length; i += 100) {
+    const chunk = ids.slice(i, i + 100);
+    if (chunk.length > 1) {
+      try {
+        const members = await guild.members.fetch({ user: chunk, time: 3000 });
+        for (const id of chunk) {
+          const member = members.get(id);
+          if (member?.id === id && !member.partial) {
+            results.set(id, { status: "fulfilled", value: member });
+            gateway++;
+          }
+        }
+      } catch (error) {
+        console.warn(`event=discord.members.gateway outcome=fallback error_type=${error instanceof Error ? error.name : "unknown"}`);
+      }
+    }
+    const missing = chunk.filter((id) => !results.has(id));
+    fallback += missing.length;
+    for (let j = 0; j < missing.length; j += 5) {
+      const batch = missing.slice(j, j + 5);
+      const settled = await Promise.allSettled(batch.map((id) => fetchGuildMember(guild, id)));
+      batch.forEach((id, index) => results.set(id, settled[index]));
+    }
+  }
+  console.info(`event=discord.members.fetch requested=${ids.length} gateway=${gateway} rest=${fallback} duration_ms=${Date.now() - started}`);
+  return results;
+}
+
 /** Only for optional presentation after (or independent of) a domain mutation.
  * Never use for acknowledgement, permissions, role/voice cleanup or persistence. */
 export async function bestEffortPresentation(

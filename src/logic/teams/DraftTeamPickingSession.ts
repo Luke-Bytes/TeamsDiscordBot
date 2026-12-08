@@ -216,6 +216,10 @@ export class DraftTeamPickingSession extends TeamPickingSession {
       await this.sendTurnMessage();
     }
 
+    await bestEffortPresentation("draft.class-ban-reminder", () =>
+      CurrentGameManager.sendClassBanReminders(game, "draft")
+    );
+
     // The command was already deferred. Failure to report the successful
     // start must not cancel an otherwise working draft.
     await bestEffortPresentation("draft.started", () =>

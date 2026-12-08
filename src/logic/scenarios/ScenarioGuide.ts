@@ -65,13 +65,12 @@ export async function handleScenarioGuideMenu(interaction: StringSelectMenuInter
     await interaction.reply({ content: "Couldn’t find that scenario. Try /game scenario guide again.", flags: MessageFlags.Ephemeral });
     return;
   }
-  // Only edit private guide messages. Shared or old public menus open a new private guide.
-  if (interaction.message.flags.has(MessageFlags.Ephemeral)) await interaction.update(page);
-  else await interaction.reply({ ...page, flags: MessageFlags.Ephemeral });
+  // Navigate the shared guide in place so everyone can see the selected page.
+  await interaction.update(page);
 }
 
 export async function handleScenarioGuideButton(interaction: ButtonInteraction) {
   if (interaction.customId !== GUIDE_OPEN_ID && !interaction.customId.startsWith(`${GUIDE_OPEN_ID}:`)) return;
   const page = scenarioGuide();
-  if (page) await interaction.reply({ ...page, flags: MessageFlags.Ephemeral });
+  if (page) await interaction.reply(page);
 }

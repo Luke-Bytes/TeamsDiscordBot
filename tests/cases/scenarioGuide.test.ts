@@ -40,7 +40,7 @@ test("Scenario guide includes all seven playable scenarios and a clearly marked 
   assertEqual(scenarioGuide("unknown"), null, "reject forged selection");
 });
 
-test("Scenario guide is accessible without a game and navigation is private and read-only", async () => {
+test("Scenario guide is accessible without a game and navigation is public and read-only", async () => {
   const game = GameInstance.getInstance();
   game.reset();
   const before = game.scenarios.snapshot();
@@ -49,21 +49,26 @@ test("Scenario guide is accessible without a game and navigation is private and 
   const reply = async (payload: any) => { replies.push(payload); };
   const command = new GameCommand();
   await command.execute({ options: { getSubcommand: () => "guide", getSubcommandGroup: () => "scenario" }, reply } as any);
-  assertEqual(replies[0].flags, MessageFlags.Ephemeral, "ordinary user gets own guide");
+  assertEqual(replies[0].flags, undefined, "ordinary user opens public guide");
   await handleScenarioGuideButton({ customId: GUIDE_OPEN_ID, reply } as any);
-  assertEqual(replies[1].flags, MessageFlags.Ephemeral, "public learn button opens private guide");
-  const menu = { customId: GUIDE_MENU_ID, values: ["class-hex"], message: { flags: { has: () => true } }, reply,
+  assertEqual(replies[1].flags, undefined, "learn button opens public guide");
+  await handleScenarioGuideButton({ customId: `${GUIDE_OPEN_ID}:match-token`, reply } as any);
+  assertEqual(replies[2].flags, undefined, "match-bound learn button opens public guide");
+  const menu = { customId: GUIDE_MENU_ID, values: ["class-hex"], message: { flags: { has: () => false } }, reply,
     update: async (payload: any) => { updates.push(payload); } };
   await handleScenarioGuideMenu(menu as any);
-  assertEqual(updates[0].embeds[0].toJSON().title, "Cursed Classes", "private page updated");
+  assertEqual(updates[0].embeds[0].toJSON().title, "Cursed Classes", "public page updated");
+  assertEqual(updates[0].flags, undefined, "public navigation does not set ephemeral flags");
   await handleScenarioGuideMenu({ ...menu, values: ["home"] } as any);
   assertEqual(updates[1].embeds[0].toJSON().title, "Friendly Wars - Scenario Guide", "home navigation");
-  await handleScenarioGuideMenu({ ...menu, message: { flags: { has: () => false } } } as any);
-  assertEqual(replies[2].flags, MessageFlags.Ephemeral, "shared message is not edited");
+  await handleScenarioGuideMenu({ ...menu, message: { flags: { has: () => true } } } as any);
+  assertEqual(updates[2].embeds[0].toJSON().title, "Cursed Classes", "legacy private guide still navigates");
+  assertEqual(replies.length, 3, "navigation updates the existing guide rather than posting new messages");
   await handleScenarioGuideMenu({ ...menu, values: ["invalid"] } as any);
   await handleScenarioGuideMenu({ ...menu, values: ["home", "class-hex"] } as any);
-  assertEqual(updates.length, 2, "invalid navigation cannot edit");
-  assertEqual(replies.length, 5, "invalid selections get a private reply");
+  assertEqual(updates.length, 3, "invalid navigation cannot edit");
+  assertEqual(replies.length, 5, "invalid selections get a reply");
+  assert(replies.slice(3).every((payload) => payload.flags === MessageFlags.Ephemeral), "invalid selection errors remain private");
   assert(!isScenarioInteraction({ customId: GUIDE_MENU_ID }) && !isScenarioInteraction({ customId: GUIDE_OPEN_ID }), "guide isolated from game actions");
   assertEqual(game.scenarios.snapshot(), before, "no game mutation");
 });

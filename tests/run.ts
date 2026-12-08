@@ -78,6 +78,7 @@ import "./critical/registerCritical.test";
 import "./critical/registrationOptimisations.test";
 import "./critical/resetFlowCritical.test";
 import "./critical/gameLifecycleTransitions.test";
+import "./critical/voiceTransferPerformance.test";
 import "./critical/gameStartGuard.test";
 import "./critical/schedulerCancelCritical.test";
 import "./critical/twoConsecutiveGames.test";

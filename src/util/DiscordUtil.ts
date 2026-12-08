@@ -104,7 +104,7 @@ export class DiscordUtil {
     _roleId: string,
     discordSnowflake: Snowflake,
     cachedMember?: GuildMember
-  ): Promise<void> {
+  ): Promise<"moved" | "skipped"> {
     const voiceChannel = guild.channels.cache.get(vcId);
 
     if (!voiceChannel || !voiceChannel.isVoiceBased()) {
@@ -121,11 +121,11 @@ export class DiscordUtil {
         console.log(
           `Skipping move for ${member.user.tag}: not connected to voice.`
         );
-        return;
+        return "skipped";
       }
 
-      if (member.voice.channel?.id === vcId) {
-        return;
+      if (member.voice.channelId === vcId) {
+        return "skipped";
       }
 
       console.log(
@@ -135,6 +135,7 @@ export class DiscordUtil {
       console.log(
         `Successfully moved ${member.user.tag} to ${voiceChannel.name}`
       );
+      return "moved";
     } catch (error) {
       console.error(
         `Failed to move member ${discordSnowflake} to ${voiceChannel?.name}: `,

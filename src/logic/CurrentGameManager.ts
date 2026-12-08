@@ -14,6 +14,7 @@ import { GameRecoveryCoordinator } from "./ActiveGameRecovery";
 export class CurrentGameManager {
   private static currentGame?: GameInstance;
   static classBanWarningTimeout?: NodeJS.Timeout;
+  static classBanFinalWarningTimeout?: NodeJS.Timeout;
   static classBanDeadlineTimeout?: NodeJS.Timeout;
   static captainReminderTimeout?: NodeJS.Timeout;
   static captainEnforceTimeout?: NodeJS.Timeout;
@@ -138,10 +139,12 @@ export class CurrentGameManager {
     if (typeof game.getClassBanLimit !== "function") return;
     if (game.getClassBanLimit() <= 0) return;
 
-    const warningTime = new Date(game.startTime.getTime() - 60 * 1000);
+    const deadline = game.startTime.getTime();
     const now = Date.now();
 
-    if (warningTime.getTime() > now) {
+    const scheduleWarning = (seconds: 60 | 30): NodeJS.Timeout | undefined => {
+      const delay = deadline - seconds * 1000 - now;
+      if (delay <= 0) return;
       const sendClassBanWarning = async () => {
         const done = GameRecoveryCoordinator.enterOperation();
         if (!done) {
@@ -149,14 +152,16 @@ export class CurrentGameManager {
           return;
         }
         try {
-          if (game.getLifecycleToken() !== token) return;
-          await this.sendClassBanReminders(game, true);
+          if (game.getLifecycleToken() !== token || game.startTime?.getTime() !== deadline) return;
+          await this.sendClassBanReminders(game, seconds === 60 ? "60s" : "30s");
         } catch (e) {
           console.error("Error sending class ban reminders:", e);
         } finally { done(); }
       };
-      this.classBanWarningTimeout = setTimeout(sendClassBanWarning, warningTime.getTime() - now);
-    }
+      return setTimeout(sendClassBanWarning, delay);
+    };
+    this.classBanWarningTimeout = scheduleWarning(60);
+    this.classBanFinalWarningTimeout = scheduleWarning(30);
 
     if (game.startTime.getTime() > now) {
       const enforceClassBan = async () => {
@@ -178,7 +183,7 @@ export class CurrentGameManager {
 
   public static async sendClassBanReminders(
     game: GameInstance,
-    lastMinute = false
+    phase: "planning" | "draft" | "60s" | "30s" = "planning"
   ): Promise<void> {
     const token = game.getLifecycleToken();
     for (const team of [Team.RED, Team.BLUE] as const) {
@@ -199,13 +204,17 @@ export class CurrentGameManager {
       if (game.isCaptainBanLocked(id) || game.hasCaptainReachedBanLimit(id)) {
         continue;
       }
-      const prefix = lastMinute
-        ? "**Last-minute reminder:**"
-        : "**Class ban reminder:**";
+      const remaining = game.getPerCaptainBanLimit() - game.getCaptainBanCount(id);
+      const action = remaining === 1 ? "your class ban" : `your ${remaining} remaining class bans`;
+      const prompt = phase === "draft"
+        ? `🚫 **Class bans are open!** <@${id}>, use \`/class ban <class>\` to choose ${action} during team picking. Don't leave it until the game starts!`
+        : phase === "30s"
+          ? `⏰ **30 seconds left to ban a class!** <@${id}>, use \`/class ban <class>\` to choose ${action} now.`
+          : `${phase === "60s" ? "⏳ **Last-minute reminder (1 minute left):**" : "🚫 **Class ban reminder:**"} <@${id}>, use \`/class ban <class>\` to choose ${action} before the game starts.`;
       await DiscordUtil.sendMessage(
         team === Team.RED ? "redTeamChat" : "blueTeamChat",
         {
-          content: `${prefix} <@${id}>, use \`/class ban <class>\` to choose your class ban before the game starts.`,
+          content: prompt,
           allowedMentions: { parse: [], users: [id] },
         }
       );
@@ -216,6 +225,10 @@ export class CurrentGameManager {
     if (this.classBanWarningTimeout) {
       clearTimeout(this.classBanWarningTimeout);
       this.classBanWarningTimeout = undefined;
+    }
+    if (this.classBanFinalWarningTimeout) {
+      clearTimeout(this.classBanFinalWarningTimeout);
+      this.classBanFinalWarningTimeout = undefined;
     }
     if (this.classBanDeadlineTimeout) {
       clearTimeout(this.classBanDeadlineTimeout);
@@ -406,9 +419,7 @@ export class CurrentGameManager {
           }
           await DiscordUtil.sendMessage(
             "gameFeed",
-            `Captains have been auto-selected: BLUE - ${escapeIgn(
-              result.blue.ignUsed ?? "Unknown"
-            )}, RED - ${escapeIgn(result.red.ignUsed ?? "Unknown")}.`
+            `**Captains have been auto-selected:**\n🔵 Blue: **${escapeIgn(result.blue.ignUsed ?? "Unknown")}**\n🔴 Red: **${escapeIgn(result.red.ignUsed ?? "Unknown")}**`
           );
           if (game.getLifecycleToken() === token) await this.attemptAutoStartDraft(guild);
         } catch (e) {
