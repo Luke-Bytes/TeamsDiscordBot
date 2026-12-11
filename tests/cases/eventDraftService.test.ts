@@ -10,9 +10,15 @@ import { Channels } from "../../src/Channels";
 import { CommandHandler } from "../../src/commands/CommandHandler";
 import TeamCommand from "../../src/commands/TeamCommand";
 import { registerEventDraftMessageAdapter } from "../../src/commands/EventDraftCommands";
-import { refreshEventDraft, recoverEventDraftDisplay } from "../../src/commands/EventDraftPresentation";
+import {
+  refreshEventDraft,
+  recoverEventDraftDisplay,
+} from "../../src/commands/EventDraftPresentation";
 import { setEventPickingMessageAdapter } from "../../src/logic/EventPickingOwnership";
-import { eventTeamService, EventTeamService } from "../../src/logic/EventTeamService";
+import {
+  eventTeamService,
+  EventTeamService,
+} from "../../src/logic/EventTeamService";
 import { eventTeamDiscordSync } from "../../src/logic/EventTeamDiscordSync";
 import { eventService } from "../../src/logic/EventService";
 import { GameRecoveryCoordinator } from "../../src/logic/ActiveGameRecovery";
@@ -131,7 +137,8 @@ function fixture() {
           ? apply(state.draft, update)
           : copy((state.draft = { id: "draft", ...create })),
       update: async ({ data }: any) => apply(state.draft, data),
-      updateMany: async ({where,data}:any) => updateMany(state.draft ? [state.draft] : [], where, data),
+      updateMany: async ({ where, data }: any) =>
+        updateMany(state.draft ? [state.draft] : [], where, data),
     },
     eventTeam: {
       findMany: async ({ where, select: selection, include }: any) =>
@@ -322,116 +329,362 @@ test("production event command dispatch and captain message routing recover disp
   const discord = createEventDraftDiscordFixture("guild");
   const state = f.state();
   state.event.questions = [
-    {id:"q",label:"Availability",type:"SHORT_TEXT",required:false},
-    {id:"private",label:"Private question",type:"SHORT_TEXT",required:false},
+    { id: "q", label: "Availability", type: "SHORT_TEXT", required: false },
+    {
+      id: "private",
+      label: "Private question",
+      type: "SHORT_TEXT",
+      required: false,
+    },
   ];
-  state.roster.forEach((r:any) => {
-    r.acceptedFormRevision=1;
-    r.draftDisclosureVersion=r.id==="two" ? null : 1;
-    r.answers={q:r.id==="two"?"LEGACY_SECRET":"public-"+r.id,private:"NEVER_PUBLISH"};
+  state.roster.forEach((r: any) => {
+    r.acceptedFormRevision = 1;
+    r.draftDisclosureVersion = r.id === "two" ? null : 1;
+    r.answers = {
+      q: r.id === "two" ? "legacy-answer" : "public-" + r.id,
+      private: "NEVER_PUBLISH",
+    };
     discord.addMember(r.discordUserId);
   });
   const service = new EventDraftService(f.db);
   const teamService = new EventTeamService(f.db);
   const saved = {
-    channel:Channels.teamPicking, team:TeamCommand.instance, get:eventService.get, roster:eventService.roster,
-    list:eventTeamService.list, preflight:eventTeamDiscordSync.preflight, sync:eventTeamDiscordSync.sync, ensure:eventTeamDiscordSync.ensureDraftRoles,
+    channel: Channels.teamPicking,
+    team: TeamCommand.instance,
+    get: eventService.get,
+    roster: eventService.roster,
+    list: eventTeamService.list,
+    preflight: eventTeamDiscordSync.preflight,
+    sync: eventTeamDiscordSync.sync,
+    ensure: eventTeamDiscordSync.ensureDraftRoles,
   };
-  const draftMethods = ["startDraft","getDraft","getDraftDisplay","getActiveDraftByGuild","recordDisplayMessages","pick","confirmTeams","cancel"] as const;
-  const original = Object.fromEntries(draftMethods.map((key)=>[key,eventDraftService[key]]));
-  let draftRoleSync = 0, confirms = 0;
-  const syncResult = {complete:true, databaseConfirmed:null, teams:[],pendingMemberships:0,failures:[],uncertainOperations:[]};
+  const draftMethods = [
+    "startDraft",
+    "getDraft",
+    "getDraftDisplay",
+    "getActiveDraftByGuild",
+    "recordDisplayMessages",
+    "pick",
+    "confirmTeams",
+    "cancel",
+  ] as const;
+  const original = Object.fromEntries(
+    draftMethods.map((key) => [key, eventDraftService[key]])
+  );
+  let draftRoleSync = 0,
+    confirms = 0;
+  const syncResult = {
+    complete: true,
+    databaseConfirmed: null,
+    teams: [],
+    pendingMemberships: 0,
+    failures: [],
+    uncertainOperations: [],
+  };
   try {
     GameRecoveryCoordinator.resetForTests();
-    Channels.teamPicking=discord.channel;
+    Channels.teamPicking = discord.channel;
     const handler = new CommandHandler();
     handler.loadCommands();
     registerEventDraftMessageAdapter();
-    for (const key of draftMethods) Object.assign(eventDraftService,{[key]:service[key].bind(service)});
-    eventService.get=async (guild,id) => {
-      if (guild!=="guild" || (id && id!=="event")) throw new Error("Event not found in this server.");
+    for (const key of draftMethods)
+      Object.assign(eventDraftService, { [key]: service[key].bind(service) });
+    eventService.get = async (guild, id) => {
+      if (guild !== "guild" || (id && id !== "event"))
+        throw new Error("Event not found in this server.");
       return structuredClone(f.state().event);
     };
-    eventService.roster=async()=>structuredClone(f.state().roster);
-    eventTeamService.list=teamService.list.bind(teamService);
-    eventTeamDiscordSync.preflight=async()=>({ok:true,requiredRoles:2,requiredChannels:4,failures:[]});
-    eventTeamDiscordSync.ensureDraftRoles=async()=>{draftRoleSync++;return syncResult;};
-    eventTeamDiscordSync.sync=async()=>{confirms++;return syncResult;};
+    eventService.roster = async () => structuredClone(f.state().roster);
+    eventTeamService.list = teamService.list.bind(teamService);
+    eventTeamDiscordSync.preflight = async () => ({
+      ok: true,
+      requiredRoles: 2,
+      requiredChannels: 4,
+      failures: [],
+    });
+    eventTeamDiscordSync.ensureDraftRoles = async () => {
+      draftRoleSync++;
+      return syncResult;
+    };
+    eventTeamDiscordSync.sync = async () => {
+      confirms++;
+      return syncResult;
+    };
 
-    const choices=await discord.autocomplete(handler,"captain","team","b");
-    assertEqual(choices[0].payload[0].value,"b","Actual autocomplete dispatch uses stable IDs");
-    const rosterChoices=await discord.autocomplete(handler,"captain","participant","one");
-    assertEqual(rosterChoices[0].payload[0].value,"one","Participant autocomplete is scoped");
-    const forbidden=await discord.autocomplete(handler,"captain","participant","one",{},"102");
-    assertEqual(forbidden[0].payload.length,0,"No unauthorised autocomplete");
-    const startOptions={format:"SNAKE",order:"b|a",questions:"1",publish:true};
-    await discord.slash(handler,"draft","start",startOptions,"102");
-    assert(!f.state().draft,"Unauthorised command did not mutate draft");
-    await discord.slash(handler,"draft","start",{...startOptions,publish:false});
-    assert(!f.state().draft,"Publication requires explicit organiser acknowledgement");
-    await discord.slash(handler,"draft","start",{...startOptions,order:"a|a"});
-    assert(!f.state().draft,"Duplicate order rejected");
-    let lost=true;
-    discord.setSendAfter(async()=>{if(lost){lost=false;throw new Error("Lost Discord response");}});
-    const start=await discord.slash(handler,"draft","start",startOptions);
-    assert(discord.publicResult(start),"Start result public despite display failure");
-    assertEqual(draftRoleSync,1,"Draft start invokes role provisioning");
-    assertEqual(f.state().draft.orderedTeamIds.join(","),"b,a","Manual order persisted");
-    assertEqual(f.state().draft.selectedQuestionIds.join(","),"q","Stable selected question persisted");
-    assertEqual(discord.messages.size,1,"Ambiguous send really created one display");
+    const choices = await discord.autocomplete(handler, "captain", "team", "b");
+    assertEqual(
+      choices[0].payload[0].value,
+      "b",
+      "Actual autocomplete dispatch uses stable IDs"
+    );
+    const rosterChoices = await discord.autocomplete(
+      handler,
+      "captain",
+      "participant",
+      "one"
+    );
+    assertEqual(
+      rosterChoices[0].payload[0].value,
+      "one",
+      "Participant autocomplete is scoped"
+    );
+    const forbidden = await discord.autocomplete(
+      handler,
+      "captain",
+      "participant",
+      "one",
+      {},
+      "102"
+    );
+    assertEqual(forbidden[0].payload.length, 0, "No unauthorised autocomplete");
+    const startOptions = {
+      format: "SNAKE",
+      order: "b|a",
+      questions: "1",
+      publish: true,
+    };
+    await discord.slash(handler, "draft", "start", startOptions, "102");
+    assert(!f.state().draft, "Unauthorised command did not mutate draft");
+    await discord.slash(handler, "draft", "start", {
+      ...startOptions,
+      publish: false,
+    });
+    assert(
+      !f.state().draft,
+      "Publication requires explicit organiser acknowledgement"
+    );
+    await discord.slash(handler, "draft", "start", {
+      ...startOptions,
+      order: "a|a",
+    });
+    assert(!f.state().draft, "Duplicate order rejected");
+    const normalPreflight = eventTeamDiscordSync.preflight;
+    eventTeamDiscordSync.preflight = async (...args) => {
+      f.state().event.revision++;
+      return normalPreflight(...args);
+    };
+    await discord.slash(handler, "draft", "start", startOptions);
+    assert(
+      !f.state().draft,
+      "Concurrent event change during preflight rejects stale setup"
+    );
+    eventTeamDiscordSync.preflight = normalPreflight;
+    let lost = true;
+    discord.setSendAfter(async () => {
+      if (lost) {
+        lost = false;
+        throw new Error("Lost Discord response");
+      }
+    });
+    const start = await discord.slash(handler, "draft", "start", startOptions);
+    assert(
+      discord.publicResult(start),
+      "Start result public despite display failure"
+    );
+    assertEqual(draftRoleSync, 1, "Draft start invokes role provisioning");
+    assertEqual(
+      f.state().draft.orderedTeamIds.join(","),
+      "b,a",
+      "Manual order persisted"
+    );
+    assertEqual(
+      f.state().draft.selectedQuestionIds.join(","),
+      "q",
+      "Stable selected question persisted"
+    );
+    assertEqual(
+      discord.messages.size,
+      1,
+      "Ambiguous send really created one display"
+    );
     discord.setSendAfter();
-    await discord.slash(handler,"draft","status");
-    assertEqual(discord.messages.size,2,"Recovery reuses lost response and publishes both displays");
-    const initialIds=[...f.state().draft.displayMessageIds];
-    await recoverEventDraftDisplay(discord.client,"guild");
-    assertEqual(f.state().draft.displayMessageIds.join(","),initialIds.join(","),"Startup recovery does not duplicate displays");
-    const pool=discord.messages.get(initialIds[1]).content;
-    assert(pool.includes("public-one") && !pool.includes("LEGACY_SECRET") && !pool.includes("NEVER_PUBLISH"),"Public pool filters selected, acknowledged answers");
+    await discord.slash(handler, "draft", "status");
+    assertEqual(
+      discord.messages.size,
+      2,
+      "Recovery reuses lost response and publishes both displays"
+    );
+    const initialIds = [...f.state().draft.displayMessageIds];
+    // Existing live drafts may still have the old plain-text boards.
+    for (const id of initialIds) {
+      const board = discord.messages.get(id);
+      board.content = board.embeds[0].footer.text + "\nLegacy board\nPage 1/1";
+      board.embeds = [];
+    }
+    await recoverEventDraftDisplay(discord.client, "guild");
+    assertEqual(
+      f.state().draft.displayMessageIds.join(","),
+      initialIds.join(","),
+      "Startup recovery does not duplicate displays"
+    );
+    const pool = discord.messages.get(initialIds[1]).embeds[0].description;
+    assert(
+      pool.includes("public-one") &&
+        pool.includes("legacy-answer") &&
+        !pool.includes("NEVER_PUBLISH"),
+      "Public pool shows selected answers including those from legacy signups"
+    );
     discord.messages.delete(initialIds[1]);
-    await discord.slash(handler,"draft","status");
-    assertEqual(discord.messages.size,2,"Deleted display recreated");
-    assert(f.state().draft.displayMessageIds[1]!==initialIds[1],"New message ID persisted");
-    assert(!handler.teamCommand.teamPickingSession,"No normal draft session required");
+    await discord.slash(handler, "draft", "status");
+    assertEqual(discord.messages.size, 2, "Deleted display recreated");
+    assert(
+      f.state().draft.displayMessageIds[1] !== initialIds[1],
+      "New message ID persisted"
+    );
+    assert(
+      !handler.teamCommand.teamPickingSession,
+      "No normal draft session required"
+    );
 
-    await handler.teamCommand.routeEventPickingMessage(discord.message("100","one") as any);
-    await handler.teamCommand.routeEventPickingMessage(discord.message("101","one",{system:true}) as any);
-    await handler.teamCommand.routeEventPickingMessage(discord.message("101","one",{author:{id:"101",bot:true}}) as any);
-    await handler.teamCommand.routeEventPickingMessage(discord.message("101","missing") as any);
-    assertEqual(f.state().draft.pickCount,0,"Wrong captain, bot, system and invalid picks do not mutate");
-    await handler.teamCommand.routeEventPickingMessage(discord.message("101","ONE") as any);
-    assertEqual(f.state().draft.pickCount,1,"Real adapter persists IGN pick");
-    assert(!discord.messages.get(f.state().draft.displayMessageIds[1]).content.includes("public-one"),"Picked player removed");
+    await handler.teamCommand.routeEventPickingMessage(
+      discord.message("100", "one") as any
+    );
+    await handler.teamCommand.routeEventPickingMessage(
+      discord.message("101", "one", { system: true }) as any
+    );
+    await handler.teamCommand.routeEventPickingMessage(
+      discord.message("101", "one", { author: { id: "101", bot: true } }) as any
+    );
+    await handler.teamCommand.routeEventPickingMessage(
+      discord.message("101", "missing") as any
+    );
+    assertEqual(
+      f.state().draft.pickCount,
+      0,
+      "Wrong captain, bot, system and invalid picks do not mutate"
+    );
+    let enterFetch!: () => void;
+    let releaseFetch!: () => void;
+    let commitPick!: () => void;
+    const fetching = new Promise<void>((r) => {
+      enterFetch = r;
+    });
+    const held = new Promise<void>((r) => {
+      releaseFetch = r;
+    });
+    const committed = new Promise<void>((r) => {
+      commitPick = r;
+    });
+    discord.setBeforeFetch(async () => {
+      discord.setBeforeFetch();
+      enterFetch();
+      await held;
+    });
+    const staleRefresh = refreshEventDraft(
+      discord.client,
+      "guild",
+      "event"
+    ).then(
+      () => false,
+      () => true
+    );
+    await fetching;
+    eventDraftService.pick = async (input) => {
+      const result = await service.pick(input);
+      commitPick();
+      return result;
+    };
+    const pickWork = handler.teamCommand.routeEventPickingMessage(
+      discord.message("101", "ONE") as any
+    );
+    await committed;
+    releaseFetch();
+    assert(
+      await staleRefresh,
+      "Stale display refresh cannot publish across a committed pick"
+    );
+    await pickWork;
+    eventDraftService.pick = service.pick.bind(service);
+    assertEqual(f.state().draft.pickCount, 1, "Real adapter persists IGN pick");
+    assert(
+      !discord.messages
+        .get(f.state().draft.displayMessageIds[1])
+        .embeds[0].description.includes("public-one"),
+      "Picked player removed"
+    );
     // Simulate restart: a fresh roster queue rehydrates the persisted channel.
-    const restarted=new CommandHandler();
+    const restarted = new CommandHandler();
     restarted.loadCommands();
     registerEventDraftMessageAdapter();
-    await recoverEventDraftDisplay(discord.client,"guild");
-    await restarted.teamCommand.routeEventPickingMessage(discord.message("100","<@103>") as any);
-    assertEqual(f.state().draft.pickCount,2,"Mention pick after restart");
-    assertEqual(f.state().draft.status,"ACTIVE","Last player is not automatically picked");
-    await restarted.teamCommand.routeEventPickingMessage(discord.message("101","three") as any);
-    assertEqual(f.state().draft.status,"AWAITING_CONFIRMATION","Manual final pick reaches confirmation");
-    const id=f.state().draft.displayMessageIds[0];
-    const button=discord.messages.get(id).components.flatMap((r:any)=>r.components).find((c:any)=>c.label.includes("confirm")).customId;
-    await discord.click(restarted,button,id,"102");
-    assert(!f.state().event.teamsConfirmedAt,"Unauthorised confirmation rejected");
-    await discord.click(restarted,button.replace(/:\d+:confirm$/,":0:confirm"),id);
-    await discord.click(restarted,button,"forged-message");
-    assert(!f.state().event.teamsConfirmedAt,"Stale and foreign message controls rejected");
-    const confirmed=await discord.click(restarted,button,id);
-    assert(discord.publicResult(confirmed),"Organiser confirmation result public");
-    assert(f.state().event.teamsConfirmedAt && f.state().draft.status==="COMPLETED","Actual domain confirmation committed");
-    assertEqual(confirms,1,"Confirmation requests immediate reconciliation");
-    assertEqual(await service.getActiveDraftByGuild("guild"),null,"Ownership released");
-    assertEqual(discord.messages.get(id).components.length,0,"Terminal controls removed");
-    assert(!JSON.stringify(discord.payloads).includes("NEVER_PUBLISH"),"No private answer in any payload");
-    await refreshEventDraft(discord.client,"guild","event");
-    assertEqual(discord.messages.size,2,"Historical status does not recreate resources");
+    await recoverEventDraftDisplay(discord.client, "guild");
+    await restarted.teamCommand.routeEventPickingMessage(
+      discord.message("100", "<@103>") as any
+    );
+    assertEqual(f.state().draft.pickCount, 2, "Mention pick after restart");
+    assertEqual(
+      f.state().draft.status,
+      "ACTIVE",
+      "Last player is not automatically picked"
+    );
+    await restarted.teamCommand.routeEventPickingMessage(
+      discord.message("101", "three") as any
+    );
+    assertEqual(
+      f.state().draft.status,
+      "AWAITING_CONFIRMATION",
+      "Manual final pick reaches confirmation"
+    );
+    const id = f.state().draft.displayMessageIds[0];
+    const button = discord.messages
+      .get(id)
+      .components.flatMap((r: any) => r.components)
+      .find((c: any) => c.label.includes("confirm")).customId;
+    await discord.click(restarted, button, id, "102");
+    assert(
+      !f.state().event.teamsConfirmedAt,
+      "Unauthorised confirmation rejected"
+    );
+    await discord.click(
+      restarted,
+      button.replace(/:\d+:confirm$/, ":0:confirm"),
+      id
+    );
+    await discord.click(restarted, button, "forged-message");
+    assert(
+      !f.state().event.teamsConfirmedAt,
+      "Stale and foreign message controls rejected"
+    );
+    const confirmed = await discord.click(restarted, button, id);
+    assert(
+      discord.publicResult(confirmed),
+      "Organiser confirmation result public"
+    );
+    assert(
+      f.state().event.teamsConfirmedAt &&
+        f.state().draft.status === "COMPLETED",
+      "Actual domain confirmation committed"
+    );
+    assertEqual(confirms, 1, "Confirmation requests immediate reconciliation");
+    assertEqual(
+      await service.getActiveDraftByGuild("guild"),
+      null,
+      "Ownership released"
+    );
+    assertEqual(
+      discord.messages.get(id).components.length,
+      0,
+      "Terminal controls removed"
+    );
+    assert(
+      !JSON.stringify(discord.payloads).includes("NEVER_PUBLISH"),
+      "No private answer in any payload"
+    );
+    await refreshEventDraft(discord.client, "guild", "event");
+    assertEqual(
+      discord.messages.size,
+      2,
+      "Historical status does not recreate resources"
+    );
   } finally {
-    Object.assign(eventDraftService,original);
-    eventService.get=saved.get;eventService.roster=saved.roster;eventTeamService.list=saved.list;
-    eventTeamDiscordSync.preflight=saved.preflight;eventTeamDiscordSync.sync=saved.sync;eventTeamDiscordSync.ensureDraftRoles=saved.ensure;
-    Channels.teamPicking=saved.channel;TeamCommand.instance=saved.team;
+    Object.assign(eventDraftService, original);
+    eventService.get = saved.get;
+    eventService.roster = saved.roster;
+    eventTeamService.list = saved.list;
+    eventTeamDiscordSync.preflight = saved.preflight;
+    eventTeamDiscordSync.sync = saved.sync;
+    eventTeamDiscordSync.ensureDraftRoles = saved.ensure;
+    Channels.teamPicking = saved.channel;
+    TeamCommand.instance = saved.team;
     setEventPickingMessageAdapter();
     GameRecoveryCoordinator.resetForTests();
     discord.restore();

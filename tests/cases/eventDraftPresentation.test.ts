@@ -43,9 +43,9 @@ test("large event draft displays preserve every player and obey Discord limits w
         j === 19
           ? "UNSELECTED"
           : i === 16
-            ? "LEGACYSECRET"
+            ? "legacy-answer"
             : i === 17
-              ? "OLDSECRET"
+              ? "older-form-answer"
               : "@everyone <@123> ** " + "x".repeat(1000),
       ])
     ),
@@ -88,19 +88,27 @@ test("large event draft displays preserve every player and obey Discord limits w
       "Every eligible name is present"
     );
   assert(!all.includes("Player000"), "Captain excluded from pool");
-  for (const forbidden of [
-    "UNSELECTED",
-    "LEGACYSECRET",
-    "OLDSECRET",
-    "@everyone",
-    "<@123>",
-  ])
+  for (const forbidden of ["UNSELECTED", "@everyone", "<@123>"])
     assert(!all.includes(forbidden), "Never publish " + forbidden);
+  assert(
+    all.includes("legacy-answer"),
+    "Selected answer from a legacy signup is shown"
+  );
+  assert(
+    all.includes("older-form-answer"),
+    "Selected answer from an earlier form revision is shown"
+  );
   assert(all.includes("＠everyone"), "Mention neutralized");
   for (const kind of ["teams", "pool"] as const)
     for (let p = 0; p < pages[kind].length; p++) {
       const result = draftPayload(view, pages, kind, p);
-      assert(result.content.length <= 2000, "Discord content limit");
+      assertEqual(result.content, "", "No raw marker in message body");
+      const embed = result.embeds[0].toJSON();
+      assert((embed.description?.length ?? 0) <= 4096, "Discord embed limit");
+      assert(
+        !!embed.footer?.text.startsWith("EVENT_DRAFT:v1:"),
+        "Recovery marker retained"
+      );
       assertEqual(result.allowedMentions.parse.length, 0, "No mention parsing");
       for (const row of result.components) {
         const json = row.toJSON();
@@ -127,15 +135,28 @@ test("large event draft displays preserve every player and obey Discord limits w
     "Incompatible choice excluded"
   );
   for (const status of ["INVALIDATED", "CANCELLED", "COMPLETED"] as const) {
-    const terminal = { ...view, draft: { ...view.draft, status } };
+    const terminal = {
+      ...view,
+      nextTurn: null,
+      draft: { ...view.draft, status, invalidationReason: "Previous issue" },
+    };
     const p = draftPages(event, terminal, answers);
     assertEqual(p.pool.join(""), "(none)", "Inactive draft hides answers");
-    if (status !== "INVALIDATED")
+    if (status !== "INVALIDATED") {
+      assert(
+        p.header.includes(status),
+        "Terminal state supersedes previous invalidation"
+      );
+      assert(
+        !p.header.includes("must cancel"),
+        "No stale cancellation instruction"
+      );
       assertEqual(
         draftPayload(terminal, p, "teams", 0).components.length,
         0,
         "Terminal controls removed"
       );
+    }
   }
 });
 

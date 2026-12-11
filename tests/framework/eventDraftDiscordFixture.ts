@@ -45,8 +45,11 @@ export function createEventDraftDiscordFixture(guildId: string) {
       throw new Error("Discord payload limit exceeded");
     if (payload.allowedMentions?.parse?.length !== 0)
       throw new Error("Unsafe public mentions");
-    payloads.push({ content, components: rows });
+    const embeds = (payload.embeds ?? []).map((e: any) => e.toJSON());
+    if (embeds.some((e: any) => (e.description?.length ?? 0) > 4096 || (e.title?.length ?? 0) > 256)) throw new Error("Discord embed limit exceeded");
+    payloads.push({ content, components: rows, embeds });
     m.content = content;
+    m.embeds = embeds.map((e: any) => ({ ...e, toJSON: () => e }));
     m.components = rows.map((row: any) => ({
       toJSON: () => row,
       components: row.components.map((c: any) => ({

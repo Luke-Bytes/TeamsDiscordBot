@@ -39,6 +39,8 @@ export interface StartEventDraft {
   selectedQuestionIds: string[];
   // Bound to the question labels and choices inspected by the organiser.
   expectedFormRevision?: number;
+  // Reject team/captain/roster changes that raced the organiser preflight.
+  expectedEventRevision?: number;
 }
 
 export interface EventDraftControl {
@@ -267,6 +269,8 @@ export class EventDraftService {
       activeEvent(event);
       if (input.expectedFormRevision !== undefined && event.formRevision !== input.expectedFormRevision)
         throw new Error("The event form changed during draft setup. Review the questions and retry.");
+      if (input.expectedEventRevision !== undefined && event.revision !== input.expectedEventRevision)
+        throw new Error("The event changed during draft setup. Review teams and participants and retry.");
       if (event.teamsConfirmedAt)
         throw new Error("Teams have already been confirmed.");
       const previous = await tx.eventDraft.findUnique({ where: { eventId } });
@@ -385,7 +389,7 @@ export class EventDraftService {
       const roster = draft.status === "ACTIVE" && !view.configurationIssue && draft.selectedQuestionIds.length && view.eligiblePlayers.length
         ? await tx.eventSignup.findMany({
             where: { eventId, id: { in: view.eligiblePlayers.map((row) => row.id) } },
-            select: { id: true, status: true, answers: true, draftDisclosureVersion: true, acceptedFormRevision: true },
+            select: { id: true, status: true, answers: true },
           })
         : [];
       return { event, view, roster };

@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto";
 import { eventTeamService } from "../logic/EventTeamService";
 import { eventDraftService } from "../logic/EventDraftService";
-import { registerEventTeamCommands, executeEventTeam, eventTeamAutocomplete } from "./EventTeamCommands";
+import { registerEventTeamCommands, executeEventTeam, eventTeamAutocomplete, teamSyncText } from "./EventTeamCommands";
 import { registerEventDraftCommands, executeEventDraft, handleEventDraftButton, StartDraft } from "./EventDraftCommands";
 import { EVENT_DRAFT_CONTROL } from "./EventDraftPresentation";
 import { remindIncompleteEventSignups } from "./EventSignupReminder";
@@ -444,8 +444,11 @@ export default class EventCommand implements Command {
         if (action === "close") await eventService.close(guildId, event.id);
         if (action === "reopen") await eventService.reopen(guildId, event.id);
         if (action === "finish") await eventService.finish(guildId, event.id);
-        await syncEventDiscord(i.client, guildId);
-        await this.respond(i, `Event ${action} completed.`);
+        const reconciled = await syncEventDiscord(i.client, guildId);
+        const teams = reconciled.get(guildId);
+        await this.respond(i, action === "finish"
+          ? `Event finished in the database.\n${teams ? teamSyncText(teams) : "Team resource reconciliation pending. Use /event team sync."}`
+          : `Event ${action} completed.`);
         return;
       }
       if (action === "promote") {

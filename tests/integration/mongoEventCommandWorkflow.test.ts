@@ -250,3 +250,145 @@ test("four-team command and captain workflow persists picks provisions Discord t
     f.restore();
   }
 });
+
+test("manual event team commands recover pending cleanup without a draft", async () => {
+  const guild = "manual-event-command-workflow";
+  const f = createEventDraftDiscordFixture(guild);
+  const old = {
+    channel: Channels.teamPicking,
+    team: TeamCommand.instance,
+    sync: eventTeamDiscordSync.sync,
+  };
+  try {
+    GameRecoveryCoordinator.resetForTests();
+    Channels.teamPicking = f.channel;
+    const sync = new EventTeamDiscordSync(db, f.create);
+    eventTeamDiscordSync.sync = sync.sync.bind(sync);
+    const handler = new CommandHandler();
+    handler.loadCommands();
+    const command = async (
+      group: string | null,
+      action: string,
+      values: Record<string, string | number | boolean> = {}
+    ) => {
+      const calls = await f.slash(handler, group, action, values);
+      check(f.publicResult(calls), "Manual command returned public result");
+      return calls
+        .filter(
+          (c: { method: string }) =>
+            c.method === "edit" || c.method === "follow"
+        )
+        .map((c: { payload: { content: string } }) => c.payload.content)
+        .join("\n");
+    };
+    const players = await Promise.all(
+      [2911, 2912, 2913, 2914].map((n) => player(n))
+    );
+    const event = await eventService.create(
+      guild,
+      players[0].discordSnowflake,
+      { title: "Manual Cup", description: "Offline", terms: "Agree" }
+    );
+    await eventService.open(guild, event.id);
+    const rows: EventSignup[] = [];
+    for (const p of players) {
+      rows.push(
+        await eventService.signup(guild, event.id, p.discordSnowflake, {
+          answers: {},
+          formRevision: event.formRevision,
+          acceptedTerms: true,
+        })
+      );
+      f.addMember(p.discordSnowflake, ["unrelated"]);
+    }
+    for (const name of ["Red", "Blue", "Unused"])
+      await command("team", "create", { name });
+    const initial = await eventTeamService.list(guild, event.id);
+    const red = initial.find((t) => t.name === "Red")!;
+    const blue = initial.find((t) => t.name === "Blue")!;
+    await command("team", "delete", {
+      team: initial.find((t) => t.name === "Unused")!.id,
+    });
+    await command("team", "edit", {
+      team: red.id,
+      name: "Crimson",
+      capacity: 4,
+    });
+    await command("team", "captain", {
+      team: red.id,
+      participant: rows[0].id,
+      playing: true,
+    });
+    await command("team", "captain", {
+      team: blue.id,
+      participant: rows[1].id,
+      playing: false,
+    });
+    await command("team", "assign", { team: blue.id, participant: rows[2].id });
+    await command("team", "assign", { team: red.id, participant: rows[3].id });
+    await command("team", "remove", { participant: rows[3].id });
+    await command("team", "assign", { team: red.id, participant: rows[3].id });
+    check(
+      (await command("team", "list")).includes("Crimson"),
+      "Renamed team shown"
+    );
+    equal(f.requests.length, 0, "Manual setup has no Discord resources");
+    await command("team", "confirm");
+    equal(
+      await eventDraftService.getDraft(guild, event.id),
+      null,
+      "Manual confirmation does not create a draft"
+    );
+    const confirmed = await eventTeamService.list(guild, event.id);
+    check(
+      confirmed.length === 2 &&
+        confirmed.every(
+          (t) =>
+            t.discordRoleId && t.discordTextChannelId && t.discordVoiceChannelId
+        ),
+      "Two manual teams provisioned"
+    );
+    const a = confirmed.find((t) => t.id === red.id)!;
+    const b = confirmed.find((t) => t.id === blue.id)!;
+    await command("team", "transfer", { team: b.id, participant: rows[3].id });
+    check(
+      !f.memberMap
+        .get(rows[3].discordUserId)
+        .roles.cache.has(a.discordRoleId) &&
+        f.memberMap.get(rows[3].discordUserId).roles.cache.has(b.discordRoleId),
+      "Manual transfer reconciled"
+    );
+    f.failDelete.add(a.discordTextChannelId);
+    const finished = await command(null, "finish");
+    check(finished.includes("pending"), "Finish reports pending cleanup");
+    check(
+      (await db.eventTeam.findUniqueOrThrow({ where: { id: a.id } }))
+        .discordTextChannelId === a.discordTextChannelId,
+      "Failed cleanup retains resource ID"
+    );
+    f.failDelete.clear();
+    const retry = await command("team", "sync", { event: event.id });
+    check(retry.includes("complete"), "Organiser retry completes cleanup");
+    const history = await eventTeamService.list(guild, event.id);
+    equal(
+      history.reduce((n, t) => n + t.memberships.length, 0),
+      4,
+      "Manual history retained"
+    );
+    check(
+      history.every(
+        (t) =>
+          !t.discordRoleId &&
+          !t.discordTextChannelId &&
+          !t.discordVoiceChannelId
+      ),
+      "Cleanup verified"
+    );
+  } finally {
+    eventTeamDiscordSync.sync = old.sync;
+    Channels.teamPicking = old.channel;
+    TeamCommand.instance = old.team;
+    GameRecoveryCoordinator.resetForTests();
+    f.restore();
+  }
+});

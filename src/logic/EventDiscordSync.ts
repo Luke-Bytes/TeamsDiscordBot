@@ -4,7 +4,7 @@ import { Client } from "discord.js";
 import { ConfigManager } from "../ConfigManager";
 import { prismaClient } from "../database/prismaClient";
 import { eventService } from "./EventService";
-import { queueReturningEventTeamMember, syncEventTeams } from "./EventTeamDiscordSync";
+import { queueReturningEventTeamMember, syncEventTeams, EventTeamSyncResult } from "./EventTeamDiscordSync";
 import { recoverEventDraftDisplay } from "../commands/EventDraftPresentation";
 
 const running = new Set<string>();
@@ -34,6 +34,7 @@ function discordCode(error: unknown): unknown {
 export async function syncEventDiscord(client: Client, guildId?: string) {
   const roleId = ConfigManager.getConfig().roles.eventParticipantRole;
   const guildIds = guildId ? [guildId] : [...client.guilds.cache.keys()];
+  const teamResults = new Map<string, EventTeamSyncResult>();
   for (const id of guildIds) {
     if (running.has(id)) continue;
     running.add(id);
@@ -165,15 +166,20 @@ export async function syncEventDiscord(client: Client, guildId?: string) {
     } finally {
       try {
         const teams = await syncEventTeams(client, id);
+        teamResults.set(id, teams);
         if (!teams.complete) console.warn(`[events] Team reconciliation pending guild=${id} failures=${teams.failures.length} uncertain=${teams.uncertainOperations.length}`);
       } catch {
         console.warn(`[events] Team reconciliation pending guild=${id}`);
       } finally {
-        running.delete(id);
-        await recoverEventDraftDisplay(client, id);
+        try {
+          await recoverEventDraftDisplay(client, id);
+        } finally {
+          running.delete(id);
+        }
       }
     }
   }
+  return teamResults;
 }
 
 export async function syncReturningEventMember(

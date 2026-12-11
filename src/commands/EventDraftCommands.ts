@@ -210,6 +210,7 @@ export async function executeEventDraft(
       orderedTeamIds,
       selectedQuestionIds,
       expectedFormRevision: event.formRevision,
+      expectedEventRevision: event.revision,
     });
     const sync = await ensureDraftRoles(i.client, guildId, eventId);
     let display = "Draft display published.";
@@ -244,7 +245,11 @@ export async function executeEventDraft(
   } catch {
     display = " Display update pending; check the picking channel and retry.";
   }
-  return `Draft: ${view.draft.status}; ${view.draft.pickCount} picks, ${view.eligiblePlayers.length} available.${view.configurationIssue || view.draft.invalidationReason ? " Cancel and restart to resolve invalid configuration." : ""}${display}`;
+  const invalid =
+    view.draft.status === "INVALIDATED" ||
+    (["ACTIVE", "AWAITING_CONFIRMATION"].includes(view.draft.status) &&
+      !!(view.configurationIssue || view.draft.invalidationReason));
+  return `Draft: ${view.draft.status}; ${view.draft.pickCount} picks, ${view.eligiblePlayers.length} available.${invalid ? " Cancel and restart to resolve invalid configuration." : ""}${display}`;
 }
 
 export function registerEventDraftMessageAdapter() {

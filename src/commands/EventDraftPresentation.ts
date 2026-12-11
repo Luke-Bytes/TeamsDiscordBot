@@ -7,11 +7,10 @@ import {
   Message,
   MessageCreateOptions,
   MessageEditOptions,
-  MessageFlags,
+  EmbedBuilder,
 } from "discord.js";
 import type { EventSignup, StandaloneEvent } from "@prisma/client";
 import { eventDraftService, EventDraftView } from "../logic/EventDraftService";
-import { hasCurrentEventDraftDisclosure } from "../logic/EventDraftDisclosure";
 import {
   EVENT_DRAFT_MESSAGE_MARKER,
   getEventPickingOwnership,
@@ -19,24 +18,19 @@ import {
 import { eventQuestions } from "../logic/EventService";
 
 export const EVENT_DRAFT_CONTROL = "event_draft:";
-type DraftAnswerRow = Pick<
-  EventSignup,
-  | "id"
-  | "status"
-  | "answers"
-  | "draftDisclosureVersion"
-  | "acceptedFormRevision"
->;
+type DraftAnswerRow = Pick<EventSignup, "id" | "status" | "answers">;
 const tails = new Map<string, Promise<void>>();
 
 // Neutralise markdown, mentions, line breaks and invisible formatting controls.
 export function draftText(value: string, limit = 100): string {
-  return value
+  const escaped = value
     .replace(/[\r\n\t\p{Cf}]/gu, " ")
-    .replace(/[@<>`*_~|\\\[\]#]/g, (c) =>
+    .replace(/[@<>`*_~|\\[\]#]/g, (c) =>
       c === "@" ? "＠" : c === "<" ? "‹" : c === ">" ? "›" : "\\" + c
-    )
-    .slice(0, limit);
+    );
+  return escaped.length <= limit
+    ? escaped
+    : escaped.slice(0, limit - 1).replace(/\\+$/, "") + "…";
 }
 
 export function publicDraftAnswers(
@@ -44,13 +38,6 @@ export function publicDraftAnswers(
   signup: DraftAnswerRow,
   selected: readonly string[]
 ): string[] {
-  // An edited question may have the same ID but different semantics. Without
-  // a per-question revision history, hide all answers from older form revisions.
-  if (
-    !hasCurrentEventDraftDisclosure(signup) ||
-    signup.acceptedFormRevision !== event.formRevision
-  )
-    return [];
   const answers = signup.answers as Record<string, unknown> | null;
   if (!answers || typeof answers !== "object") return [];
   return eventQuestions(event).flatMap((q) => {
@@ -69,9 +56,9 @@ export function publicDraftAnswers(
       return [];
     const answer = draftText(
       Array.isArray(value) ? value.join(", ") : String(value),
-      65
+      180
     );
-    return answer ? [`${draftText(q.label, 35)}: ${answer}`] : [];
+    return answer ? [`**${draftText(q.label, 120)}:** ${answer}`] : [];
   });
 }
 
@@ -88,11 +75,12 @@ function paginate(groups: { heading: string; lines: string[] }[]): string[] {
     page += (page ? "\n" : "") + line;
   };
   for (const { heading, lines } of groups) {
-    if (page.length + heading.length + 1 + (lines[0]?.length ?? 0) + 1 > 1200)
+    if (page.length + heading.length + 2 + (lines[0]?.length ?? 0) + 1 > 3000)
       flush();
+    if (page) page += "\n";
     append(heading);
     for (const line of lines) {
-      if (page.length + line.length + 1 > 1200) {
+      if (page.length + line.length + 1 > 3000) {
         flush();
         append(heading + " (continued)");
       }
@@ -112,12 +100,19 @@ export function draftPages(
   const names = new Map(
     view.roster.map((r) => [r.id, draftText(r.minecraftUsername, 40)])
   );
-  const turn = nextTurn && view.teams.find((t) => t.id === nextTurn.teamId);
+  const turn =
+    draft.status === "ACTIVE" &&
+    !view.configurationIssue &&
+    !draft.invalidationReason &&
+    nextTurn &&
+    view.teams.find((t) => t.id === nextTurn.teamId);
   const status =
-    view.configurationIssue || draft.invalidationReason
+    draft.status === "INVALIDATED" ||
+    ((draft.status === "ACTIVE" || draft.status === "AWAITING_CONFIRMATION") &&
+      !!(view.configurationIssue || draft.invalidationReason))
       ? "Invalidated — organiser must cancel and restart."
       : draft.status.replace(/_/g, " ");
-  const header = `${draftText(event.title, 150)} — ${draft.format} — ${status}\nPicks: ${draft.pickCount}; available: ${view.eligiblePlayers.length}${turn && nextTurn ? `\nCurrent captain: ${names.get(nextTurn.captainSignupId) ?? "Unknown"} (${draftText(turn.name)})\nPick by typing Minecraft IGN or Discord mention.` : ""}`;
+  const header = `**${draft.format === "SNAKE" ? "Snake" : "Standard"} draft** · ${status}\n**Picks:** ${draft.pickCount} · **Available:** ${view.eligiblePlayers.length}${turn && nextTurn ? `\n\n**Current captain:** ${names.get(nextTurn.captainSignupId) ?? "Unknown"} — ${draftText(turn.name)}\nPick by typing a Minecraft IGN or Discord mention.` : ""}`;
   const teams = paginate(
     view.teams.map((team) => ({
       heading: `**${draftText(team.name)}** — ${team.memberships.filter((m) => m.kind !== "NON_PLAYING_CAPTAIN").length}/${team.playingCapacity ?? "∞"} playing`,
@@ -127,7 +122,7 @@ export function draftPages(
         )
         .map(
           (m) =>
-            `  ${names.get(m.signupId) ?? "Unknown"}${m.kind === "PLAYER" ? "" : m.kind === "NON_PLAYING_CAPTAIN" ? " (non-playing captain)" : " (captain)"}`
+            `• ${names.get(m.signupId) ?? "Unknown"}${m.kind === "PLAYER" ? "" : m.kind === "NON_PLAYING_CAPTAIN" ? " (non-playing captain)" : " (captain)"}`
         ),
     }))
   );
@@ -139,17 +134,17 @@ export function draftPages(
     ).map((p) => {
       const signup = rows.get(p.id);
       return {
-        heading: `**${draftText(p.minecraftUsername, 40)}**`,
+        heading: `• **${draftText(p.minecraftUsername, 40)}**`,
         lines:
           signup?.status === "CONFIRMED"
             ? publicDraftAnswers(event, signup, draft.selectedQuestionIds).map(
-                (a) => "  " + a
+                (a) => "↳ " + a
               )
             : [],
       };
     })
   );
-  return { header, teams, pool };
+  return { title: draftText(event.title, 150), header, teams, pool };
 }
 
 export function draftPayload(
@@ -195,10 +190,35 @@ export function draftPayload(
         .setLabel("Organiser: confirm teams")
         .setStyle(ButtonStyle.Success)
     );
+  const description = [
+    kind === "teams" ? pages.header : "",
+    list.length > 1 ? `**Page ${page + 1}/${list.length}**` : "",
+    list[page],
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   return {
-    content: `${marker}\n${kind === "teams" ? pages.header : "Available players — " + draft.status.replace(/_/g, " ")}\nPage ${page + 1}/${list.length}\n${list[page]}`,
+    content: "",
+    embeds: [
+      new EmbedBuilder()
+        .setTitle(
+          kind === "teams"
+            ? `${pages.title} — Team draft`
+            : `Available players (${draft.status === "ACTIVE" && !view.configurationIssue ? view.eligiblePlayers.length : 0})`
+        )
+        .setColor(
+          draft.status === "INVALIDATED"
+            ? 0xed4245
+            : draft.status === "COMPLETED" ||
+                draft.status === "AWAITING_CONFIRMATION"
+              ? 0x57f287
+              : 0x5865f2
+        )
+        .setDescription(description)
+        .setFooter({ text: marker }),
+    ],
     allowedMentions: { parse: [] },
-    flags: MessageFlags.SuppressEmbeds,
+    flags: [],
     components: buttons.length
       ? [new ActionRowBuilder<ButtonBuilder>().addComponents(buttons)]
       : [],
@@ -260,7 +280,9 @@ export async function refreshEventDraft(
       if (pagination && pagination.kind !== kind) continue;
       const marker = `${EVENT_DRAFT_MESSAGE_MARKER}:${draft.runId}:${kind}`;
       const owns = (m: Message) =>
-        m.author.id === client.user?.id && m.content.startsWith(marker + "\n");
+        m.author.id === client.user?.id &&
+        (m.content.startsWith(marker + "\n") ||
+          m.embeds?.some((embed) => embed.footer?.text === marker));
       let message: Message | undefined;
       if (ids[index]) {
         try {
@@ -290,7 +312,11 @@ export async function refreshEventDraft(
         )
       );
       const previousPage = sameRevision
-        ? Number(message?.content.match(/^Page (\d+)\/\d+$/m)?.[1] ?? 1) - 1
+        ? Number(
+            (message?.embeds?.[0]?.description ?? message?.content)?.match(
+              /^(?:\*\*)?Page (\d+)\/\d+(?:\*\*)?$/m
+            )?.[1] ?? 1
+          ) - 1
         : 0;
       const next = draftPayload(
         view,
@@ -308,8 +334,16 @@ export async function refreshEventDraft(
       )
         throw new Error("Draft changed during display refresh. Retry status.");
       if (message) {
+        const currentEmbed = message.embeds?.[0];
+        const nextEmbed = next.embeds[0].toJSON();
         if (
           message.content !== next.content ||
+          message.flags?.has("SuppressEmbeds") ||
+          message.embeds?.length !== 1 ||
+          currentEmbed?.title !== nextEmbed.title ||
+          currentEmbed?.description !== nextEmbed.description ||
+          currentEmbed?.color !== nextEmbed.color ||
+          currentEmbed?.footer?.text !== nextEmbed.footer?.text ||
           JSON.stringify(message.components.map((c) => c.toJSON())) !==
             JSON.stringify(next.components.map((c) => c.toJSON()))
         )
