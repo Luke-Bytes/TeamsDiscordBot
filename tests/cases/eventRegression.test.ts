@@ -114,7 +114,7 @@ test("closed event withdrawal promotes FIFO reserves; finishing retains history 
   assert(rejected, "finished event rejects player changes");
 });
 
-test("event export stays private and neutralises CSV formulas in headers and answers", async () => {
+test("event export is channel-visible and neutralises CSV formulas in headers and answers", async () => {
   const oldGet = eventService.get;
   const oldRoster = eventService.roster;
   const oldAuth = PermissionsUtil.isUserAuthorised;
@@ -138,12 +138,87 @@ test("event export stays private and neutralises CSV formulas in headers and ans
       reply: async (payload: any) => { calls.push({ method: "reply", payload }); },
     };
     await new EventCommand().execute(interaction as any);
-    assertEqual(calls[0]?.payload.flags, MessageFlags.Ephemeral, "Export must be private");
-    assertEqual(calls.length, 2, "No additional public output");
-    assertEqual(calls[1].method, "edit", "Attachment edits private reply");
+    assert(!calls[0]?.payload.flags, "Export must be channel-visible");
+    assertEqual(calls.length, 2, "One deferred reply with an attachment");
+    assertEqual(calls[1].method, "edit", "Attachment edits public reply");
     const csv = calls[1].payload.files[0].attachment.toString();
     assert(csv.includes("\"'=HEADER()\""), "Formula header neutralised");
     assert(csv.includes("\"'=HYPERLINK(\"\"bad\"\")\nsecond line\""), "Formula answer and embedded quotes escaped");
+  } finally {
+    eventService.get = oldGet;
+    eventService.roster = oldRoster;
+    PermissionsUtil.isUserAuthorised = oldAuth;
+  }
+});
+
+test("organiser event views and continuation pages are channel-visible", async () => {
+  const oldGet = eventService.get;
+  const oldRoster = eventService.roster;
+  const oldAuth = PermissionsUtil.isUserAuthorised;
+  const answer = "A".repeat(2000);
+  const command = new EventCommand();
+  const run = async (action: string, page = 1) => {
+    const calls: { method: string; payload: any }[] = [];
+    const interaction = {
+      guildId: "guild",
+      user: { id: "organiser" },
+      options: {
+        getSubcommand: () => action,
+        getSubcommandGroup: () => null,
+        getString: () => null,
+        getInteger: (name: string) => (name === "page" ? page : null),
+        getUser: () => ({ id: "user" }),
+      },
+      deferReply: async (payload: any) => calls.push({ method: "defer", payload }),
+      editReply: async (payload: any) => calls.push({ method: "edit", payload }),
+      followUp: async (payload: any) => calls.push({ method: "followUp", payload }),
+    };
+    await command.execute(interaction as any);
+    return calls;
+  };
+  try {
+    PermissionsUtil.isUserAuthorised = async () => true;
+    eventService.get = async () => ({
+      id: "event",
+      title: "Cup",
+      state: "OPEN",
+      capacity: null,
+      questions: [{ id: "q", label: "Availability?", type: "LONG_TEXT", required: true }],
+    }) as any;
+    eventService.roster = async () => [{
+      discordUserId: "user",
+      minecraftUsername: "Player",
+      status: "CONFIRMED",
+      acceptedTermsAt: new Date(0),
+      answers: { q: answer },
+    }] as any;
+
+    for (const action of ["responses", "stats", "roster", "response"]) {
+      const calls = await run(action);
+      assertEqual(calls[0].method, "defer", "Reply is deferred");
+      assert(calls.every((c) => !c.payload.flags), `${action} output is public`);
+      assertEqual(calls[1].method, "edit", "Result edits the public reply");
+      assertEqual(calls[1].payload.allowedMentions.parse.length, 0, "Mentions are disabled");
+      if (action === "responses" || action === "stats")
+        assert(calls[1].payload.embeds?.length, "Result includes an embed");
+      if (action === "response") {
+        assert(calls.some((c) => c.method === "followUp"), "Long answers use public continuation pages");
+        assertEqual(
+          calls.slice(1).map((c) => c.payload.content).join("").split("Availability?: ")[1],
+          answer,
+          "Full answer is retained across pages"
+        );
+      }
+    }
+
+    const error = await run("responses", 2);
+    assert(!error[0].payload.flags, "Error acknowledgement is public");
+    assert(!error[1].payload.content.includes("Page must be"), "Error details are not public");
+    assertEqual(error[2].payload.flags, MessageFlags.Ephemeral, "Error detail is private");
+    assert(error[2].payload.content.includes("Page must be"), "Useful validation error is retained");
+
+    PermissionsUtil.isUserAuthorised = async () => false;
+    assertEqual((await run("responses")).length, 0, "Unauthorised users receive no event data");
   } finally {
     eventService.get = oldGet;
     eventService.roster = oldRoster;

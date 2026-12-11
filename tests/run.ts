@@ -1,5 +1,6 @@
 import "./framework/offlineEnvironment";
 import "./cases/eventRegression.test";
+import "./cases/eventSignupReminder.test";
 import "./cases/eventReconciliation.test";
 import "./cases/eventPolicyValidation.test";
 import "./cases/eventPresentation.test";

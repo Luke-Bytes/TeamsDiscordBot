@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { remindIncompleteEventSignups } from "./EventSignupReminder";
 import { ConfigManager } from "../ConfigManager";
 import { syncEventDiscord } from "../logic/EventDiscordSync";
 import { regularEventSignupOpen } from "../logic/EventPolicy";
@@ -165,6 +166,13 @@ export default class EventCommand implements Command {
     this.data.addSubcommand((sub) =>
       sub.setName("list").setDescription("List current and historical events")
     );
+    this.data.addSubcommand((sub) =>
+      sub
+        .setName("remind")
+        .setDescription(
+          "Remind players who started but did not submit the current event form"
+        )
+    );
     this.data.addSubcommandGroup((group) => {
       group
         .setName("question")
@@ -261,10 +269,17 @@ export default class EventCommand implements Command {
 
   async execute(i: ChatInputCommandInteraction): Promise<void> {
     if (!(await PermissionsUtil.isUserAuthorised(i)) || !i.guildId) return;
-    await i.deferReply({ flags: MessageFlags.Ephemeral });
+    const action = i.options.getSubcommand();
+    const privateConfirmation = action === "delete";
+    await i.deferReply(
+      privateConfirmation ? { flags: MessageFlags.Ephemeral } : {}
+    );
     try {
       const guildId = i.guildId;
-      const action = i.options.getSubcommand();
+      if (action === "remind") {
+        await this.respond(i, await remindIncompleteEventSignups(i));
+        return;
+      }
       const id = i.options.getString("event") ?? undefined;
       if (action === "list") {
         const events = await eventService.list(guildId);
@@ -440,7 +455,8 @@ export default class EventCommand implements Command {
           .map((row) => row.map(eventCsvCell).join(","))
           .join("\r\n");
         await i.editReply({
-          content: "Private event export.",
+          content: "Event export (CSV).",
+          allowedMentions: { parse: [] },
           files: [
             new AttachmentBuilder(Buffer.from(csv), {
               name: `event-${event.id}.csv`,
@@ -492,11 +508,20 @@ export default class EventCommand implements Command {
           .join("\n")}\n\nTerms:\n${eventDisplay(event.terms)}`
       );
     } catch (error) {
+      const content =
+        error instanceof Error ? error.message : "Event operation failed.";
       await i.editReply({
-        content:
-          error instanceof Error ? error.message : "Event operation failed.",
+        content: privateConfirmation
+          ? content
+          : "Event operation failed. See the private error.",
         allowedMentions: { parse: [] },
       });
+      if (!privateConfirmation)
+        await i.followUp({
+          content,
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        });
     }
   }
   async handleButtonPress(i: ButtonInteraction): Promise<void> {
@@ -509,7 +534,6 @@ export default class EventCommand implements Command {
     for (const content of pages.slice(1))
       await i.followUp({
         content,
-        flags: MessageFlags.Ephemeral,
         allowedMentions: { parse: [] },
       });
   }

@@ -74,8 +74,9 @@ Use `/name history username:<current IGN>` in the server or in a DM with the bot
 
 ### Standalone event controls
 
-Use `/event` to configure, open, close, and finish one-off events, inspect private
-applications, and export a roster. Players use `/sign up`, `/sign edit`,
+Use `/event` to configure, open, close, and finish one-off events, inspect
+applications, and export a roster. Results are visible in the invoking channel;
+use a restricted staff channel for applicant data. Players use `/sign up`, `/sign edit`,
 `/sign view`, and `/sign withdraw` in the configured event sign-up channel.
 See the [standalone events guide](docs/events.md) for configuration, reserve
 promotion rules, and the complete organiser workflow.
