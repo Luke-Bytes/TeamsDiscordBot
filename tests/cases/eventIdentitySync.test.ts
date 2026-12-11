@@ -1,6 +1,7 @@
 import { test } from "../framework/test";
 import { assert, assertEqual } from "../framework/assert";
 import { EventService } from "../../src/logic/EventService";
+import { EVENT_DRAFT_DISCLOSURE_VERSION, hasCurrentEventDraftDisclosure } from "../../src/logic/EventDraftDisclosure";
 import { updatePlayerIdentityAndEventSignups } from "../../src/logic/EventIdentitySync";
 import { MojangAPI } from "../../src/api/MojangAPI";
 import { prismaClient } from "../../src/database/prismaClient";
@@ -179,6 +180,59 @@ test("event signup cannot roll a linked player's updated username back to a supp
   } finally {
     (MojangAPI as any).usernameToUUID = oldLookup;
   }
+});
+
+test("event service persists disclosure only for explicitly acknowledged submissions", async () => {
+  const event = { id: "event", guildId: "guild", state: "OPEN", revision: 0, formRevision: 2, capacity: null, signupDeadline: null, questions: [] };
+  const linked = { primaryMinecraftAccount: primary, latestIGN: "CurrentName" };
+  let stored: any;
+  let writes = 0;
+  const db: any = {
+    player: { findUnique: async () => linked, findFirst: async () => null },
+    standaloneEvent: { findFirst: async () => event, updateMany: async () => ({ count: 1 }) },
+    eventGuildState: { findUnique: async () => ({ currentEventId: "event" }) },
+    eventSignup: {
+      findUnique: async () => stored,
+      findMany: async () => [],
+      count: async () => 0,
+      upsert: async ({ create, update }: any) => {
+        stored = { ...(!stored ? create : { ...stored, ...update }), id: "signup", updatedAt: new Date(++writes) };
+        return stored;
+      },
+    },
+    $transaction: async (op: any) => op(db),
+  };
+  const service = new EventService(db);
+  const app = { answers: {}, formRevision: 2, acceptedTerms: true };
+  await service.signup("guild", "event", "user", app);
+  assert(!hasCurrentEventDraftDisclosure(stored), "Legacy caller does not grant consent");
+  // Simulate an application written before the optional field existed.
+  delete stored.draftDisclosureVersion;
+  const edit = { ...app, editing: true, expectedSignupUpdatedAt: stored.updatedAt };
+  for (const [invalid, expected] of [
+    [{ ...edit, acceptedTerms: false }, "current form"],
+    [{ ...edit, formRevision: 1 }, "current form"],
+    [{ ...edit, expectedSignupUpdatedAt: new Date(0) }, "changed while editing"],
+    [{ ...edit, draftDisclosureVersion: 999 }, "current event draft disclosure"],
+  ] as const) {
+    let rejected = false;
+    try {
+      await service.signup("guild", "event", "user", { draftDisclosureVersion: EVENT_DRAFT_DISCLOSURE_VERSION, ...invalid });
+    } catch (error) {
+      rejected = String(error).includes(expected);
+    }
+    assert(rejected, "Invalid form cannot acknowledge disclosure");
+  }
+  assertEqual(writes, 1, "Invalid reviews never update signup");
+  assert(!hasCurrentEventDraftDisclosure(stored), "Historical missing field remains unacknowledged");
+  await service.signup("guild", "event", "user", { ...edit, draftDisclosureVersion: EVENT_DRAFT_DISCLOSURE_VERSION });
+  assert(hasCurrentEventDraftDisclosure(stored), "Accepted current version persisted");
+  const newEdit = { ...edit, expectedSignupUpdatedAt: stored.updatedAt };
+  await service.signup("guild", "event", "user", newEdit);
+  assert(!hasCurrentEventDraftDisclosure(stored), "Unacknowledged replacement clears old consent");
+  stored = undefined;
+  await service.signup("guild", "event", "user", { ...app, draftDisclosureVersion: EVENT_DRAFT_DISCLOSURE_VERSION });
+  assert(hasCurrentEventDraftDisclosure(stored), "New signup can explicitly acknowledge disclosure");
 });
 
 test("unlinked event form requires fresh verification and cannot silently switch UUID", async () => {

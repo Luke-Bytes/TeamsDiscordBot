@@ -8,12 +8,12 @@ Create a text channel such as `tournament-sign-ups` and a participant role. Add 
 
 ```json
 {
-  "channels": { "eventSignUps": "SIGN_UP_CHANNEL_ID" },
+  "channels": { "eventSignUps": "SIGN_UP_CHANNEL_ID", "eventCategory": "EVENT_CATEGORY_ID" },
   "roles": { "eventParticipantRole": "PARTICIPANT_ROLE_ID" }
 }
 ```
 
-Merge these keys into your existing channel and role objects. The keys are optional for installations that do not use events. The bot needs access to the sign-up channel and Manage Roles; its highest role must be above the participant role. Existing `organiserRole` members manage events and inspect answers. Player sign-up forms and review screens are private. Organiser `/event` results and CSV exports are visible in the invoking channel; use a restricted staff channel for applicant data.
+Merge these keys into your existing channel and role objects. The keys are optional for installations that do not use events. The bot needs access to the sign-up channel and Manage Roles; its highest role must be above the participant role. Existing `organiserRole` members manage events and inspect answers. `channels.eventCategory` is optional for sign-up-only events, but required for team resources. Set it to an existing category in the same server, with enough room for two channels per team and a free server role per team. The bot needs Manage Roles, Manage Channels, View Channel, Read Message History, Send Messages, Connect and Speak in the server and category, with its role above the event roles. View Audit Log is needed to investigate uncertain resource creation. The configured organiser role must be distinct from event team roles. Player sign-up forms and review screens are private. Organiser `/event` results and CSV exports are visible in the invoking channel; use a restricted staff channel for applicant data.
 
 ## Organiser workflow
 
@@ -31,9 +31,9 @@ The form supports up to 20 questions, up to 25 options per choice question, and 
 
 In the configured sign-up channel, use `/sign up` (with `minecraft-username` if needed). Existing players reuse their stored Minecraft identity. Newcomers must supply a valid Minecraft username; a failed identity lookup requires retrying and does not register them for a game. Event sign-up cannot overwrite an existing linked player's current IGN.
 
-The /sign command responds publicly so people can see sign-up activity. The questionnaire, answers, terms review and `/sign view` details are sent only to the applicant in private Discord responses. A successful submission posts a public confirmed/reserve status without revealing answers. Complete the questions, review the answers and terms, and explicitly agree to submit. An abandoned form does not create an application or replace previously saved answers. Private form sessions expire after 30 minutes and must then be started again.
+The /sign command responds publicly so people can see sign-up activity. The questionnaire, answers, terms review and `/sign view` details are sent only to the applicant in private Discord responses. A successful submission posts a public confirmed/reserve status without revealing answers. Complete the questions, review the answers and terms, and explicitly agree to submit. The submission page includes this notice: “Organisers may select answers from this form to display alongside your Minecraft name during public event team picking. These selected answers may be visible to everyone with access to the team-picking channel.” Only a submission accepting the current notice acknowledges it. Previous applications remain valid, but their answers must stay hidden during public picking until the applicant explicitly accepts the notice using `/sign edit`. This does not change organiser access to existing responses or exports. An abandoned form does not create an application or replace previously saved answers. Private form sessions expire after 30 minutes and must then be started again.
 
-Use `/sign view` to see your application, `/sign edit` to correct it, and `/sign withdraw` if you cannot attend. Confirmed players and reserves can edit or withdraw until the event is marked finished. Editing keeps your reserve position; withdrawing and rejoining puts you at the end of the queue. Active sign-ups display the player's current linked Minecraft account, and `/username update` changes active sign-up account fields alongside the main player identity. Withdrawn applications and finished events retain the IGN and UUID saved in their historical records. An in-progress sign-up form must be restarted if its linked account changes.
+Use `/sign view` to see your application (including your own assigned team and whether you are a playing or non-playing captain, if applicable), `/sign edit` to correct it, and `/sign withdraw` if you cannot attend. Confirmed players and reserves can edit or withdraw until the event is marked finished. Editing keeps your reserve position; withdrawing and rejoining puts you at the end of the queue. Active sign-ups display the player's current linked Minecraft account, and `/username update` changes active sign-up account fields alongside the main player identity. Withdrawn applications and finished events retain the IGN and UUID saved in their historical records. An in-progress sign-up form must be restarted if its linked account changes.
 
 ## Capacity, closure, and reserves
 
@@ -41,13 +41,59 @@ An application is confirmed while regular admission is open, the deadline has no
 
 When a confirmed player withdraws, the earliest reserve is automatically promoted before a new applicant can take the place. Promotions continue after the regular deadline and manual closure until the organiser finishes the event. Reserve applications also remain available until finishing. The event start date itself does not stop applications or promotions.
 
+Organisers can use `/event promote player:<user>` (optionally `event:<ID>`) to confirm a specific reserve, even after the deadline or manual closure. This intentionally bypasses the reserve queue, but never exceeds the configured capacity. The player must already have a reserve application, and the event must be active. Sign-up answers and disclosure acceptance are preserved; this does not reopen sign-ups or assign a team.
+
 Only confirmed players receive the participant role. Promotion attempts a private notification; disabled DMs do not undo a promotion. Roles are removed after withdrawal or finishing. A member who leaves and later rejoins is checked again for their current participant role. Discord failures are retried every minute and after restart using database state, so the saved application status remains authoritative.
 
 Without a configured capacity there is no player limit. If such an event is manually closed or past its deadline, reserves remain queued: each confirmed withdrawal promotes only one reserve. Reopening before the deadline admits all queued reserves. Without a deadline, regular admission has no time limit. Changing the deadline or capacity can make regular admission available again, unless the event was manually closed.
 
+## Standalone event teams
+
+The team domain supports up to 16 teams per event. It is independent of Friendly War teams and does not affect Elo. All team and draft commands accept an optional `event` ID (default: current event). Team and participant autocomplete returns stable event-scoped IDs; use `/event team list` to inspect teams and their IDs.
+
+### Commands
+
+| Command | Options and purpose |
+| --- | --- |
+| `/event team create` | `name`, optional `capacity` (playing slots; 0 = unlimited) |
+| `/event team edit` | `team`, optional `name` and/or `capacity` |
+| `/event team captain` | `team`, `participant`, `playing:true` or `false` |
+| `/event team assign` | `team`, `participant` |
+| `/event team transfer` | destination `team`, `participant` |
+| `/event team remove` | `participant` |
+| `/event team delete` | `team` (must be empty) |
+| `/event team list` | Team memberships, captains, capacity and IDs, including historical events |
+| `/event team confirm` | Confirm manual teams or a draft awaiting confirmation |
+| `/event team sync` | Retry reconciliation; optional repair arguments below |
+| `/event draft start` | `format:Standard` or `Snake`, `order`, optional `questions` and `publish` |
+| `/event draft status` | Inspect saved progress and recover missing displays |
+| `/event draft cancel` | Cancel an unfinished draft, preserving teams and valid captains |
+
+### Draft example
+
+After creating teams Alpha, Bravo, Charlie and Delta and appointing their captains, run `/event draft start format:Snake order:Bravo|Alpha|Delta|Charlie`. The explicit order is the first-round picking order. Names are matched case-insensitively, or use exact team IDs from the list if a name contains a separator or is ambiguous. Every team must occur exactly once. Draft capacity is balanced automatically across playing participants; do not manually assign non-captains before starting.
+
+No answers are public by default. To publish questions 1 and 3 from `/event view`, add `questions:1|3 publish:true`. Stable question IDs are also accepted. Review the question labels first: the selected answers are visible to everyone with access to the shared picking channel. Older form revisions and legacy unacknowledged answers are hidden; applicants can explicitly accept the current form using `/sign edit`. The public displays have page buttons, current captain, playing counts and available names. Captains type a Minecraft IGN or Discord mention in that channel. Even the last player must be picked manually. Confirm using the organiser button or `/event team confirm` after all picks. Draft start creates roles but does not assign them or create team channels until confirmation.
+
+### Synchronisation and recovery
+
+If a command reports pending Discord work, the database operation is still authoritative. Use `/event team sync` to retry, and `/event draft status` to recover displays. For an uncertain creation, inspect the audit log against the reported operation token. Use `/event team sync team:<ID> token:<token> resource:<verified-ID>` to recover a uniquely proven resource, or `team:<ID> token:<token> investigated:true` only after investigating and verifying that no creation occurred. The bot validates the repair against the exact pending operation. Never substitute an unrelated resource.
+
+Team assignments and captain participation appear in `/event roster`, `/event export`, `/event view` summaries and the applicant's private `/sign view`. Finished events are read-only. The shared picking channel needs View Channel, Send Messages and Read Message History permissions in addition to team-category permissions.
+
+- Create named teams while the event is active. Select one confirmed applicant as each team's captain, either playing (occupies a playing slot) or non-playing (does not occupy a playing slot). Both types must have a confirmed application. Team membership is linked to the saved application, not the Minecraft username.
+- For a captain draft, set the captain order explicitly and choose standard (the same team order each round) or snake (reverse the order each round). Pick eligible confirmed applicants by IGN or Discord mention. Only the current captain may pick. Select only the questions necessary for picking; the public picking channel must show only selected answers from applicants who accepted the current publication notice. Legacy unacknowledged applicants can still be picked.
+- Standalone event drafting and Friendly War team picking share the configured team-picking channel and cannot run at the same time. Complete or cancel the event draft before normal picking. There is no pause/resume workflow.
+- For manual teams, assign confirmed applicants and captains directly, then confirm the teams. Each team must have one captain and at least one playing member. For drafts, confirm after picking is complete. Database confirmation and Discord readiness are separate: a saved assignment is authoritative even if role or channel creation fails.
+- Once confirmed, each team has its own dynamic role, private text channel and restricted voice channel. Members join voice themselves; the bot does not move them. Team members and organisers have channel access, but Discord administrators can bypass channel permission overwrites. Renaming a team should reconcile the associated resource names.
+- Transfers, removals, captain changes and other manual corrections are performed outside unfinished drafts. Withdrawals remove the applicant from their team and queue role reconciliation; a captain withdrawal invalidates an unfinished draft, which must be cancelled before starting again. Reserve promotion does not automatically assign the promoted player to a team.
+- Draft ownership, picks and membership survive restart; unfinished private sign-up sessions do not. Cancelling a draft releases picking ownership and rolls back that draft's picks, not the configured teams and captains.
+- Reconciliation retries pending Discord resource and membership work every minute and on restart. Check permissions, role hierarchy and capacity if it fails. If a creation outcome is uncertain, do not create replacements by name. Investigate the exact operation token and audit-log evidence; recover an exact uniquely verified resource, or authorise retry only after investigating that no creation evidence exists. Database membership is not rolled back on Discord failure.
+- Before finishing an event, confirm any existing teams and complete or cancel an unfinished draft. Finishing makes the event read-only, removes the participant and team roles and deletes the team's text and voice channels through reconciliation. Team assignments are retained for historical views.
+
 ## Records and deployment
 
-The additive Prisma models are `StandaloneEvent`, `EventSignup`, and `EventGuildState`. Applications are unique per event and Discord user. Withdrawn applications retain their last submitted answers; editing replaces answers rather than storing a full answer revision history. Acceptance timestamps and form revision are retained. The current event is server-specific and historical events remain accessible to organisers.
+The additive Prisma models are `StandaloneEvent`, `EventSignup`, `EventGuildState`, `EventTeam`, `EventTeamMembership`, and `EventDraft`. The optional `draftDisclosureVersion` records the accepted publication notice for the submitted answers; no historical applications are backfilled. Applications are unique per event and Discord user. Withdrawn applications retain their last submitted answers; editing replaces answers rather than storing a full answer revision history. Acceptance timestamps and form revision are retained. The current event is server-specific and historical events remain accessible to organisers.
 
 Before deployment, review the schema changes and follow your normal backed-up MongoDB schema deployment process. Generate the Prisma client with `npm run build`. Deploy the additive collections/indexes using the normal reviewed Prisma/MongoDB process, including the unique indexes on `(eventId, discordUserId)` and `guildId`, before opening an event. MongoDB transactions require a replica set, as do the existing transactional bot flows. No production database update is performed by building or by the offline tests.
 

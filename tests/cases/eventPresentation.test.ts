@@ -3,6 +3,9 @@ import { assert, assertEqual } from "../framework/assert";
 import {
   eventResponseGrid,
   eventStatsEmbed,
+  eventExportCsv,
+  eventRosterText,
+  eventTeamSummary,
 } from "../../src/commands/EventPresentation";
 
 const event: any = {
@@ -81,6 +84,30 @@ test("event response and stats embeds handle no entries and no questions", () =>
     "Unlimited",
     "unlimited capacity described"
   );
+});
+
+test("team roster and export formatting join stable signup IDs and preserve legacy columns", () => {
+  const rows = [
+    { ...entry(1), id: "signup1", minecraftUsername: "Renamed", acceptedTermsAt: new Date(0), queuedAt: new Date(0), minecraftUUID: "a".repeat(32) },
+    { ...entry(2, "RESERVE"), id: "signup2", acceptedTermsAt: new Date(0), queuedAt: new Date(0), minecraftUUID: "b".repeat(32) },
+    { ...entry(3), id: "signup3", acceptedTermsAt: new Date(0), queuedAt: new Date(0), minecraftUUID: "c".repeat(32) },
+  ];
+  const teams = [{ name: '=Team,"Blue"', memberships: [
+    { signupId: "signup1", kind: "NON_PLAYING_CAPTAIN" as const },
+    { signupId: "signup3", kind: "PLAYING_CAPTAIN" as const },
+  ] }];
+  const roster = eventRosterText(rows, teams);
+  assert(roster.includes("Renamed — CONFIRMED"), "Current name retained");
+  assert(roster.includes("Non-playing captain") && roster.includes("Playing captain"), "Both captain types shown");
+  assert(roster.includes("Player2 — RESERVE (2)"), "Reserve distinction retained");
+  assert(!roster.includes("Defender"), "Roster does not contain private answers");
+  const legacyCsv = eventExportCsv(event, rows, []);
+  const csv = eventExportCsv(event, rows, teams);
+  assertEqual(csv.split("\r\n")[0], legacyCsv.split("\r\n")[0] + ',"Team","Team participation"', "Existing columns unchanged");
+  assert(csv.includes("Non-playing captain") && csv.includes("Playing captain"), "Captain statuses exported");
+  assert(csv.includes(`"'=Team,""Blue"""`), "Team name receives existing CSV protection");
+  assertEqual(eventTeamSummary(event, []), "", "No-team events retain original view");
+  assert(eventTeamSummary({ teamsConfirmedAt: new Date() }, teams, "COMPLETED").includes("Confirmed"), "Historical team summary retained");
 });
 
 test("event response grid rejects invalid question and page selections", () => {

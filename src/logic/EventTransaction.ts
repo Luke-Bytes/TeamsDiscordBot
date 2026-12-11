@@ -1,0 +1,46 @@
+import type { prismaClient } from "../database/prismaClient";
+
+export type EventDatabase = typeof prismaClient;
+export type EventTransaction = Parameters<
+  Parameters<EventDatabase["$transaction"]>[0]
+>[0];
+
+/** Retry the entire transaction, never external side effects. */
+export async function eventTransaction<T>(
+  db: EventDatabase,
+  operation: (tx: EventTransaction) => Promise<T>
+): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await db.$transaction(operation);
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (
+        attempt >= 4 ||
+        !["P2034", "P2002", "EVENT_CONFLICT"].includes(code ?? "")
+      )
+        throw error;
+    }
+  }
+}
+
+/** All authoritative writes for an event serialize on its revision. */
+export async function lockEvent(
+  tx: EventTransaction,
+  guildId: string,
+  eventId: string
+) {
+  const event = await tx.standaloneEvent.findFirst({
+    where: { id: eventId, guildId },
+  });
+  if (!event) throw new Error("Event not found in this server.");
+  const result = await tx.standaloneEvent.updateMany({
+    where: { id: event.id, revision: event.revision },
+    data: { revision: { increment: 1 } },
+  });
+  if (result.count !== 1)
+    throw Object.assign(new Error("Event changed; retry."), {
+      code: "EVENT_CONFLICT",
+    });
+  return event;
+}

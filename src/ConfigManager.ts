@@ -116,6 +116,7 @@ export type Config = {
   };
   channels: {
     eventSignUps?: string;
+    eventCategory?: string;
     registration: string;
     announcements: string;
     gameFeed: string;

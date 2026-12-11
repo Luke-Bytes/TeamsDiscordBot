@@ -12,6 +12,7 @@ import RestartCommand from "../commands/RestartCommand";
 import { Scheduler } from "../util/SchedulerUtil";
 import { SeasonService } from "../database/SeasonService";
 import { postGameEasterEggs } from "./EasterEggs";
+import { normalPickingCleanupChannels } from "./EventPickingOwnership";
 
 export async function cleanUpAfterGame(guild: Guild) {
   const game = CurrentGameManager.getCurrentGame();
@@ -132,7 +133,9 @@ export async function cleanUpAfterGame(guild: Guild) {
   ];
 
   try {
-    await DiscordUtil.cleanUpAllChannelMessages(guild, chatChannelIds);
+    // Both shutdown commands own the roster queue through this deletion.
+    const safeChannels = await normalPickingCleanupChannels(guild.id, chatChannelIds, config.channels.teamPickingChat);
+    await DiscordUtil.cleanUpAllChannelMessages(guild, safeChannels);
   } catch (error) {
     console.error("Failed to clean up messages:", error);
     cleanupFailures.push("messages");

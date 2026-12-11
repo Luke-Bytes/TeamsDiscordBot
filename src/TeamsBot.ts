@@ -22,6 +22,9 @@ import { DiscordUtil } from "./util/DiscordUtil";
 import { Message, TextChannel } from "discord.js";
 import { discordErrorCode } from "./util/DiscordFailures";
 import { attachDiscordRateLimitLogging } from "./util/DiscordRateLimitLog";
+import { getEventPickingOwnership, isEventDraftMessage } from "./logic/EventPickingOwnership";
+import { registerEventDraftMessageAdapter } from "./commands/EventDraftCommands";
+import { recoverEventDraftDisplay } from "./commands/EventDraftPresentation";
 
 type RecoveryMessageResult =
   | { status: "found"; message: Message<boolean> }
@@ -124,7 +127,7 @@ export class TeamsBot {
           timeout = setTimeout(() => reject(new Error("Discord message fetch timed out")), timeoutMs);
         }),
       ]);
-      if (!message) throw new Error("Original message lookup returned no result");
+      if (!message || isEventDraftMessage(message)) throw new Error("Original normal-game message could not be verified");
       return { status: "found", message };
     } catch (error) {
       const code = discordErrorCode(error);
@@ -200,6 +203,17 @@ export class TeamsBot {
       });
       try {
         await Channels.initChannels(this.client);
+        // Validate the durable claim before releasing the normal startup gate.
+        // Failure is not a global game blockade: picking itself rechecks and fails closed.
+        try {
+          const owner = await getEventPickingOwnership(Channels.teamPicking.guild.id);
+          if (owner) {
+            console.info(`[events] Restored persisted event draft run=${owner.draft.runId} status=${owner.draft.status}`);
+            await recoverEventDraftDisplay(this.client, Channels.teamPicking.guild.id);
+          }
+        } catch {
+          console.warn("[events] Event draft ownership could not be verified; picking will require a successful database check.");
+        }
         await this.restorePendingActiveGame();
       } catch (error) {
         console.error("[game-recovery] Cannot initialise configured Discord channels", error);
@@ -238,7 +252,6 @@ export class TeamsBot {
     });
 
     this.client.on("guildMemberAdd", async (member) => {
-      if (!ConfigManager.getConfig().roles.eventParticipantRole) return;
       try {
         await syncReturningEventMember(this.client, member.guild.id, member.id);
       } catch {
@@ -259,6 +272,7 @@ export class TeamsBot {
       await this.commandHandler.handleInteraction(interaction);
     });
 
+    registerEventDraftMessageAdapter();
     this.client.on("messageCreate", async (msg) => {
       const done = GameRecoveryCoordinator.enterOperation();
       if (!done) return;
@@ -285,6 +299,13 @@ export class TeamsBot {
       ) {
         return;
       }
+      // Event-owned shared-channel messages bypass all normal message handlers.
+      try {
+        if (await this.commandHandler.teamCommand.routeEventPickingMessage(msg)) return;
+      } catch (error) {
+        console.error("Event picking message handling failed", error);
+        return;
+      }
       // Consume explicit Navi mentions before community votes or draft picks.
       // The outer recovery operation remains held until the AI reply settles.
       try {
@@ -304,7 +325,7 @@ export class TeamsBot {
       if (this.commandHandler.teamCommand.teamPickingSession) {
         try {
           await this.commandHandler.teamCommand.handleTeamPickingMessage(
-            msg
+            msg, true
           );
         } catch (error) {
           console.error("Team picking message handling failed: ", error);

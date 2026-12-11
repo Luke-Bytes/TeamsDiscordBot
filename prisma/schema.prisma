@@ -23,10 +23,14 @@ model StandaloneEvent {
   signupDeadline DateTime?
   openedAt DateTime?
   finishedAt DateTime?
+  teamsConfirmedAt DateTime?
   createdBy String
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   signups EventSignup[]
+  teams EventTeam[]
+  teamMemberships EventTeamMembership[]
+  draft EventDraft?
 
   @@index([guildId, createdAt])
 }
@@ -48,21 +52,107 @@ model EventSignup {
   roleSyncPending Boolean @default(true)
   // Optional for legacy rows; each queued operation receives a fresh token.
   roleSyncToken String?
+  draftDisclosureVersion Int?
+  teamRoleSyncToken String?
   promotionPending Boolean @default(false)
   promotionToken String?
   promotionNotifiedAt DateTime?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  teamMemberships EventTeamMembership[]
+
   @@unique([eventId, discordUserId])
   @@index([eventId, status, queuedAt])
   @@index([discordUserId])
+}
+
+// Standalone teams deliberately do not use the regular game's Team enum.
+enum EventTeamMembershipKind {
+  PLAYER
+  PLAYING_CAPTAIN
+  NON_PLAYING_CAPTAIN
+}
+
+model EventTeam {
+  id String @id @default(uuid()) @map("_id")
+  eventId String
+  event StandaloneEvent @relation(fields: [eventId], references: [id])
+  name String
+  nameKey String
+  playingCapacity Int?
+  discordRoleId String?
+  discordTextChannelId String?
+  discordVoiceChannelId String?
+  resourceOperation Json?
+  deletedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  memberships EventTeamMembership[]
+
+  @@unique([eventId, nameKey])
+  @@index([eventId, deletedAt])
+}
+
+model EventTeamMembership {
+  id String @id @default(uuid()) @map("_id")
+  eventId String
+  event StandaloneEvent @relation(fields: [eventId], references: [id])
+  teamId String
+  team EventTeam @relation(fields: [teamId], references: [id])
+  signupId String
+  signup EventSignup @relation(fields: [signupId], references: [id])
+  kind EventTeamMembershipKind
+  draftRunId String?
+  createdAt DateTime @default(now())
+
+  @@unique([eventId, signupId])
+  @@index([teamId])
+  @@index([eventId, draftRunId])
+}
+
+// One durable draft record per event; runId identifies a particular attempt.
+enum EventDraftStatus {
+  ACTIVE
+  AWAITING_CONFIRMATION
+  INVALIDATED
+  COMPLETED
+  CANCELLED
+}
+
+enum EventDraftFormat {
+  STANDARD
+  SNAKE
+}
+
+model EventDraft {
+  id String @id @default(uuid()) @map("_id")
+  eventId String @unique
+  event StandaloneEvent @relation(fields: [eventId], references: [id])
+  runId String @unique
+  status EventDraftStatus
+  format EventDraftFormat @default(STANDARD)
+  orderedTeamIds String[] @default([])
+  initialEligibleSignupIds String[] @default([])
+  excludedSignupIds String[] @default([])
+  selectedQuestionIds String[] @default([])
+  cursor Int @default(0)
+  pickCount Int @default(0)
+  revision Int @default(0)
+  invalidationReason String?
+  pickingChannelId String?
+  displayMessageIds String[] @default([])
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
 
 model EventGuildState {
   id String @id @default(uuid()) @map("_id")
   guildId String @unique
   currentEventId String?
+  activeDraftEventId String?
+  activeDraftRunId String?
+  activeDraftChannelId String?
   revision Int @default(0)
 }
 

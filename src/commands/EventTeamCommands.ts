@@ -1,0 +1,303 @@
+import {
+  AutocompleteInteraction,
+  ChatInputCommandInteraction,
+  SlashCommandBuilder,
+} from "discord.js";
+import type { StandaloneEvent } from "@prisma/client";
+import { eventTeamService } from "../logic/EventTeamService";
+import { eventDraftService } from "../logic/EventDraftService";
+import { eventService } from "../logic/EventService";
+import {
+  preflightEventTeams,
+  repairEventTeamResource,
+  syncEventTeams,
+  EventTeamSyncResult,
+} from "../logic/EventTeamDiscordSync";
+import { eventDisplay, eventTeamKindLabel } from "./EventPresentation";
+import { refreshEventDraft } from "./EventDraftPresentation";
+
+export function registerEventTeamCommands(data: SlashCommandBuilder) {
+  data.addSubcommandGroup((group) => {
+    group.setName("team").setDescription("Manage standalone event teams");
+    for (const action of [
+      "create",
+      "edit",
+      "captain",
+      "assign",
+      "transfer",
+      "remove",
+      "delete",
+      "list",
+      "confirm",
+      "sync",
+    ]) {
+      group.addSubcommand((sub) => {
+        sub
+          .setName(action)
+          .setDescription(`${action} event teams or memberships`);
+        if (
+          ["edit", "captain", "assign", "transfer", "delete"].includes(action)
+        )
+          sub.addStringOption((o) =>
+            o
+              .setName("team")
+              .setDescription("Event team")
+              .setAutocomplete(true)
+              .setRequired(true)
+          );
+        if (["captain", "assign", "transfer", "remove"].includes(action))
+          sub.addStringOption((o) =>
+            o
+              .setName("participant")
+              .setDescription("Event signup")
+              .setAutocomplete(true)
+              .setRequired(true)
+          );
+        if (action === "captain")
+          sub.addBooleanOption((o) =>
+            o
+              .setName("playing")
+              .setDescription("Captain participates as a player")
+              .setRequired(true)
+          );
+        if (["create", "edit"].includes(action)) {
+          sub.addStringOption((o) =>
+            o
+              .setName("name")
+              .setDescription("Team name")
+              .setMaxLength(80)
+              .setRequired(action === "create")
+          );
+          sub.addIntegerOption((o) =>
+            o
+              .setName("capacity")
+              .setDescription("Playing slots; 0 clears the limit")
+              .setMinValue(0)
+          );
+        }
+        if (action === "sync") {
+          sub.addStringOption((o) =>
+            o
+              .setName("team")
+              .setDescription("Team with an uncertain operation (repair only)")
+              .setAutocomplete(true)
+          );
+          sub.addStringOption((o) =>
+            o.setName("token").setDescription("Exact uncertain operation token")
+          );
+          sub.addStringOption((o) =>
+            o
+              .setName("resource")
+              .setDescription("Exact resource ID verified in the audit log")
+          );
+          sub.addBooleanOption((o) =>
+            o
+              .setName("investigated")
+              .setDescription(
+                "Authorise retry only after investigating absent creation evidence"
+              )
+          );
+        }
+        return sub.addStringOption((o) =>
+          o
+            .setName("event")
+            .setDescription("Event (defaults to current)")
+            .setAutocomplete(true)
+        );
+      });
+    }
+    return group;
+  });
+}
+
+export async function eventTeamAutocomplete(
+  i: AutocompleteInteraction,
+  name: string,
+  query: string
+) {
+  try {
+    const guildId = i.guildId!;
+    const event = await eventService.get(
+      guildId,
+      i.options.getString("event") || undefined
+    );
+    const options =
+      name === "team"
+        ? (await eventTeamService.list(guildId, event.id)).map((t) => ({
+            name: t.name,
+            value: t.id,
+          }))
+        : (await eventService.roster(guildId, event.id))
+            .filter((r) => r.status === "CONFIRMED")
+            .map((r) => ({ name: r.minecraftUsername, value: r.id }));
+    await i.respond(
+      options
+        .filter((o) => `${o.name} ${o.value}`.toLowerCase().includes(query))
+        .slice(0, 25)
+        .map((o) => ({ ...o, name: o.name.slice(0, 100) }))
+    );
+  } catch {
+    await i.respond([]);
+  }
+}
+
+export function teamSyncText(result: EventTeamSyncResult): string {
+  if (result.complete) return "Discord reconciliation complete.";
+  return [
+    "Discord reconciliation pending; database changes remain saved.",
+    ...result.failures.map((f) => `${f.code}: ${f.message}`),
+    ...result.uncertainOperations.map(
+      (f) => `Team ${f.teamId}: ${f.resource} — operation token ${f.token}`
+    ),
+    `Pending memberships: ${result.pendingMemberships ?? "unknown"}`,
+  ].join("\n");
+}
+
+export async function requireTeamPreflight(
+  i: { client: ChatInputCommandInteraction["client"]; guildId: string | null },
+  eventId: string
+) {
+  const result = await preflightEventTeams(i.client, i.guildId!, eventId);
+  if (!result.ok)
+    throw new Error(
+      result.failures.map((f) => f.message).join("\n") ||
+        "Event team preflight failed."
+    );
+}
+
+export async function confirmEventTeams(
+  i: { client: ChatInputCommandInteraction["client"]; guildId: string | null },
+  eventId: string,
+  control?: { runId: string; expectedRevision: number }
+) {
+  const guildId = i.guildId!;
+  const result = await eventDraftService.confirmTeams(
+    guildId,
+    eventId,
+    control
+  );
+  if (control) {
+    try {
+      await refreshEventDraft(i.client, guildId, eventId);
+    } catch {
+      console.warn("[events] Draft display update pending");
+    }
+  }
+  if (result.draft?.status === "INVALIDATED")
+    return "Draft invalidated. Cancel it before restarting.";
+  const sync = await syncEventTeams(i.client, guildId, eventId);
+  return `Teams confirmed in the database.\n${teamSyncText(sync)}`;
+}
+
+export async function executeEventTeam(
+  i: ChatInputCommandInteraction,
+  event: StandaloneEvent
+): Promise<string> {
+  const guild = i.guildId!,
+    id = event.id,
+    o = i.options,
+    action = o.getSubcommand();
+  const service = eventTeamService;
+  if (action === "list") {
+    const [teams, roster] = await Promise.all([
+      service.list(guild, id),
+      eventService.roster(guild, id),
+    ]);
+    const names = new Map(roster.map((r) => [r.id, r.minecraftUsername]));
+    return (
+      teams
+        .map(
+          (t) =>
+            `${eventDisplay(t.name)} — ${t.memberships.filter((m) => m.kind !== "NON_PLAYING_CAPTAIN").length}/${t.playingCapacity ?? "∞"} playing\nID: ${t.id}\n${t.memberships.map((m) => `${eventDisplay(names.get(m.signupId) ?? "Unknown")} — ${eventTeamKindLabel(m.kind)}`).join("\n")}`
+        )
+        .join("\n\n") || "No event teams."
+    );
+  }
+  if (action === "sync") {
+    const team = o.getString("team"),
+      token = o.getString("token"),
+      resource = o.getString("resource"),
+      investigated = o.getBoolean("investigated");
+    if (team || token || resource || investigated) {
+      if (!team || !token || !!resource === !!investigated)
+        throw new Error(
+          "Provide team, exact token and either resource ID or investigated:true."
+        );
+      return teamSyncText(
+        await repairEventTeamResource(
+          i.client,
+          guild,
+          id,
+          team,
+          resource
+            ? { token, action: "recover", resourceId: resource }
+            : { token, action: "retry", investigated: true }
+        )
+      );
+    }
+    return teamSyncText(await syncEventTeams(i.client, guild, id));
+  }
+  if (action === "confirm") {
+    const view = await eventDraftService.getDraft(guild, id);
+    const control =
+      view?.draft.status === "AWAITING_CONFIRMATION"
+        ? { runId: view.draft.runId, expectedRevision: view.draft.revision }
+        : undefined;
+    return confirmEventTeams(i, id, control);
+  }
+  switch (action) {
+    case "create":
+      await service.create(guild, id, {
+        name: o.getString("name", true),
+        playingCapacity: o.getInteger("capacity") || null,
+      });
+      break;
+    case "edit": {
+      const name = o.getString("name"),
+        capacity = o.getInteger("capacity");
+      if (name === null && capacity === null)
+        throw new Error("Specify name or capacity.");
+      await service.update(guild, id, o.getString("team", true), {
+        ...(name !== null ? { name } : {}),
+        ...(capacity !== null ? { playingCapacity: capacity || null } : {}),
+      });
+      break;
+    }
+    case "captain":
+      await service.setCaptain(
+        guild,
+        id,
+        o.getString("team", true),
+        o.getString("participant", true),
+        o.getBoolean("playing", true)
+          ? "PLAYING_CAPTAIN"
+          : "NON_PLAYING_CAPTAIN"
+      );
+      break;
+    case "assign":
+      await service.assign(
+        guild,
+        id,
+        o.getString("team", true),
+        o.getString("participant", true)
+      );
+      break;
+    case "transfer":
+      await service.transfer(
+        guild,
+        id,
+        o.getString("participant", true),
+        o.getString("team", true)
+      );
+      break;
+    case "remove":
+      await service.remove(guild, id, o.getString("participant", true));
+      break;
+    case "delete":
+      await service.delete(guild, id, o.getString("team", true));
+      break;
+    default:
+      throw new Error("Unknown event team operation.");
+  }
+  return `Team ${action} saved.\n${teamSyncText(await syncEventTeams(i.client, guild, id))}`;
+}

@@ -73,7 +73,6 @@ import { isScenarioInteraction, routeScenarioInteraction } from "../logic/scenar
 export class CommandHandler {
   commands: Command[] = [];
   askCommand = new AskCommand();
-  eventCommand = new EventCommand();
   signCommand = new SignCommand();
 
   //todo: just make these singletons.
@@ -84,6 +83,7 @@ export class CommandHandler {
   historyCommand = new HistoryCommand();
   statsCommand = new StatsCommand();
   teamCommand = new TeamCommand();
+  eventCommand = new EventCommand((input) => this.teamCommand.startEventDraft(input));
   recoverGameCommand = new RecoverGameCommand(this.announcementCommand);
   fixGameCommand = new FixGameCommand(this.teamCommand);
   needCommand = new NeedCommand(this.teamCommand, this.captainPlanDMManager);

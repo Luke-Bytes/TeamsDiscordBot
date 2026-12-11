@@ -22,7 +22,17 @@ import {
   EventAnswers,
   EventQuestion,
 } from "../logic/EventService";
-import { eventDisplay, eventPages } from "./EventPresentation";
+import {
+  eventDisplay,
+  eventPages,
+  eventTeamAssignments,
+  eventTeamAssignmentText,
+} from "./EventPresentation";
+import { eventTeamService } from "../logic/EventTeamService";
+import {
+  EVENT_DRAFT_DISCLOSURE_VERSION,
+  EVENT_DRAFT_DISCLOSURE_NOTICE,
+} from "../logic/EventDraftDisclosure";
 import { syncEventDiscord } from "../logic/EventDiscordSync";
 import { regularEventSignupOpen, EventLifecycle } from "../logic/EventPolicy";
 
@@ -102,7 +112,12 @@ export default class SignCommand implements Command {
       const action = i.options.getSubcommand();
       if (action === "view") {
         if (!row) throw new Error("You have not applied for this event.");
-        const text = `${eventDisplay(event.title)} — ${row.status}\nMinecraft: ${eventDisplay(row.minecraftUsername)}\n${eventQuestions(
+        const teams = await eventTeamService.list(i.guildId, event.id);
+        const assignment = eventTeamAssignments(teams).get(row.id);
+        const teamLine = teams.length
+          ? `\nTeam: ${assignment ? eventTeamAssignmentText(assignment) : "Unassigned"}`
+          : "";
+        const text = `${eventDisplay(event.title)} — ${row.status}\nMinecraft: ${eventDisplay(row.minecraftUsername)}${teamLine}\n${eventQuestions(
           event
         )
           .map(
@@ -255,10 +270,16 @@ export default class SignCommand implements Command {
       .setStyle(style);
   }
   private review(s: Session): string[] {
-    return eventPages(
+    const pages = eventPages(
       `Review your application for ${eventDisplay(s.event.title)}\nMinecraft: ${eventDisplay(s.username ?? "")}\n\n${s.questions.map((q) => `${eventDisplay(q.label)}: ${eventDisplay(String(s.answers[q.id] ?? "(blank)"))}`).join("\n\n")}\n\nTerms you must agree to:\n${eventDisplay(s.event.terms)}\n\nRegular sign-ups may be closed or full. Submission may place you on the reserve list; reserves are promoted automatically in order until the event finishes.`,
       1600
     );
+    // Keep the full disclosure on the exact page containing Agree & submit.
+    const notice = `\n\n${EVENT_DRAFT_DISCLOSURE_NOTICE}`;
+    const last = pages.length - 1;
+    if (pages[last].length + notice.length <= 1600) pages[last] += notice;
+    else pages.push(EVENT_DRAFT_DISCLOSURE_NOTICE);
+    return pages;
   }
   private page(s: Session) {
     const q = s.questions[s.index];
@@ -386,6 +407,7 @@ export default class SignCommand implements Command {
             editing: s.editing,
             expectedSignupUpdatedAt: s.expectedSignupUpdatedAt,
             acceptedTerms: true,
+            draftDisclosureVersion: EVENT_DRAFT_DISCLOSURE_VERSION,
             minecraftUsername: s.username,
             expectedMinecraftUUID: s.minecraftUUID,
           }

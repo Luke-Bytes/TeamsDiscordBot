@@ -1,7 +1,14 @@
 import "./framework/offlineEnvironment";
+import "./cases/eventPickingOwnership.test";
 import "./cases/eventRegression.test";
+import "./cases/eventTeamTransaction.test";
+import "./cases/eventDraftRules.test";
+import "./cases/eventDraftService.test";
+import "./cases/eventDraftPresentation.test";
 import "./cases/eventSignupReminder.test";
+import "./cases/eventManualPromotion.test";
 import "./cases/eventReconciliation.test";
+import "./cases/eventTeamDiscordProvisioning.test";
 import "./cases/eventPolicyValidation.test";
 import "./cases/eventPresentation.test";
 import "./cases/eventQuestionReopen.test";

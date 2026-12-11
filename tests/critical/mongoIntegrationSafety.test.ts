@@ -5,8 +5,42 @@ import {
   isIsolatedName,
   isExactTarget,
   isolatedUrl,
+  integrationSuite,
 } from "../integration/mongoTarget";
 import { createReportVerifier } from "../integration/mongoReport";
+import ConnectionString from "mongodb-connection-string-url";
+
+test("live Mongo integration partition selection is explicit and fails closed", () => {
+  assertEqual(integrationSuite({}), "full", "Default suite stays complete");
+  assertEqual(
+    integrationSuite({ TEAMS_IT_PARTITION: "core" }),
+    "core",
+    "Explicit core partition"
+  );
+  assertEqual(
+    integrationSuite({ TEAMS_IT_PARTITION: "event-teams" }),
+    "event-teams",
+    "Explicit event-team partition"
+  );
+  assertEqual(
+    integrationSuite({ TEAMS_IT_EXPLORATORY: "1" }),
+    "exploratory",
+    "Existing exploratory selection"
+  );
+  for (const env of [
+    { TEAMS_IT_PARTITION: "typo" },
+    { TEAMS_IT_PARTITION: "event-teams", TEAMS_IT_EXPLORATORY: "1" },
+    { TEAMS_IT_PARTITION: "core", TEAMS_IT_EXPLORATORY: "1" },
+  ]) {
+    let rejected = false;
+    try {
+      integrationSuite(env);
+    } catch {
+      rejected = true;
+    }
+    assert(rejected, "Invalid selection cannot silently skip tests");
+  }
+});
 
 test("live Mongo target isolation rejects shared or unrelated database namespaces", () => {
   const name = createNamespace();
@@ -54,9 +88,7 @@ test("live Mongo URL rewrite retains credentials hosts and effective auth databa
   const original =
     "mongodb://tester:p%40ss@host1:27017,host2:27018/development?replicaSet=rs0&authSource=old&ServerSelectionTimeoutMS=90000&retryWrites=false";
   const rewritten = isolatedUrl(original, name, "auth-db");
-  const parsed = new (require("mongodb-connection-string-url").default)(
-    rewritten
-  );
+  const parsed = new ConnectionString(rewritten);
   assertEqual(parsed.username, "tester", "User retained");
   assertEqual(parsed.password, "p%40ss", "Encoded password retained");
   assertEqual(
@@ -115,7 +147,11 @@ test("live Mongo parent requires a complete observed worker report", () => {
     [ready, pass, total, "IT FAIL worker cleanup"],
     [ready, ready, pass, total],
     [ready, "IT TOTAL 0/0 passed"],
-  ]) assert(!verify(lines), "Incomplete or inconsistent report rejected");
+  ])
+    assert(!verify(lines), "Incomplete or inconsistent report rejected");
   const report = createReportVerifier();
-  assert(!report.accept("Unfiltered database diagnostics"), "Raw diagnostics suppressed");
+  assert(
+    !report.accept("Unfiltered database diagnostics"),
+    "Raw diagnostics suppressed"
+  );
 });

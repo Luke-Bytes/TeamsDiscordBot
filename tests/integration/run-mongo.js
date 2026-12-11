@@ -8,6 +8,7 @@ const {
   isIsolatedName,
   isExactTarget,
   isolatedUrl,
+  integrationSuite,
 } = require("./mongoTarget");
 require("dotenv").config({ quiet: true });
 
@@ -60,6 +61,13 @@ function runChild(args, env, timeout, showResults = false) {
 }
 
 async function main() {
+  let suite;
+  try {
+    suite = integrationSuite(process.env);
+  } catch {
+    console.error("Invalid integration suite selection.");
+    return 1;
+  }
   let source;
   try {
     source = process.env.TEST_DATABASE_URL || process.env.DATABASE_URL;
@@ -71,7 +79,12 @@ async function main() {
     );
     return 1;
   }
-  console.log("Real MongoDB integration suite: isolated database " + namespace);
+  console.log(
+    "Real MongoDB integration suite (" +
+      suite +
+      "): isolated database " +
+      namespace
+  );
   let client;
   let db;
   let ownsNamespace = false;

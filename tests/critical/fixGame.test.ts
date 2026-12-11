@@ -21,6 +21,7 @@ import {
   repairFindings,
 } from "../../src/logic/GameRepair";
 import { MatchRecoveryGate } from "../../src/logic/MatchRecoveryGate";
+import { eventDraftService, EventDraftView } from "../../src/logic/EventDraftService";
 import { DraftTeamPickingSession } from "../../src/logic/teams/DraftTeamPickingSession";
 import { RandomTeamPickingSession } from "../../src/logic/teams/RandomTeamPickingSession";
 import { PermissionsUtil } from "../../src/util/PermissionsUtil";
@@ -1011,6 +1012,33 @@ async function confirmRepair(
   );
   return preview;
 }
+
+test("Event ownership blocks repair timer rearming and manual picks at confirmation", () =>
+  fixture(async ({ game, team, fix, guild }) => {
+    const session = draft(game, team);
+    const old = eventDraftService.getActiveDraftByGuild;
+    try {
+      for (const [group, sub, fields] of [
+        ["draft", "set-turn", { team: "RED" }],
+        ["teams", "resume", {}],
+        ["draft", "pick", { player: "one" }],
+      ] as const) {
+        const preview = slash(guild, group, sub, fields);
+        await fix.execute(preview);
+        assert(preview.replies[0]?.components?.length, "Valid repair preview before ownership change");
+        const before = repairFingerprint(game, session);
+        eventDraftService.getActiveDraftByGuild = async () => ({ draft: { pickingChannelId: "picking", status: "ACTIVE" } } as EventDraftView);
+        const confirmation = button(preview, guild);
+        await fix.handleButtonPress(confirmation);
+        assert(confirmation.replies[0]?.content.includes("Finish or cancel"), "Repair refused: " + sub);
+        assertEqual(repairFingerprint(game, session), before);
+        eventDraftService.getActiveDraftByGuild = old;
+      }
+    } finally {
+      eventDraftService.getActiveDraftByGuild = old;
+    }
+  })
+);
 
 function captainPick(
   team: TeamCommand,

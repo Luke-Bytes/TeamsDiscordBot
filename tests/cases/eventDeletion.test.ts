@@ -156,6 +156,7 @@ test("event delete requires a selected event and a user-bound confirmation", asy
       user: { id: "organiser" },
       options: {
         getSubcommand: () => "delete",
+        getSubcommandGroup: () => null,
         getString: () => "draft-id",
       },
       deferReply: async (options: any) => calls.push(["deferReply", options]),

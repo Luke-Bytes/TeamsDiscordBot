@@ -1,7 +1,117 @@
 import { EmbedBuilder } from "discord.js";
-import { EventSignup, StandaloneEvent } from "@prisma/client";
+import {
+  EventSignup,
+  StandaloneEvent,
+  type EventDraftStatus,
+  type EventTeamMembershipKind,
+} from "@prisma/client";
 import { eventQuestions } from "../logic/EventService";
 import { escapeText } from "../util/Utils";
+
+export type EventTeamAssignment = {
+  teamName: string;
+  kind: EventTeamMembershipKind;
+};
+
+/** Join by immutable signup ID, never a mutable IGN or team name. */
+export function eventTeamAssignments(
+  teams: readonly {
+    name: string;
+    memberships: readonly { signupId: string; kind: EventTeamMembershipKind }[];
+  }[]
+): Map<string, EventTeamAssignment> {
+  return new Map(
+    teams.flatMap((team) =>
+      team.memberships.map(
+        (member) =>
+          [member.signupId, { teamName: team.name, kind: member.kind }] as const
+      )
+    )
+  );
+}
+
+export function eventTeamKindLabel(kind: EventTeamMembershipKind): string {
+  switch (kind) {
+    case "PLAYING_CAPTAIN":
+      return "Playing captain";
+    case "NON_PLAYING_CAPTAIN":
+      return "Non-playing captain";
+    case "PLAYER":
+      return "Player";
+  }
+}
+
+export function eventTeamAssignmentText(
+  assignment: EventTeamAssignment
+): string {
+  return `${eventDisplay(assignment.teamName)} (${eventTeamKindLabel(assignment.kind)})`;
+}
+
+type TeamList = Parameters<typeof eventTeamAssignments>[0];
+
+export function eventRosterText(rows: EventSignup[], teams: TeamList): string {
+  const assignments = eventTeamAssignments(teams);
+  return (
+    rows
+      .map((row) => {
+        const assignment = assignments.get(row.id);
+        return `${eventDisplay(row.minecraftUsername)} — ${row.status} (${row.discordUserId})${assignment ? ` — ${eventTeamAssignmentText(assignment)}` : ""}`;
+      })
+      .join("\n") || "No sign-ups."
+  );
+}
+
+export function eventTeamSummary(
+  event: Pick<StandaloneEvent, "teamsConfirmedAt">,
+  teams: TeamList,
+  draftStatus?: EventDraftStatus | null
+): string {
+  if (!teams.length && !draftStatus) return "";
+  return `Teams: ${teams.length} (${event.teamsConfirmedAt ? "Confirmed" : "Not confirmed"})\nDraft: ${draftStatus?.toLowerCase().replace(/_/g, " ") ?? "Not started"}\n`;
+}
+
+export function eventExportCsv(
+  event: StandaloneEvent,
+  rows: EventSignup[],
+  teams: TeamList
+): string {
+  const questions = eventQuestions(event);
+  const assignments = eventTeamAssignments(teams);
+  return [
+    [
+      "Discord ID",
+      "Minecraft username",
+      "Minecraft UUID",
+      "Status",
+      "Terms accepted",
+      "Queued at",
+      ...questions.map((q) => q.label),
+      ...(teams.length ? ["Team", "Team participation"] : []),
+    ],
+    ...rows.map((row) => {
+      const assignment = assignments.get(row.id);
+      return [
+        row.discordUserId,
+        row.minecraftUsername,
+        row.minecraftUUID,
+        row.status,
+        row.acceptedTermsAt.toISOString(),
+        row.queuedAt.toISOString(),
+        ...questions.map(
+          (q) => (row.answers as Record<string, unknown>)[q.id] ?? ""
+        ),
+        ...(teams.length
+          ? [
+              assignment?.teamName ?? "",
+              assignment ? eventTeamKindLabel(assignment.kind) : "",
+            ]
+          : []),
+      ];
+    }),
+  ]
+    .map((row) => row.map(eventCsvCell).join(","))
+    .join("\r\n");
+}
 
 export function eventCsvCell(value: unknown): string {
   let text = typeof value === "string" ? value : (JSON.stringify(value) ?? "");

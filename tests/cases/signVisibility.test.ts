@@ -3,6 +3,7 @@ import { assert, assertEqual } from "../framework/assert";
 import SignCommand from "../../src/commands/SignCommand";
 import { ConfigManager } from "../../src/ConfigManager";
 import { eventService } from "../../src/logic/EventService";
+import { eventTeamService } from "../../src/logic/EventTeamService";
 
 test("sign-up publishes only the committed status and keeps form answers private", async () => {
   const config = ConfigManager.getConfig();
@@ -96,6 +97,8 @@ test("/sign view replies publicly without exposing saved answers", async () => {
   const originalChannel = config.channels.eventSignUps;
   const originalGet = eventService.get;
   const originalRoster = eventService.roster;
+  const originalList = eventTeamService.list;
+  eventTeamService.list = async () => [];
   config.channels.eventSignUps = "event-channel";
   eventService.get = async () =>
     ({
@@ -144,9 +147,11 @@ test("/sign view replies publicly without exposing saved answers", async () => {
       privateReply.content.includes("sensitive private answer"),
       "applicant sees saved answers"
     );
+    assert(!privateReply.content.includes("Team:"), "Legacy no-team view remains unchanged");
   } finally {
     config.channels.eventSignUps = originalChannel;
     eventService.get = originalGet;
     eventService.roster = originalRoster;
+    eventTeamService.list = originalList;
   }
 });

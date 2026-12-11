@@ -22,9 +22,16 @@ export async function rejects(work: Promise<unknown>, reason?: RegExp) {
   }
   throw new CheckFailure("Expected rejection");
 }
-export const cases: { name: string; run: () => Promise<void> }[] = [];
+export const cases: {
+  name: string;
+  run: () => Promise<void>;
+  eventTeam?: true;
+}[] = [];
 export function test(name: string, run: () => Promise<void>) {
   cases.push({ name, run });
+}
+export function eventTeamTest(name: string, run: () => Promise<void>) {
+  cases.push({ name, run, eventTeam: true });
 }
 export async function season(number: number, type: SeasonType = "RANKED") {
   GameInstance.getInstance().reset();

@@ -1,4 +1,9 @@
 import { randomUUID } from "crypto";
+import { eventTeamService } from "../logic/EventTeamService";
+import { eventDraftService } from "../logic/EventDraftService";
+import { registerEventTeamCommands, executeEventTeam, eventTeamAutocomplete } from "./EventTeamCommands";
+import { registerEventDraftCommands, executeEventDraft, handleEventDraftButton, StartDraft } from "./EventDraftCommands";
+import { EVENT_DRAFT_CONTROL } from "./EventDraftPresentation";
 import { remindIncompleteEventSignups } from "./EventSignupReminder";
 import { ConfigManager } from "../ConfigManager";
 import { syncEventDiscord } from "../logic/EventDiscordSync";
@@ -19,7 +24,9 @@ import {
   EventQuestion,
 } from "../logic/EventService";
 import {
-  eventCsvCell,
+  eventExportCsv,
+  eventRosterText,
+  eventTeamSummary,
   eventDisplay,
   eventPages,
   eventResponseGrid,
@@ -47,12 +54,14 @@ function date(value: string | null): Date | null | undefined {
 export default class EventCommand implements Command {
   name = "event";
   description = "Configure standalone events and inspect sign-ups.";
-  buttonIds = ["event_delete_confirm:", "event_delete_cancel:"];
+  buttonIds = ["event_delete_confirm:", "event_delete_cancel:", EVENT_DRAFT_CONTROL];
   data = new SlashCommandBuilder()
     .setName(this.name)
     .setDescription(this.description);
 
-  constructor() {
+  constructor(private readonly startDraft?: StartDraft) {
+    registerEventTeamCommands(this.data);
+    registerEventDraftCommands(this.data);
     for (const name of ["create", "edit"]) {
       this.data.addSubcommand((sub) => {
         sub.setName(name).setDescription(`${name} an event`);
@@ -151,6 +160,23 @@ export default class EventCommand implements Command {
         return sub;
       });
     }
+    this.data.addSubcommand((sub) =>
+      sub
+        .setName("promote")
+        .setDescription("Confirm a reserve player if capacity allows")
+        .addUserOption((o) =>
+          o
+            .setName("player")
+            .setDescription("Reserve player to confirm")
+            .setRequired(true)
+        )
+        .addStringOption((o) =>
+          o
+            .setName("event")
+            .setDescription("Event ID (defaults to current)")
+            .setAutocomplete(true)
+        )
+    );
     this.data.addSubcommand((sub) =>
       sub
         .setName("delete")
@@ -254,7 +280,12 @@ export default class EventCommand implements Command {
       await i.respond([]);
       return;
     }
-    const query = i.options.getFocused().toLowerCase();
+    const focused = i.options.getFocused(true);
+    const query = focused.value.toLowerCase();
+    if (focused.name === "team" || focused.name === "participant") {
+      await eventTeamAutocomplete(i, focused.name, query);
+      return;
+    }
     const events = await eventService.list(i.guildId);
     await i.respond(
       events
@@ -270,7 +301,8 @@ export default class EventCommand implements Command {
   async execute(i: ChatInputCommandInteraction): Promise<void> {
     if (!(await PermissionsUtil.isUserAuthorised(i)) || !i.guildId) return;
     const action = i.options.getSubcommand();
-    const privateConfirmation = action === "delete";
+    const group = i.options.getSubcommandGroup();
+    const privateConfirmation = action === "delete" && !group;
     await i.deferReply(
       privateConfirmation ? { flags: MessageFlags.Ephemeral } : {}
     );
@@ -281,6 +313,11 @@ export default class EventCommand implements Command {
         return;
       }
       const id = i.options.getString("event") ?? undefined;
+      if (group === "team" || group === "draft") {
+        const event = await eventService.get(guildId, id);
+        await this.respond(i, group === "team" ? await executeEventTeam(i, event) : await executeEventDraft(i, event, this.startDraft));
+        return;
+      }
       if (action === "list") {
         const events = await eventService.list(guildId);
         await this.respond(
@@ -411,6 +448,19 @@ export default class EventCommand implements Command {
         await this.respond(i, `Event ${action} completed.`);
         return;
       }
+      if (action === "promote") {
+        const signup = await eventService.promoteReserve(
+          guildId,
+          event.id,
+          i.options.getUser("player", true).id
+        );
+        await syncEventDiscord(i.client, guildId);
+        await this.respond(
+          i,
+          `${eventDisplay(signup.minecraftUsername)} is now CONFIRMED for ${eventDisplay(event.title)}.`
+        );
+        return;
+      }
       const rows = await eventService.roster(guildId, event.id);
       if (action === "responses" || action === "stats") {
         const embed =
@@ -429,31 +479,8 @@ export default class EventCommand implements Command {
         return;
       }
       if (action === "export") {
-        const questions = eventQuestions(event);
-        const csv = [
-          [
-            "Discord ID",
-            "Minecraft username",
-            "Minecraft UUID",
-            "Status",
-            "Terms accepted",
-            "Queued at",
-            ...questions.map((q) => q.label),
-          ],
-          ...rows.map((r) => [
-            r.discordUserId,
-            r.minecraftUsername,
-            r.minecraftUUID,
-            r.status,
-            r.acceptedTermsAt.toISOString(),
-            r.queuedAt.toISOString(),
-            ...questions.map(
-              (q) => (r.answers as Record<string, unknown>)[q.id] ?? ""
-            ),
-          ]),
-        ]
-          .map((row) => row.map(eventCsvCell).join(","))
-          .join("\r\n");
+        const teams = await eventTeamService.list(guildId, event.id);
+        const csv = eventExportCsv(event, rows, teams);
         await i.editReply({
           content: "Event export (CSV).",
           allowedMentions: { parse: [] },
@@ -468,12 +495,7 @@ export default class EventCommand implements Command {
       if (action === "roster") {
         await this.respond(
           i,
-          rows
-            .map(
-              (r) =>
-                `${eventDisplay(r.minecraftUsername)} — ${r.status} (${r.discordUserId})`
-            )
-            .join("\n") || "No sign-ups."
+          eventRosterText(rows, await eventTeamService.list(guildId, event.id))
         );
         return;
       }
@@ -496,9 +518,11 @@ export default class EventCommand implements Command {
         );
         return;
       }
+      const teams = await eventTeamService.list(guildId, event.id);
+      const draft = await eventDraftService.getDraft(guildId, event.id);
       await this.respond(
         i,
-        `${eventDisplay(event.title)} — ${event.state}\nRegular sign-ups: ${regularEventSignupOpen({ ...event, state: event.state as "DRAFT" | "OPEN" | "CLOSED" | "FINISHED" }, rows.filter((r) => r.status === "CONFIRMED").length, new Date()) ? "Open" : "Closed"}\n${eventDisplay(event.description)}\nEvent ID: ${event.id}\nStarts: ${event.startsAt ? `<t:${Math.floor(event.startsAt.getTime() / 1000)}:F>` : "Not set"}\nCapacity: ${event.capacity ?? "Unlimited"}\nRegular deadline: ${event.signupDeadline ? `<t:${Math.floor(event.signupDeadline.getTime() / 1000)}:F>` : "None"}\n\nQuestions:\n${eventQuestions(
+        `${eventDisplay(event.title)} — ${event.state}\n${eventTeamSummary(event, teams, draft?.draft.status)}Regular sign-ups: ${regularEventSignupOpen({ ...event, state: event.state as "DRAFT" | "OPEN" | "CLOSED" | "FINISHED" }, rows.filter((r) => r.status === "CONFIRMED").length, new Date()) ? "Open" : "Closed"}\n${eventDisplay(event.description)}\nEvent ID: ${event.id}\nStarts: ${event.startsAt ? `<t:${Math.floor(event.startsAt.getTime() / 1000)}:F>` : "Not set"}\nCapacity: ${event.capacity ?? "Unlimited"}\nRegular deadline: ${event.signupDeadline ? `<t:${Math.floor(event.signupDeadline.getTime() / 1000)}:F>` : "None"}\n\nQuestions:\n${eventQuestions(
           event
         )
           .map(
@@ -525,7 +549,8 @@ export default class EventCommand implements Command {
     }
   }
   async handleButtonPress(i: ButtonInteraction): Promise<void> {
-    await handleEventDeleteButton(i);
+    if (i.customId.startsWith(EVENT_DRAFT_CONTROL)) await handleEventDraftButton(i);
+    else await handleEventDeleteButton(i);
   }
 
   private async respond(i: ChatInputCommandInteraction, text: string) {

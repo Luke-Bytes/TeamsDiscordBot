@@ -55,6 +55,7 @@ function fixture(state = "OPEN") {
         return { ...event };
       },
     },
+    eventDraft: { findUnique: async () => null },
     eventSignup: {
       findMany: async ({ where }: any) =>
         applications.filter(

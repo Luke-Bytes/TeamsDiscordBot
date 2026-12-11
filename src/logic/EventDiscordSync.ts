@@ -4,6 +4,8 @@ import { Client } from "discord.js";
 import { ConfigManager } from "../ConfigManager";
 import { prismaClient } from "../database/prismaClient";
 import { eventService } from "./EventService";
+import { queueReturningEventTeamMember, syncEventTeams } from "./EventTeamDiscordSync";
+import { recoverEventDraftDisplay } from "../commands/EventDraftPresentation";
 
 const running = new Set<string>();
 const started = new WeakSet<Client>();
@@ -31,12 +33,14 @@ function discordCode(error: unknown): unknown {
 /** Retry Discord side effects independently of the committed application. */
 export async function syncEventDiscord(client: Client, guildId?: string) {
   const roleId = ConfigManager.getConfig().roles.eventParticipantRole;
-  if (!roleId) return;
   const guildIds = guildId ? [guildId] : [...client.guilds.cache.keys()];
   for (const id of guildIds) {
     if (running.has(id)) continue;
     running.add(id);
     try {
+      // The finally block still reconciles team resources if no general
+      // event participant role is configured.
+      if (!roleId) continue;
       await eventService.reconcile(id);
       const pending = await prismaClient.eventSignup.findMany({
         where: { event: { guildId: id }, roleSyncPending: true },
@@ -159,7 +163,15 @@ export async function syncEventDiscord(client: Client, guildId?: string) {
     } catch {
       console.warn(`[events] Reconciliation pending guild=${id}`);
     } finally {
-      running.delete(id);
+      try {
+        const teams = await syncEventTeams(client, id);
+        if (!teams.complete) console.warn(`[events] Team reconciliation pending guild=${id} failures=${teams.failures.length} uncertain=${teams.uncertainOperations.length}`);
+      } catch {
+        console.warn(`[events] Team reconciliation pending guild=${id}`);
+      } finally {
+        running.delete(id);
+        await recoverEventDraftDisplay(client, id);
+      }
     }
   }
 }
@@ -169,12 +181,20 @@ export async function syncReturningEventMember(
   guildId: string,
   userId: string
 ) {
-  if (!ConfigManager.getConfig().roles.eventParticipantRole) return;
-  await prismaClient.eventSignup.updateMany({
-    where: { discordUserId: userId, event: { guildId } },
-    data: { roleSyncPending: true, roleSyncToken: randomUUID() },
-  });
-  await syncEventDiscord(client, guildId);
+  try {
+    if (ConfigManager.getConfig().roles.eventParticipantRole) {
+      await prismaClient.eventSignup.updateMany({
+        where: { discordUserId: userId, event: { guildId } },
+        data: { roleSyncPending: true, roleSyncToken: randomUUID() },
+      });
+    }
+  } finally {
+    try {
+      await queueReturningEventTeamMember(guildId, userId);
+    } finally {
+      await syncEventDiscord(client, guildId);
+    }
+  }
 }
 
 export function startEventDiscordSync(client: Client) {

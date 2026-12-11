@@ -11,6 +11,7 @@ import {
   barrier,
 } from "./mongoFixtures";
 import { eventService as events } from "../../src/logic/EventService";
+import { EVENT_DRAFT_DISCLOSURE_VERSION, hasCurrentEventDraftDisclosure } from "../../src/logic/EventDraftDisclosure";
 import { updatePlayerIdentityAndEventSignups } from "../../src/logic/EventIdentitySync";
 import {
   syncEventDiscord,
@@ -70,6 +71,32 @@ test("event capacity concurrency promotion editing and guild isolation", async (
     expectedSignupUpdatedAt: confirmed.updatedAt,
   });
   equal(edited.id, confirmed.id, "Edit reuses signup");
+  check(!hasCurrentEventDraftDisclosure(edited), "Legacy edit does not grant disclosure acceptance");
+  check(!hasCurrentEventDraftDisclosure(reserve), "Legacy signup is unacknowledged");
+  await rejects(events.signup(guild, event.id, confirmed.discordUserId, {
+    ...app,
+    formRevision: -1,
+    draftDisclosureVersion: EVENT_DRAFT_DISCLOSURE_VERSION,
+  }), /current form/);
+  await rejects(events.signup(guild, event.id, confirmed.discordUserId, {
+    ...app,
+    editing: true,
+    expectedSignupUpdatedAt: edited.updatedAt,
+    draftDisclosureVersion: EVENT_DRAFT_DISCLOSURE_VERSION + 1,
+  }), /current event draft disclosure/);
+  const acknowledged = await events.signup(guild, event.id, confirmed.discordUserId, {
+    ...app,
+    editing: true,
+    expectedSignupUpdatedAt: edited.updatedAt,
+    draftDisclosureVersion: EVENT_DRAFT_DISCLOSURE_VERSION,
+  });
+  check(hasCurrentEventDraftDisclosure(acknowledged), "Explicit update persists current acknowledgement");
+  const saved = await db.eventSignup.findUniqueOrThrow({ where: { id: confirmed.id } });
+  check(hasCurrentEventDraftDisclosure(saved), "Acknowledgement committed");
+  const legacyReplacement = await events.signup(guild, event.id, confirmed.discordUserId, {
+    ...app, editing: true, expectedSignupUpdatedAt: saved.updatedAt,
+  });
+  check(!hasCurrentEventDraftDisclosure(legacyReplacement), "Replacing answers without notice fails closed");
   await rejects(
     events.signup(guild, event.id, confirmed.discordUserId, {
       ...app,

@@ -26,6 +26,7 @@ import { prettifyName, randomEnum, formatTimestamp } from "../util/Utils.js";
 import { parseDate } from "chrono-node";
 import { Channels } from "../Channels";
 import { CurrentGameManager } from "../logic/CurrentGameManager";
+import { normalPickingCleanupChannels } from "../logic/EventPickingOwnership";
 import { ConfigManager } from "../ConfigManager";
 import { activateFeed } from "../logic/gameFeed/ActivateFeed";
 import { addRegisteredPlayersFeed } from "../logic/gameFeed/RegisteredGameFeed";
@@ -605,7 +606,7 @@ export default class AnnouncementCommand implements Command {
     const chatChannelIds = [config.channels.gameFeed];
 
     try {
-      await DiscordUtil.cleanUpAllChannelMessages(guild, chatChannelIds);
+      await DiscordUtil.cleanUpAllChannelMessages(guild, await normalPickingCleanupChannels(guild.id, chatChannelIds, config.channels.teamPickingChat));
     } catch (error) {
       console.error("Failed to clean up game-feed while announcing:", error);
     }

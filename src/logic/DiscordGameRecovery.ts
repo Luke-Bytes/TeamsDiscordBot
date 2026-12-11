@@ -10,6 +10,7 @@ import {
   GameSnapshotStore,
 } from "./ActiveGameRecovery";
 import { MatchRecoveryGate } from "./MatchRecoveryGate";
+import { isEventDraftMessage } from "./EventPickingOwnership";
 import { buildTeamPlanRecord, TeamPlanRecord } from "../util/PlanUtil";
 
 export type RecoveryPhase = "announced" | "teams" | "started";
@@ -171,6 +172,7 @@ export function parseRegistration(message: Pick<Message, "embeds">): {
   names: string[];
   late: string[];
 } {
+  if (isEventDraftMessage(message)) throw new Error("Event draft messages are not normal game evidence.");
   const embed = message.embeds.find((item) =>
     /^Registered Players \(\d+\)/i.test(item.title ?? "")
   );
@@ -202,6 +204,7 @@ export function parseTeams(message: Pick<Message, "embeds">): {
   method: GameInstance["teamsDecidedBy"] | null;
   captains: { RED?: string; BLUE?: string };
 } {
+  if (isEventDraftMessage(message)) throw new Error("Event draft messages are not normal game evidence.");
   const embed = message.embeds.find((item) =>
     /^(Current Teams|Snake Drafting Teams|Drafting Teams)$/i.test(
       item.title ?? ""
@@ -368,6 +371,7 @@ async function fetchLinked(
     message.guildId !== guild.id ||
     message.channelId !== channelId ||
     message.author.id !== guild.client.user?.id ||
+    isEventDraftMessage(message) ||
     !expected(message)
   ) {
     throw new Error(
@@ -408,7 +412,7 @@ async function channelHistory(
         "Discord history pagination limit reached before the game window was fully scanned."
       );
   }
-  return messages.filter((msg) => msg.createdTimestamp >= after);
+  return messages.filter((msg) => msg.createdTimestamp >= after && !isEventDraftMessage(msg));
 }
 
 async function requiredHistory(

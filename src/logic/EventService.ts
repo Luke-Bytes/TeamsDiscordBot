@@ -1,4 +1,16 @@
 import { randomUUID } from "crypto";
+import { EVENT_DRAFT_DISCLOSURE_VERSION } from "./EventDraftDisclosure";
+import {
+  eventTransaction,
+  lockEvent,
+  EventTransaction,
+} from "./EventTransaction";
+import {
+  assertNoActiveEventDraft,
+  assertEventTeamsReadyToFinish,
+  queueTeamRoleSync,
+} from "./EventTeamService";
+import { withdrawFromEventDraftLocked } from "./EventDraftService";
 import { Prisma, StandaloneEvent, EventSignup } from "@prisma/client";
 import { prismaClient } from "../database/prismaClient";
 import { RegistrationIdentity } from "../database/RegistrationIdentity";
@@ -34,6 +46,8 @@ export interface EventApplication {
   answers: EventAnswers;
   formRevision: number;
   acceptedTerms: boolean;
+  // Supplied only by a review flow that explicitly includes this disclosure.
+  draftDisclosureVersion?: number;
   minecraftUsername?: string;
   // Bound to the verified identity displayed when the form was opened.
   expectedMinecraftUUID?: string;
@@ -124,43 +138,16 @@ export function validateEventAnswers(
   }
 }
 
-type EventTransaction = Parameters<
-  Parameters<typeof prismaClient.$transaction>[0]
->[0];
-
 export class EventService {
-  constructor(private readonly db = prismaClient) {}
-  private async transaction<T>(
-    operation: (tx: EventTransaction) => Promise<T>
-  ): Promise<T> {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        return await this.db.$transaction(operation);
-      } catch (error) {
-        const code = (error as { code?: string }).code;
-        if (
-          attempt >= 4 ||
-          !["P2034", "P2002", "EVENT_CONFLICT"].includes(code ?? "")
-        )
-          throw error;
-      }
-    }
+  constructor(private readonly database?: typeof prismaClient) {}
+
+  private get db() {
+    return this.database ?? prismaClient;
   }
-  private async lock(tx: EventTransaction, guildId: string, eventId: string) {
-    const event = await tx.standaloneEvent.findFirst({
-      where: { id: eventId, guildId },
-    });
-    if (!event) throw new Error("Event not found in this server.");
-    const result = await tx.standaloneEvent.updateMany({
-      where: { id: event.id, revision: event.revision },
-      data: { revision: { increment: 1 } },
-    });
-    if (result.count !== 1)
-      throw Object.assign(new Error("Event changed; retry."), {
-        code: "EVENT_CONFLICT",
-      });
-    return event;
+  private transaction<T>(operation: (tx: EventTransaction) => Promise<T>) {
+    return eventTransaction(this.db, operation);
   }
+  private lock = lockEvent;
   async create(guildId: string, createdBy: string, input: EventInput) {
     this.validateMetadata(input);
     return this.db.standaloneEvent.create({
@@ -278,6 +265,7 @@ export class EventService {
           "Questions can only be edited in a draft or closed event. Use /event close first."
         );
       if (event.state === "CLOSED") {
+        await assertNoActiveEventDraft(tx, eventId);
         // A closed event can still receive reserve applications. Keep existing
         // confirmed/reserve responses valid when its questions are revised.
         const signups = await tx.eventSignup.findMany({
@@ -342,6 +330,7 @@ export class EventService {
       const event = await this.lock(tx, guildId, eventId);
       if (!["OPEN", "CLOSED"].includes(event.state))
         throw new Error("This event is not active.");
+      if (state === "FINISHED") await assertEventTeamsReadyToFinish(tx, event);
       const result = await tx.standaloneEvent.update({
         where: { id: eventId },
         data: {
@@ -349,7 +338,7 @@ export class EventService {
           ...(state === "FINISHED" ? { finishedAt: new Date() } : {}),
         },
       });
-      if (state === "FINISHED")
+      if (state === "FINISHED") {
         await tx.eventSignup.updateMany({
           where: { eventId },
           data: {
@@ -358,7 +347,16 @@ export class EventService {
             promotionPending: false,
           },
         });
-      else await this.promote(tx, result);
+        const memberships = await tx.eventTeamMembership.findMany({
+          where: { eventId },
+          select: { signupId: true },
+        });
+        await queueTeamRoleSync(
+          tx,
+          eventId,
+          memberships.map((m) => m.signupId)
+        );
+      } else await this.promote(tx, result);
       return result;
     });
   }
@@ -499,6 +497,37 @@ export class EventService {
         },
       });
   }
+  /** Explicit organiser promotion; bypass the queue and deadline, not capacity. */
+  async promoteReserve(guildId: string, eventId: string, userId: string) {
+    return this.transaction(async (tx) => {
+      const event = await this.lock(tx, guildId, eventId);
+      if (!["OPEN", "CLOSED"].includes(event.state))
+        throw new Error("Only active events can promote reserves.");
+      const signup = await tx.eventSignup.findUnique({
+        where: { eventId_discordUserId: { eventId, discordUserId: userId } },
+      });
+      if (signup?.status !== "RESERVE")
+        throw new Error("That player does not have a reserve sign-up.");
+      if (
+        event.capacity !== null &&
+        (await tx.eventSignup.count({
+          where: { eventId, status: "CONFIRMED" },
+        })) >= event.capacity
+      )
+        throw new Error("Event capacity is full. Increase it before promoting.");
+      return tx.eventSignup.update({
+        where: { id: signup.id },
+        data: {
+          status: "CONFIRMED",
+          confirmedAt: new Date(),
+          roleSyncPending: true,
+          roleSyncToken: randomUUID(),
+          promotionPending: true,
+          promotionToken: randomUUID(),
+        },
+      });
+    });
+  }
   async signup(
     guildId: string,
     eventId: string,
@@ -526,6 +555,11 @@ export class EventService {
           throw new Error(
             "Review the current form and explicitly accept the terms."
           );
+        if (
+          application.draftDisclosureVersion !== undefined &&
+          application.draftDisclosureVersion !== EVENT_DRAFT_DISCLOSURE_VERSION
+        )
+          throw new Error("Review and accept the current event draft disclosure.");
         validateEventAnswers(eventQuestions(event), application.answers);
         const owner = await tx.player.findFirst({
           where: {
@@ -602,6 +636,9 @@ export class EventService {
           answers: application.answers as Prisma.InputJsonValue,
           acceptedFormRevision: event.formRevision,
           acceptedTermsAt: now,
+          // A replacement submission without explicit disclosure acceptance is
+          // not authorised for publication, even if an earlier one was.
+          draftDisclosureVersion: application.draftDisclosureVersion ?? null,
           status,
           ...(old && old.status !== "WITHDRAWN"
             ? {}
@@ -632,6 +669,7 @@ export class EventService {
       });
       if (!signup || signup.status === "WITHDRAWN")
         throw new Error("You do not have an active sign-up.");
+      await withdrawFromEventDraftLocked(tx, event, signup.id);
       const result = await tx.eventSignup.update({
         where: { id: signup.id },
         data: {

@@ -8,6 +8,7 @@ import { CurrentGameManager } from "../CurrentGameManager";
 import { GameRecoveryCoordinator } from "../ActiveGameRecovery";
 import { MatchRecoveryGate } from "../MatchRecoveryGate";
 import { GuildMembership } from "../GuildMembership";
+import { normalPickingBlockReason } from "../EventPickingOwnership";
 import { ScenarioRegistry, scenarioRegistry } from "./ScenarioRegistry";
 import type { ScenarioRuntimeSession } from "./ScenarioRuntimeSession";
 import {
@@ -743,6 +744,10 @@ export class ScenarioCoordinator {
         throw new Error("Scenario stage belongs to an obsolete match or review.");
       const reason = this.triggerPrerequisite(policy);
       if (reason) throw new Error(reason);
+      if (policy.type === "on_draft_start") {
+        const blocked = await normalPickingBlockReason(guild?.id);
+        if (blocked) throw new Error(blocked);
+      }
       if (guild && TeamCommand.instance) {
         await GuildMembership.reconcile(guild, TeamCommand.instance);
         const afterReconcile = this.triggerPrerequisite(policy);

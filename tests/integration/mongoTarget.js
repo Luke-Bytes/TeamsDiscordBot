@@ -52,7 +52,22 @@ function isolatedUrl(source, namespace, authSource) {
   return result;
 }
 
+// Named partitions are opt-in and complementary. Never treat a partition
+// as the default complete suite, or combine it with exploratory experiments.
+function integrationSuite(env) {
+  const partition = env.TEAMS_IT_PARTITION || "full";
+  if (!["full", "core", "event-teams"].includes(partition))
+    throw new Error("Unknown integration partition");
+  if (env.TEAMS_IT_EXPLORATORY === "1") {
+    if (partition !== "full")
+      throw new Error("Exploratory tests cannot use a partition");
+    return "exploratory";
+  }
+  return partition;
+}
+
 module.exports = {
+  integrationSuite,
   createNamespace,
   isIsolatedName,
   isExactTarget,

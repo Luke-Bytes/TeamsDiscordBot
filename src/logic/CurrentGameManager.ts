@@ -10,6 +10,7 @@ import { AutoCaptainSelector } from "./AutoCaptainSelector";
 import { Scheduler } from "../util/SchedulerUtil";
 import CaptainPlanDMManager from "./CaptainPlanDMManager";
 import { GameRecoveryCoordinator } from "./ActiveGameRecovery";
+import { normalPickingCleanupChannels } from "./EventPickingOwnership";
 
 export class CurrentGameManager {
   private static currentGame?: GameInstance;
@@ -111,7 +112,7 @@ export class CurrentGameManager {
     const chatChannelIds = [config.channels.gameFeed];
     gameFeed.removeAllFeedMessages();
     try {
-      await DiscordUtil.cleanUpAllChannelMessages(guild, chatChannelIds);
+      await DiscordUtil.cleanUpAllChannelMessages(guild, await normalPickingCleanupChannels(guild.id, chatChannelIds, config.channels.teamPickingChat));
     } catch (error) {
       console.error("Failed to clean up messages:", error);
     }
@@ -394,7 +395,7 @@ export class CurrentGameManager {
           // A scenario-owned draft may still use ordinary captain selection,
           // but must launch its own draft entry point instead of a snake draft.
           if (draftBlock && game.getCaptainOfTeam("RED") && game.getCaptainOfTeam("BLUE")) {
-            await game.scenarios.activateType("on_draft_start", guild);
+            await this.attemptAutoStartDraft(guild);
             return;
           }
           const redCap = game.getCaptainOfTeam("RED");
@@ -453,7 +454,8 @@ export class CurrentGameManager {
     const teamCommand = TeamCommand.instance;
     if (!teamCommand || teamCommand.isTeamPickingSessionActive()) return;
     if (game.scenarios.automationBlock("draft")) {
-      if (game.scenarios.definition?.triggers?.some((t) => t.type === "on_draft_start"))
+      if (game.scenarios.definition?.triggers?.some((t) => t.type === "on_draft_start") &&
+          await teamCommand.runRosterOperation(() => teamCommand.allowAutomaticPicking(guild, token)))
         await game.scenarios.activateType("on_draft_start", guild);
       return;
     }
@@ -471,6 +473,7 @@ export class CurrentGameManager {
     const redCap = game.getCaptainOfTeam("RED");
     const blueCap = game.getCaptainOfTeam("BLUE");
     if (!redCap || !blueCap) return;
+    if (!(await teamCommand.runRosterOperation(() => teamCommand.allowAutomaticPicking(guild, token)))) return;
 
     const startDraft = async () => {
       try {
@@ -552,6 +555,7 @@ export class CurrentGameManager {
             teamCommand.isTeamPickingSessionActive() || game.scenarios.automationBlock("draft") || game.teamsDecidedBy ||
             game.getPlayersOfTeam("UNDECIDED").length % 2 === 0 ||
             !game.getPlayers().some((p) => p.discordSnowflake === removalId)) return false;
+        if (!(await teamCommand.allowAutomaticPicking(guild, token))) return false;
         await currentGame.removePlayerByDiscordId(removalId);
         return true;
       });

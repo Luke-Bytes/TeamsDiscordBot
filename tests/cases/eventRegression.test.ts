@@ -6,6 +6,27 @@ import EventCommand from "../../src/commands/EventCommand";
 import { MessageFlags } from "discord.js";
 import { PermissionsUtil } from "../../src/util/PermissionsUtil";
 import { ConfigManager } from "../../src/ConfigManager";
+import { EVENT_DRAFT_DISCLOSURE_NOTICE, EVENT_DRAFT_DISCLOSURE_VERSION, hasCurrentEventDraftDisclosure } from "../../src/logic/EventDraftDisclosure";
+import { eventTeamService } from "../../src/logic/EventTeamService";
+import { eventTeamDiscordSync } from "../../src/logic/EventTeamDiscordSync";
+
+test("event and sign command builders serialize within Discord option limits", () => {
+  function inspect(options: readonly { name: string; options?: readonly unknown[] }[]) {
+    assert(options.length <= 25, "Discord allows at most 25 options per level");
+    assertEqual(new Set(options.map((option) => option.name)).size, options.length, "Sibling names must be unique");
+    for (const option of options) {
+      assert(option.name.length <= 32, "Discord option name length");
+      if (option.options)
+        inspect(option.options as Parameters<typeof inspect>[0]);
+    }
+  }
+  const event = new EventCommand().data.toJSON();
+  const sign = new SignCommand().data.toJSON();
+  assertEqual(event.name, "event", "Event command name");
+  assertEqual(sign.name, "sign", "Sign command name");
+  inspect(event.options ?? []);
+  inspect(sign.options ?? []);
+});
 
 test("closed event withdrawal promotes FIFO reserves; finishing retains history and prevents changes", async () => {
   const event: any = {
@@ -50,6 +71,12 @@ test("closed event withdrawal promotes FIFO reserves; finishing retains history 
         return { count: 1 };
       },
       update: async ({ data }: any) => Object.assign(event, data),
+    },
+    eventDraft: { findUnique: async () => null },
+    eventTeam: { count: async () => 0 },
+    eventTeamMembership: {
+      deleteMany: async () => ({ count: 0 }),
+      findMany: async () => [],
     },
     eventSignup: {
       findUnique: async ({ where }: any) =>
@@ -117,10 +144,12 @@ test("closed event withdrawal promotes FIFO reserves; finishing retains history 
 test("event export is channel-visible and neutralises CSV formulas in headers and answers", async () => {
   const oldGet = eventService.get;
   const oldRoster = eventService.roster;
+  const oldList = eventTeamService.list;
   const oldAuth = PermissionsUtil.isUserAuthorised;
   const calls: { method: string; payload: any }[] = [];
   try {
     PermissionsUtil.isUserAuthorised = async () => true;
+    eventTeamService.list = async () => [];
     eventService.get = async () => ({
       id: "event", guildId: "guild",
       questions: [{ id: "q", label: "=HEADER()", type: "SHORT_TEXT", required: true }],
@@ -147,6 +176,7 @@ test("event export is channel-visible and neutralises CSV formulas in headers an
   } finally {
     eventService.get = oldGet;
     eventService.roster = oldRoster;
+    eventTeamService.list = oldList;
     PermissionsUtil.isUserAuthorised = oldAuth;
   }
 });
@@ -154,6 +184,7 @@ test("event export is channel-visible and neutralises CSV formulas in headers an
 test("organiser event views and continuation pages are channel-visible", async () => {
   const oldGet = eventService.get;
   const oldRoster = eventService.roster;
+  const oldList = eventTeamService.list;
   const oldAuth = PermissionsUtil.isUserAuthorised;
   const answer = "A".repeat(2000);
   const command = new EventCommand();
@@ -178,6 +209,7 @@ test("organiser event views and continuation pages are channel-visible", async (
   };
   try {
     PermissionsUtil.isUserAuthorised = async () => true;
+    eventTeamService.list = async () => [];
     eventService.get = async () => ({
       id: "event",
       title: "Cup",
@@ -222,7 +254,91 @@ test("organiser event views and continuation pages are channel-visible", async (
   } finally {
     eventService.get = oldGet;
     eventService.roster = oldRoster;
+    eventTeamService.list = oldList;
     PermissionsUtil.isUserAuthorised = oldAuth;
+  }
+});
+
+test("private sign review explicitly accepts publication notice and private view shows own team", async () => {
+  const config = ConfigManager.getConfig();
+  const oldChannel = config.channels.eventSignUps;
+  const oldRole = config.roles.eventParticipantRole;
+  const originals = { get: eventService.get, roster: eventService.roster, identity: eventService.identity, signup: eventService.signup, withdraw: eventService.withdraw };
+  const oldList = eventTeamService.list;
+  const oldSync = eventTeamDiscordSync.sync;
+  const event: any = { id: "event", title: "Cup", terms: "Rules", formRevision: 1, state: "OPEN", capacity: null, signupDeadline: null, questions: [] };
+  const row: any = { id: "signup", discordUserId: "owner", minecraftUsername: "Renamed", status: "CONFIRMED", answers: {}, updatedAt: new Date(1) };
+  let saved: any;
+  let syncs = 0;
+  let withdrawals = 0;
+  const makeInteraction = (action: string): any => {
+    const i: any = { guildId: "guild", channelId: "event-channel", user: { id: "owner" }, calls: [], options: { getSubcommand: () => action, getString: () => null } };
+    for (const method of ["reply", "editReply", "followUp", "deferReply", "update", "deferUpdate"])
+      i[method] = async (payload: any) => i.calls.push({ method, payload });
+    return i;
+  };
+  config.channels.eventSignUps = "event-channel";
+  config.roles.eventParticipantRole = "";
+  eventService.get = async () => ({ ...event });
+  eventService.roster = async () => [];
+  eventService.identity = async () => ({ uuid: "a".repeat(32), username: "Renamed" });
+  eventService.signup = async (_guild, _event, _user, app) => {
+    saved = app;
+    return row;
+  };
+  eventService.withdraw = async () => { withdrawals++; return row; };
+  eventTeamDiscordSync.sync = async () => { syncs++; return { complete: true } as any; };
+  eventTeamService.list = async () => [
+    { name: "Blue", memberships: [{ signupId: "signup", kind: "NON_PLAYING_CAPTAIN" }] },
+    { name: "Other private team", memberships: [{ signupId: "other", kind: "PLAYER" }] },
+  ] as any;
+  try {
+    const command = new SignCommand();
+    const start = makeInteraction("up");
+    await command.execute(start);
+    const review = start.calls.find((c: any) => c.method === "followUp").payload;
+    assert(review.content.includes(EVENT_DRAFT_DISCLOSURE_NOTICE), "Full notice visible in private review");
+    assertEqual(review.flags, MessageFlags.Ephemeral, "Review is private");
+    assert(!saved, "Opening form does not grant disclosure acceptance");
+    const submit = review.components.flatMap((r: any) => r.toJSON().components).find((b: any) => b.label === "Agree & submit");
+    assert(!submit.disabled, "Submission available on notice page");
+    const click = makeInteraction("up");
+    click.customId = submit.custom_id;
+    await command.handleButtonPress(click);
+    assertEqual(saved.draftDisclosureVersion, EVENT_DRAFT_DISCLOSURE_VERSION, "Explicit click passes current version");
+    assert(saved.acceptedTerms, "Terms still accepted");
+    assert(!click.calls.some((c: any) => c.method === "followUp" && String(c.payload?.content).includes(EVENT_DRAFT_DISCLOSURE_NOTICE)), "Notice never appears in public submission acknowledgement");
+
+    eventService.roster = async () => [row];
+    const edit = makeInteraction("edit");
+    await command.execute(edit);
+    const editReview = edit.calls.find((c: any) => c.method === "followUp").payload;
+    assert(editReview.content.includes(EVENT_DRAFT_DISCLOSURE_NOTICE), "Legacy edit displays disclosure");
+    const editClick = makeInteraction("edit");
+    editClick.customId = editReview.components.flatMap((r: any) => r.toJSON().components).find((b: any) => b.label === "Agree & submit").custom_id;
+    await command.handleButtonPress(editClick);
+    assert(saved.editing && saved.expectedSignupUpdatedAt === row.updatedAt && hasCurrentEventDraftDisclosure(saved), "Edit carries version and stale timestamp guard");
+
+    event.state = "FINISHED";
+    const view = makeInteraction("view");
+    await command.execute(view);
+    const privateView = view.calls.find((c: any) => c.method === "followUp").payload;
+    assertEqual(privateView.flags, MessageFlags.Ephemeral, "Historical view remains private");
+    assert(privateView.content.includes("Blue (Non-playing captain)") && privateView.content.includes("Renamed"), "Own historical assignment and name shown");
+    assert(!privateView.content.includes("Other private team"), "Other team not disclosed");
+    assert(!view.calls.find((c: any) => c.method === "editReply").payload.content.includes("Blue"), "Public acknowledgement contains no team");
+    event.state = "OPEN";
+    const withdraw = makeInteraction("withdraw");
+    await command.execute(withdraw);
+    assertEqual(withdrawals, 1, "Withdrawal committed");
+    assertEqual(syncs, 3, "Create, edit and withdrawal all invoke team reconciliation");
+    assert(!hasCurrentEventDraftDisclosure({}) && !hasCurrentEventDraftDisclosure({ draftDisclosureVersion: null }) && !hasCurrentEventDraftDisclosure({ draftDisclosureVersion: 999 }), "Unknown and legacy versions fail closed");
+  } finally {
+    Object.assign(eventService, originals);
+    eventTeamService.list = oldList;
+    eventTeamDiscordSync.sync = oldSync;
+    config.channels.eventSignUps = oldChannel;
+    config.roles.eventParticipantRole = oldRole;
   }
 });
 

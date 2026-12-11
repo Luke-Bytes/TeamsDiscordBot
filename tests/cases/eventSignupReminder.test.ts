@@ -97,7 +97,7 @@ test("event remind scans current event history and pings only unfinished applica
       },
     },
     client: { user: { id: "bot" } },
-    options: { getSubcommand: () => "remind" },
+    options: { getSubcommand: () => "remind", getSubcommandGroup: () => null },
     deferReply: async () => {},
     editReply: async (payload: any) => replies.push(payload),
     followUp: async (payload: any) => replies.push(payload),

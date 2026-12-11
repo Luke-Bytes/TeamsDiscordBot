@@ -3,13 +3,22 @@
 The normal test runner remains offline. Live MongoDB integration tests are
 explicit opt-in and are not included in the fast or default validation pipeline.
 
-| Command | Purpose |
-| --- | --- |
-| `npm run tests` | Offline unit and regression suite; no Atlas dependency. |
-| `npm run tests:integration` | Real MongoDB/Prisma integration suite and representative query plans. |
-| `TEAMS_IT_EXPLORATORY=1 npm run tests:integration` | Separate bounded seeded experiments and larger query plans (POSIX shell). |
-| `npm run typecheck` | TypeScript checks, including integration tests. |
-| `npm run build` | Generate the Prisma client and build the bot. |
+| Command                                                    | Purpose                                                                                            |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `npm run tests`                                            | Offline unit and regression suite; no Atlas dependency.                                            |
+| `npm run tests:integration`                                | Real MongoDB/Prisma integration suite and representative query plans.                              |
+| `TEAMS_IT_PARTITION=core npm run tests:integration`        | All regular integration cases except the standalone team/draft-specific modules, plus query plans. |
+| `TEAMS_IT_PARTITION=event-teams npm run tests:integration` | Standalone team, draft and team-Discord integration modules.                                       |
+| `TEAMS_IT_EXPLORATORY=1 npm run tests:integration`         | Separate bounded seeded experiments and larger query plans (POSIX shell).                          |
+| `npm run typecheck`                                        | TypeScript checks, including integration tests.                                                    |
+| `npm run build`                                            | Generate the Prisma client and build the bot.                                                      |
+
+The two explicit partitions together execute all regular integration cases,
+with the database probe repeated in separate isolated namespaces. Both must
+pass to report complete partitioned coverage. The default command still runs
+the entire suite in one namespace. Partitions are useful when the bounded
+worker time limit cannot accommodate a full run; they cannot be combined with
+the exploratory mode.
 
 Install the project's dependencies and generate the Prisma client before running
 the live suite (the normal build generates it). The launcher loads the local
@@ -30,7 +39,7 @@ test output.
   namespace. No shared-database fallback exists. Credentials must permit
   creating collections/indexes and dropping the isolated database.
 - Schema setup applies the real Prisma schema with `prisma db push
-  --skip-generate`; it does not force reset or accept data loss.
+--skip-generate`; it does not force reset or accept data loss.
 - The isolated URL is installed before application imports; an exact-target
   guard rejects an incorrect worker URL. The backup URL and bot token are
   disabled. The worker blocks external HTTP(S), fetch and Node socket
@@ -46,7 +55,7 @@ test output.
   for manual inspection/removal by a database administrator. Later runs never
   reuse it; do not indiscriminately drop all namespaces.
 - Mongo driver preflight uses bounded selection, connection and socket
-  timeouts. Schema setup and worker execution have 60s and 210s wall-clock
+  timeouts. Schema setup and worker execution have 60s and 270s wall-clock
   limits respectively. The worker disconnects its Prisma clients and clears
   the season timers on completion. Raw subprocess diagnostics are suppressed
   to prevent leaking URLs or other sensitive configuration. A zero worker

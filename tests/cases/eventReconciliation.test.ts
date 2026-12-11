@@ -4,6 +4,7 @@ import { assert, assertEqual } from "../framework/assert";
 import { ConfigManager } from "../../src/ConfigManager";
 import { prismaClient } from "../../src/database/prismaClient";
 import { EventService, eventService } from "../../src/logic/EventService";
+import { eventTeamDiscordSync } from "../../src/logic/EventTeamDiscordSync";
 import {
   startEventDiscordSync,
   syncEventDiscord,
@@ -15,6 +16,7 @@ async function withSyncFixture(run: (f: any) => Promise<void>) {
   const originals = {
     eventSignup: db.eventSignup,
     eventGuildState: db.eventGuildState,
+    eventTeam: db.eventTeam,
     reconcile: eventService.reconcile,
   };
   const roles = ConfigManager.getConfig().roles;
@@ -81,6 +83,9 @@ async function withSyncFixture(run: (f: any) => Promise<void>) {
   eventService.reconcile = async () => {
     f.reconciles++;
   };
+  // Participant-only fixtures have no standalone teams; keep the shared
+  // scheduler entirely offline while exercising the original reconciliation.
+  db.eventTeam = { findMany: async () => [] };
   db.eventGuildState = {
     findUnique: async ({ where }: any) => ({
       currentEventId: where.guildId === "guild" ? f.current : "foreign",
@@ -173,6 +178,7 @@ async function withSyncFixture(run: (f: any) => Promise<void>) {
   } finally {
     db.eventSignup = originals.eventSignup;
     db.eventGuildState = originals.eventGuildState;
+    db.eventTeam = originals.eventTeam;
     eventService.reconcile = originals.reconcile;
     roles.eventParticipantRole = oldRole;
   }
@@ -466,4 +472,36 @@ test("idle event reconciliation avoids writes and rechecks capacity under lock",
   changeBeforeLock = false;
   await service.reconcile("guild");
   assertEqual(promotions, 1, "eligible reserve is promoted");
+});
+
+test("event team scheduler and rejoin run without a participant role", async () => {
+  await withSyncFixture(async (f) => {
+    ConfigManager.getConfig().roles.eventParticipantRole = undefined;
+    const db = prismaClient as any;
+    const originalUpdate = db.eventSignup.updateMany;
+    const originalSync = eventTeamDiscordSync.sync;
+    const queued: any[] = [];
+    const guilds: string[] = [];
+    db.eventSignup.updateMany = async (args: any) => {
+      queued.push(args);
+      return { count: 1 };
+    };
+    eventTeamDiscordSync.sync = async (_client, guildId) => {
+      guilds.push(guildId);
+      return { databaseConfirmed: null, complete: true, teams: [], pendingMemberships: 0, failures: [], uncertainOperations: [] };
+    };
+    try {
+      await syncEventDiscord(f.client, "guild");
+      await syncReturningEventMember(f.client, "guild", "a");
+      assertEqual(guilds.join(","), "guild,guild", "both paths reach team reconciliation");
+      assertEqual(queued.length, 1, "only team rejoin queued");
+      assert(!!queued[0].data.teamRoleSyncToken && !queued[0].data.roleSyncPending, "team token independent");
+      assertEqual(queued[0].where.event.guildId, "guild", "rejoin guild scoped");
+      assertEqual(queued[0].where.discordUserId, "a", "rejoin user scoped");
+      assertEqual(f.operations.length, 0, "no general participant-role mutations");
+    } finally {
+      db.eventSignup.updateMany = originalUpdate;
+      eventTeamDiscordSync.sync = originalSync;
+    }
+  });
 });

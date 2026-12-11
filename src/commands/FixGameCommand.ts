@@ -14,6 +14,7 @@ import { AnniClass } from "@prisma/client";
 import { Channels } from "../Channels";
 import { GameInstance } from "../database/GameInstance";
 import { GameRecoveryCoordinator } from "../logic/ActiveGameRecovery";
+import { normalPickingBlockReason } from "../logic/EventPickingOwnership";
 import { formatGameDiagnostics } from "../logic/GameDiagnostics";
 import {
   applyRepair,
@@ -393,6 +394,8 @@ export default class FixGameCommand implements Command {
           // The counted queue owns the pick and all its asynchronous presentation.
           result = await GameRecoveryCoordinator.runIdleRepair(() =>
             this.teamCommand.runRosterOperation(async () => {
+              const blocked = await normalPickingBlockReason(interaction.guildId ?? undefined);
+              if (blocked) throw new Error(blocked);
               const game = verify();
               const change = describeRepair(game, this.teamCommand, repair);
               const session = this.teamCommand
@@ -402,6 +405,16 @@ export default class FixGameCommand implements Command {
               return warning
                 ? `Applied with warning: ${warning}`
                 : `Applied: ${change}`;
+            })
+          );
+        } else if (repair.kind === "resume" || repair.kind === "set-turn") {
+          result = await GameRecoveryCoordinator.runIdleRepair(() =>
+            this.teamCommand.runRosterOperation(async () => {
+              const blocked = await normalPickingBlockReason(interaction.guildId ?? undefined);
+              if (blocked) throw new Error(blocked);
+              const change = applyRepair(verify(), this.teamCommand, repair);
+              changed = true;
+              return `Applied: ${change}`;
             })
           );
         } else {

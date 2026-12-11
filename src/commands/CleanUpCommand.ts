@@ -11,6 +11,7 @@ import {
 import { Command } from "../commands/CommandInterface.js";
 import { cleanUpAfterGame } from "../logic/GameEndCleanUp.js";
 import { PermissionsUtil } from "../util/PermissionsUtil";
+import TeamCommand from "./TeamCommand";
 
 export default class CleanupCommand implements Command {
   name = "cleanup";
@@ -71,7 +72,10 @@ export default class CleanupCommand implements Command {
           return;
         }
 
-        await cleanUpAfterGame(guild);
+        // Match shutdown and force cleanup must share admission with event acquisition.
+        if (TeamCommand.instance)
+          await TeamCommand.instance.runRosterOperation(() => cleanUpAfterGame(guild));
+        else await cleanUpAfterGame(guild);
 
         await interaction.followUp({
           content: "✅ Cleanup completed successfully.",

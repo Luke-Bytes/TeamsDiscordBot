@@ -30,6 +30,8 @@ import { ScenarioDraftSession, ScenarioDraftMode } from "../logic/scenarios/draf
 import { ScenarioTeamProposal } from "../logic/scenarios/ScenarioTypes";
 import { bestEffortPresentation, discordErrorCode, fetchGuildMember, fetchGuildMembers } from "../util/DiscordFailures";
 import { syncTeamRole } from "../util/TeamRoleSync";
+import { eventDraftService, StartEventDraft } from "../logic/EventDraftService";
+import { isEventPickingChannelCandidate, normalPickingBlockReason, rememberEventPickingChannel, routeEventPickingMessage } from "../logic/EventPickingOwnership";
 
 export default class TeamCommand implements Command {
   static instance?: TeamCommand;
@@ -48,6 +50,7 @@ export default class TeamCommand implements Command {
 
   teamPickingSession?: TeamPickingSession;
   private serialTail: Promise<void> = Promise.resolve();
+  private automaticPickingNotice?: { token: string; reason: string };
 
   private async serialise<T>(task: () => Promise<T>): Promise<T> {
     // Register before waiting on the existing queue: capture must not overlook waiters.
@@ -70,6 +73,38 @@ export default class TeamCommand implements Command {
 
   async runRosterOperation<T>(task: () => Promise<T>): Promise<T> {
     return this.serialise(task);
+  }
+
+  /** The only Discord-facing event acquisition path. Normal roster queue first, then event transaction. */
+  async startEventDraft(input: StartEventDraft) {
+    return this.serialise(async () => {
+      if (this.isTeamPickingSessionActive())
+        throw new Error("Cancel or finish the active Friendly War team-picking session first.");
+      const view = await eventDraftService.startDraft(input, async (channelId) => {
+        const channel = Channels.teamPicking;
+        return channel?.id === channelId ? channel.guild.id : null;
+      });
+      rememberEventPickingChannel(input.guildId, view);
+      return view;
+    });
+  }
+
+  async allowAutomaticPicking(guild: Guild, token: string): Promise<boolean> {
+    const reason = await normalPickingBlockReason(guild.id);
+    if (!reason) {
+      this.automaticPickingNotice = undefined;
+      return true;
+    }
+    if (this.automaticPickingNotice?.token !== token || this.automaticPickingNotice.reason !== reason) {
+      this.automaticPickingNotice = { token, reason };
+      await bestEffortPresentation("draft.ownership.blocked", () => DiscordUtil.sendMessage("gameFeed", `⚠️ Automatic team picking skipped: ${reason}`));
+    }
+    return false;
+  }
+
+  async routeEventPickingMessage(message: Message<boolean>): Promise<boolean> {
+    if (!isEventPickingChannelCandidate(message)) return false;
+    return this.serialise(() => routeEventPickingMessage(message));
   }
 
   private async initializeSession(
@@ -97,6 +132,7 @@ export default class TeamCommand implements Command {
       if (game.getLifecycleToken() !== token || !game.announced || game.isFinished || game.getGameStartStatus() !== "idle" ||
           game.teamsDecidedBy || this.teamPickingSession || game.scenarios.automationBlock("draft")) return false;
 
+      if (!(await this.allowAutomaticPicking(guild, token))) return false;
       try {
         await GuildMembership.reconcile(guild, this);
       } catch (error) {
@@ -137,6 +173,8 @@ export default class TeamCommand implements Command {
     if (game.scenarios.selectedId !== expected || game.scenarios.phase !== "collecting" ||
         this.isTeamPickingSessionActive() || game.teamsDecidedBy)
       throw new Error("Scenario draft cannot start in this phase or while another session is active.");
+    const blocked = await normalPickingBlockReason();
+    if (blocked) throw new Error(blocked);
     game.scenarios.assertCapturedRoster("draft");
     const session = new ScenarioDraftSession(mode);
     this.teamPickingSession = session;
@@ -162,6 +200,8 @@ export default class TeamCommand implements Command {
         throw new Error("That scenario proposal has changed.");
       if (this.isTeamPickingSessionActive() || game.teamsDecidedBy)
         throw new Error("Another team-selection session already exists.");
+      const blocked = await normalPickingBlockReason(guild.id);
+      if (blocked) throw new Error(blocked);
       await GuildMembership.reconcile(guild, this);
       if (game.getLifecycleToken() !== token || game.scenarios.phase !== "ready" || game.scenarios.controlRevision !== revision)
         throw new Error("Scenario or roster changed before preview; recalculate teams.");
@@ -245,8 +285,11 @@ export default class TeamCommand implements Command {
     });
   }
 
-  async handleTeamPickingMessage(message: Message<boolean>): Promise<void> {
+  async handleTeamPickingMessage(message: Message<boolean>, eventAlreadyChecked = false): Promise<void> {
     await this.serialise(async () => {
+      // A message that already passed ordinary routing must not become a pick
+      // for a newly acquired event. Recheck only to suppress normal handling.
+      if (await routeEventPickingMessage(message, !eventAlreadyChecked)) return;
       const session = this.teamPickingSession;
       if (session?.getState() === "inProgress") {
         await session.handleMessage(message);
@@ -256,7 +299,7 @@ export default class TeamCommand implements Command {
 
   async execute(interaction: ChatInputCommandInteraction): Promise<void> {
     const subcommand = interaction.options.getSubcommand();
-    if (["generate", "reset", "scenario-fallback"].includes(subcommand)) {
+    if (["generate", "reset", "scenario-fallback", "cancel"].includes(subcommand)) {
       await interaction.deferReply();
       await this.serialise(() => this.executeUnlocked(interaction));
     } else {
@@ -365,11 +408,16 @@ export default class TeamCommand implements Command {
             );
             return;
           }
-          if (this.teamPickingSession) this.teamPickingSession = undefined;
           if (!interaction.guild) {
             await DiscordUtil.reply(interaction, "This command requires a guild.");
             return;
           }
+          const blocked = await normalPickingBlockReason(interaction.guild.id);
+          if (blocked) {
+            await DiscordUtil.reply(interaction, blocked);
+            return;
+          }
+          if (this.teamPickingSession) this.teamPickingSession = undefined;
           try {
             const departed = await GuildMembership.reconcile(interaction.guild, this);
             if (departed.length) console.warn(`Removed ${departed.length} absent players before generation`);

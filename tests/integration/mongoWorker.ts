@@ -11,6 +11,7 @@ import {
 import { GameInstance } from "../../src/database/GameInstance";
 import { SeasonService } from "../../src/database/SeasonService";
 import { inspectQueryPlans } from "./mongoPlans";
+import { integrationSuite } from "./mongoTarget";
 
 // Connectivity and transaction support must be established before any fixture tests.
 async function databaseProbe() {
@@ -103,6 +104,19 @@ async function databaseProbe() {
         ],
       ],
       [
+        "EventTeam",
+        [
+          ["eventId", "nameKey"],
+          ["eventId", "deletedAt"],
+        ],
+      ],
+      [
+        "EventTeamMembership",
+        [["eventId", "signupId"], ["teamId"], ["eventId", "draftRunId"]],
+      ],
+      ["EventDraft", [["eventId"], ["runId"]]],
+      ["EventGuildState", [["guildId"]]],
+      [
         "SeasonAnnouncement",
         [
           ["seasonId", "kind", "blockIndex"],
@@ -110,18 +124,27 @@ async function databaseProbe() {
         ],
       ],
     ];
+    const eventUniqueKeys = new Set([
+      "EventTeam.eventId.nameKey",
+      "EventTeamMembership.eventId.signupId",
+      "EventDraft.eventId",
+      "EventDraft.runId",
+      "EventGuildState.guildId",
+    ]);
     for (const [collection, keys] of expected) {
       const raw = await db.$runCommandRaw({ listIndexes: collection });
       const indexes = (
         raw.cursor as unknown as {
-          firstBatch: { key: Record<string, unknown> }[];
+          firstBatch: { key: Record<string, unknown>; unique?: boolean }[];
         }
       ).firstBatch;
       for (const key of keys)
         check(
           indexes.some(
             (index) =>
-              JSON.stringify(Object.keys(index.key)) === JSON.stringify(key)
+              JSON.stringify(Object.keys(index.key)) === JSON.stringify(key) &&
+              (!eventUniqueKeys.has(collection + "." + key.join(".")) ||
+                index.unique === true)
           ),
           "Missing expected index " + collection + "." + key.join(".")
         );
@@ -135,6 +158,10 @@ async function databaseProbe() {
 import "./mongoIdentity.test";
 import "./mongoRegistrationCommands.test";
 import "./mongoEvents.test";
+import "./mongoEventTeams.test";
+import "./mongoEventDrafts.test";
+import "./mongoEventTeamDiscord.test";
+import "./mongoEventCommandWorkflow.test";
 import "./mongoMatches.test";
 import "./mongoCleanup.test";
 import "./mongoSeasons.test";
@@ -147,10 +174,19 @@ import "./mongoAnnouncementAck.test";
 import "./mongoRepairedMatch.test";
 import { registerExploratoryTests } from "./mongoExploratory";
 
-const exploratory = process.env.TEAMS_IT_EXPLORATORY === "1";
-if (exploratory) {
+const suite = integrationSuite(process.env);
+if (suite === "exploratory") {
   cases.length = 0;
   registerExploratoryTests();
+} else if (suite !== "full") {
+  const selected = cases.filter(
+    (entry) => !!entry.eventTeam === (suite === "event-teams")
+  );
+  check(
+    selected.length > 0 && selected.length < cases.length,
+    "Integration partitions must be nonempty and complementary"
+  );
+  cases.splice(0, cases.length, ...selected);
 }
 
 cases.unshift({
@@ -190,8 +226,12 @@ async function main() {
         break;
       }
     }
-    if (passed === cases.length && !exploratory) await inspectQueryPlans();
-    check(networkViolations() === 0, "Unexpected external network call during query plans");
+    if (passed === cases.length && (suite === "full" || suite === "core"))
+      await inspectQueryPlans();
+    check(
+      networkViolations() === 0,
+      "Unexpected external network call during query plans"
+    );
   } finally {
     GameInstance.getInstance().reset();
     // No maintenance is started, but rollover can schedule a deadline.

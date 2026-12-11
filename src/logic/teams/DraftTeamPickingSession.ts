@@ -13,6 +13,7 @@ import {
   TeamPickingSessionState,
 } from "./TeamPickingSession";
 import { Channels } from "../../Channels";
+import { isEventDraftMessage } from "../EventPickingOwnership";
 import { CurrentGameManager } from "../CurrentGameManager";
 import { PlayerInstance } from "../../database/PlayerInstance";
 import { Team } from "@prisma/client";
@@ -528,7 +529,7 @@ export class DraftTeamPickingSession extends TeamPickingSession {
     await bestEffortPresentation("draft.turn", async () => {
     const messages = await teamPickingChannel.messages.fetch({ limit: 10 });
     const lastTurnMessage = messages.find((msg) =>
-      msg.content.includes("It's your turn to choose!")
+      !isEventDraftMessage(msg) && msg.content.includes("It's your turn to choose!")
     );
 
     if (lastTurnMessage) {
@@ -910,7 +911,7 @@ export class DraftTeamPickingSession extends TeamPickingSession {
     if (this.state !== "inProgress") return;
     const messages = await message.channel.messages.fetch({ limit: 10 });
     const invalidMessages = messages.filter(
-      (msg) => msg.author.bot && msg.content.includes("Invalid player pick:")
+      (msg) => msg.author.bot && !isEventDraftMessage(msg) && msg.content.includes("Invalid player pick:")
     );
 
     await Promise.all(
