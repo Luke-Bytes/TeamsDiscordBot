@@ -36,7 +36,11 @@ test("game feed publishes only changes, retries failed edits, recreates deleted 
     messages: {
       fetch: async (options: any) => {
         fetchCount++;
-        assertEqual(options.force, true, "Do not trust cached message existence");
+        assertEqual(
+          options.force,
+          true,
+          "Do not trust cached message existence"
+        );
         if (fetchFailure) throw { code: fetchFailure };
         if (deleted) throw { code: 10008 };
         return { embeds: published ? [published] : [] };
@@ -59,7 +63,9 @@ test("game feed publishes only changes, retries failed edits, recreates deleted 
     },
   };
   try {
-    gameFeed.addFeedMessage(channel, "roster", async () => new EmbedBuilder().setTitle(title));
+    gameFeed.addFeedMessage(channel, "roster", async () =>
+      new EmbedBuilder().setTitle(title)
+    );
     await gameFeed.startFeed(channel);
     assertEqual(sendCount, 1, "Initial message is sent once");
     tick!();
@@ -89,7 +95,11 @@ test("game feed publishes only changes, retries failed edits, recreates deleted 
       fetchFailure = failure;
       tick!();
       await flush();
-      assertEqual(sendCount, 1, "Transient lookup failure cannot cause duplicate send");
+      assertEqual(
+        sendCount,
+        1,
+        "Transient lookup failure cannot cause duplicate send"
+      );
     }
     fetchFailure = undefined;
     deleted = true;
@@ -104,15 +114,23 @@ test("game feed publishes only changes, retries failed edits, recreates deleted 
     title = "changed while deleted";
     tick!();
     await flush();
-    assertEqual(sendCount, 3, "Unknown Message during direct edit is recovered");
+    assertEqual(
+      sendCount,
+      3,
+      "Unknown Message during direct edit is recovered"
+    );
 
     gameFeed.removeFeedMessage(channel, "roster");
-    gameFeed.addFeedMessage(channel, "roster", async () => new EmbedBuilder().setTitle(title));
+    gameFeed.addFeedMessage(channel, "roster", async () =>
+      new EmbedBuilder().setTitle(title)
+    );
     tick!();
     await flush();
     assertEqual(sendCount, 4, "Removing and readding resets cached identity");
     gameFeed.stopFeed(channel);
-    gameFeed.addFeedMessage(channel, "roster", async () => new EmbedBuilder().setTitle(title));
+    gameFeed.addFeedMessage(channel, "roster", async () =>
+      new EmbedBuilder().setTitle(title)
+    );
     await gameFeed.startFeed(channel);
     assertEqual(sendCount, 5, "Stop clears the previous publication");
   } finally {
@@ -128,7 +146,10 @@ test("read-only diagnostics distinguish inactive, partial and started game state
   try {
     const inactive = formatGameDiagnostics(game);
     assert(inactive.includes("inactive"), "Inactive game shown");
-    assert(inactive.includes("Unknown (not queried"), "Persistence is not inferred");
+    assert(
+      inactive.includes("Unknown (not queried"),
+      "Persistence is not inferred"
+    );
     const token = game.getLifecycleToken();
     game.announced = true;
     game.startTime = new Date("2030-01-02T20:00:00Z");
@@ -137,18 +158,33 @@ test("read-only diagnostics distinguish inactive, partial and started game state
     const partial = formatGameDiagnostics(game);
     assert(partial.includes("announced"), "Announcement visible");
     assert(partial.includes("RED 1, BLUE 0, UNDECIDED 1"), "Live team counts");
-    assert(partial.includes("RED assigned, BLUE missing"), "Missing captain clearly reported");
+    assert(
+      partial.includes("RED assigned, BLUE missing"),
+      "Missing captain clearly reported"
+    );
     assert(partial.includes(token), "Fallback lifecycle correlation ID shown");
-    assert(partial.includes("Unknown / not selected"), "Missing voting choices are explicit");
-    assert(game.getGameStartStatus() === "idle", "Reading diagnostics does not start the game");
+    assert(
+      partial.includes("Unknown / not selected"),
+      "Missing voting choices are explicit"
+    );
+    assert(
+      game.getGameStartStatus() === "idle",
+      "Reading diagnostics does not start the game"
+    );
     game.tryBeginGameStart();
-    assert(formatGameDiagnostics(game).includes("starting"), "Start in progress");
+    assert(
+      formatGameDiagnostics(game).includes("starting"),
+      "Start in progress"
+    );
     game.completeGameStart();
     assert(formatGameDiagnostics(game).includes("started"), "Started game");
     game.isFinished = true;
     assert(formatGameDiagnostics(game).includes("finished"), "Finished game");
     game.isRestarting = true;
-    assert(formatGameDiagnostics(game).includes("awaiting cleanup"), "Cleanup in progress");
+    assert(
+      formatGameDiagnostics(game).includes("awaiting cleanup"),
+      "Cleanup in progress"
+    );
   } finally {
     game.reset();
   }
@@ -165,17 +201,31 @@ test("/game diagnostics authorises organisers and responds ephemerally without c
       calls++;
       return false;
     };
-    const unauthorized = createChatInputInteraction("other", { subcommand: "diagnostics" }) as any;
+    const unauthorized = createChatInputInteraction("other", {
+      subcommand: "diagnostics",
+    }) as any;
     await command.execute(unauthorized);
     assertEqual(calls, 1, "Authorisation helper consulted");
-    assertEqual(unauthorized.replies.length, 0, "Denied caller receives no diagnostic data");
+    assertEqual(
+      unauthorized.replies.length,
+      0,
+      "Denied caller receives no diagnostic data"
+    );
     (PermissionsUtil as any).isUserAuthorised = async () => true;
-    const permitted = createChatInputInteraction("organiser", { subcommand: "diagnostics" }) as any;
+    const permitted = createChatInputInteraction("organiser", {
+      subcommand: "diagnostics",
+    }) as any;
     const token = game.getLifecycleToken();
     await command.execute(permitted);
     const reply = permitted.replies[0]?.payload;
-    assert(reply?.flags === MessageFlags.Ephemeral, "Diagnostics are ephemeral");
-    assert(String(reply?.content).includes("Game diagnostics"), "Snapshot returned");
+    assert(
+      reply?.flags === MessageFlags.Ephemeral,
+      "Diagnostics are ephemeral"
+    );
+    assert(
+      String(reply?.content).includes("Game diagnostics"),
+      "Snapshot returned"
+    );
     assertEqual(game.getLifecycleToken(), token, "No lifecycle mutation");
   } finally {
     (PermissionsUtil as any).isUserAuthorised = originalAuth;

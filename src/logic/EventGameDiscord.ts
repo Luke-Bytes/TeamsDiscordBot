@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "crypto";
 import {
-  EmbedBuilder,
+  type Embed,
   Guild,
   PermissionFlagsBits as P,
   REST,
@@ -32,80 +32,104 @@ import {
 import { EventRequestError } from "./EventRequestError";
 import { matchFormat } from "./EventGameRules";
 import { escapeText } from "../util/Utils";
+import { announcementEmbed } from "../util/AnnouncementEmbed";
 import { prismaClient } from "../database/prismaClient";
+import { gameRooms } from "./EventGameRoomState";
 
 export const CHECK = "✅";
-const marker = (g: EventGame, d: EventGameDelivery) =>
+const legacyMarker = (g: EventGame, d: EventGameDelivery) =>
   "EVENT_GAME:v1:" + g.id + ":" + d.teamId;
-const sideName = (s: EventGame["sides"][number]) =>
-  s.label + (s.colour ? " (" + s.colour + ")" : "");
-export function gameAnnouncement(g: EventGame, d: EventGameDelivery) {
-  const own = g.sides.find((s) => s.teams.some((t) => t.teamId === d.teamId));
-  const lines = g.sides.map((s) => {
-    const line =
-      sideName(s) + ": " + s.teams.map((t) => escapeText(t.name)).join(" + ");
-    return s.id === own?.id ? "**" + line + " — YOUR SIDE**" : line;
-  });
-  const allies =
-    own?.teams
-      .filter((t) => t.teamId !== d.teamId)
-      .map((t) => escapeText(t.name))
-      .join(", ") || "None";
-  const opponents = g.sides
-    .filter((s) => own && s.id !== own.id)
-    .flatMap((s) => s.teams.map((t) => escapeText(t.name)))
-    .join(", ");
-  const details = [
-    "**Time:** <t:" +
-      Math.floor(g.scheduledAt.getTime() / 1000) +
-      ":F> (<t:" +
-      Math.floor(g.scheduledAt.getTime() / 1000) +
-      ":R>)",
-    "**Map:** " + escapeText(g.map),
-    "**Settings:** " + escapeText(g.settings || "None specified"),
-    "**Format:** " + matchFormat(g.sides),
-    ...(g.playersNeeded != null
-      ? ["Team readiness target: " + g.playersNeeded]
-      : []),
-    ...(g.sidePlayersNeeded != null
-      ? ["Side readiness target: " + g.sidePlayersNeeded]
-      : []),
-    g.availabilityStatus === "OPEN"
-      ? "React with " +
-        CHECK +
-        " to register for this game. Remove your reaction if you can no longer play. Registration is not attendance."
-      : "Availability: " +
-        g.availabilityStatus +
-        ". Reactions no longer update the recorded availability.",
-    "Match status: " + g.status,
-  ];
-  const embed = new EmbedBuilder()
-    .setTitle(g.type + " • Game #" + g.number + (g.title ? " — " + escapeText(g.title) : ""))
-    .setFooter({ text: marker(g, d) });
-  const description = [
-    ...details,
-    ...(!g.sides.length
-      ? ["**Teams:** To be decided after availability is checked."]
-      : own
-        ? [...lines, "**Allies:** " + allies, "**Opponents:** " + opponents]
-        : ["**Your team is not currently selected to play.**", ...lines]),
-  ].join("\n");
-  if (description.length <= 4096) return embed.setDescription(description);
-  embed.setDescription(
-    [
-      ...details,
-      own
-        ? "Your team is on " + sideName(own) + ". All other teams on your side are allies; the remaining sides are opponents."
-        : g.sides.length ? "Your team is not currently selected to play." : "Teams to be decided.",
-    ].join("\n")
+
+// Keep an exact, stable delivery identity without exposing UUIDs in the text.
+// The title links back to the team channel; the fragment is an opaque token.
+const announcementUrl = (g: EventGame, d: EventGameDelivery, guildId: string) =>
+  `https://discord.com/channels/${guildId}/${d.channelId}#event-game-${createHash(
+    "sha256"
+  )
+    .update(g.id + "|" + d.teamId)
+    .digest("hex")}`;
+
+function matchesAnnouncement(
+  embed: Pick<Embed, "url" | "footer">,
+  g: EventGame,
+  d: EventGameDelivery,
+  guildId: string
+) {
+  return (
+    embed.url === announcementUrl(g, d, guildId) ||
+    embed.footer?.text === legacyMarker(g, d)
   );
+}
+
+const sideName = (s: EventGame["sides"][number]) =>
+  s.label + (s.colour ? " (" + s.colour.toLowerCase() + ")" : "");
+
+export function gameAnnouncement(
+  g: EventGame,
+  d: EventGameDelivery,
+  guildId: string
+) {
+  const own = g.sides.find((s) => s.teams.some((t) => t.teamId === d.teamId));
+  const statusText = {
+    SCHEDULED: "",
+    IN_PROGRESS: "This game is in progress.",
+    COMPLETED: "This game has ended.",
+    CANCELLED: "This game has been cancelled.",
+    ABANDONED: "This game has been abandoned.",
+  }[g.status];
+  const registration = {
+    OPEN: `React with ${CHECK} to register. Remove your reaction if you can no longer play.`,
+    CLOSING: "Registration is closing.",
+    CLOSED: "Registration is closed.",
+    CANCELLED: "Registration has been cancelled.",
+  }[g.availabilityStatus];
+  const settings = escapeText(g.settings);
+  const description = [
+    statusText,
+    registration,
+    g.sides.length && !own
+      ? "Your team is not currently selected to play."
+      : !g.sides.length && g.status === "SCHEDULED"
+        ? "Teams will be decided once availability is known."
+        : "",
+    settings.length > 1024 ? "**⚙️ Settings**\n" + settings : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  const embed = announcementEmbed(
+    `🎉 ${g.type === "PRACTICE" ? "Practice" : "Official"} game #${g.number}${g.title ? " — " + escapeText(g.title) : ""}`,
+    description,
+    g.scheduledAt,
+    "**" + escapeText(g.map) + "**"
+  ).setURL(announcementUrl(g, d, guildId));
+
+  if (settings && settings.length <= 1024)
+    embed.addFields({ name: "⚙️ **SETTINGS**", value: settings });
+  if (g.sides.length)
+    embed.addFields({
+      name: "⚔️ **FORMAT**",
+      value: matchFormat(g.sides),
+      inline: true,
+    });
+  if (g.playersNeeded != null || g.sidePlayersNeeded != null)
+    embed.addFields({
+      name: "👥 **PLAYERS NEEDED**",
+      value: [
+        g.playersNeeded != null ? g.playersNeeded + " per team" : "",
+        g.sidePlayersNeeded != null ? g.sidePlayersNeeded + " per side" : "",
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    });
+
   for (const s of g.sides) {
     const heading =
       sideName(s) +
-      (s.id === own?.id ? " — YOUR SIDE / ALLIES" : own ? " — OPPONENTS" : "");
+      (s.id === own?.id ? " — Your side" : own ? " — Opponents" : "");
     let field = "";
     for (const t of s.teams) {
-      const name = escapeText(t.name) + (t.teamId === d.teamId ? " (you)" : "");
+      const name =
+        escapeText(t.name) + (t.teamId === d.teamId ? " (your team)" : "");
       if (field && field.length + name.length + 1 > 1024) {
         embed.addFields({ name: heading, value: field });
         field = "";
@@ -113,6 +137,16 @@ export function gameAnnouncement(g: EventGame, d: EventGameDelivery) {
       field += (field ? "\n" : "") + name;
     }
     if (field) embed.addFields({ name: heading, value: field });
+  }
+  if (own && activeGameStatuses.includes(g.status)) {
+    const rooms = gameRooms(g).filter(
+      (room) => room.channelId && room.key.startsWith(own.id + ":")
+    );
+    if (rooms.length)
+      embed.addFields({
+        name: "🎧 **YOUR SIDE’S CHANNELS**",
+        value: rooms.map((room) => `<#${room.channelId}>`).join(" · "),
+      });
   }
   return embed;
 }
@@ -198,7 +232,7 @@ async function post(guild: Guild, g: EventGame, d: EventGameDelivery) {
   const response = (await rest.post(Routes.channelMessages(d.channelId), {
     body: {
       content: "<@&" + d.roleId + ">",
-      embeds: [gameAnnouncement(g, d).toJSON()],
+      embeds: [gameAnnouncement(g, d, guild.id).toJSON()],
       nonce: createHash("sha256")
         .update(g.id + "|" + d.teamId)
         .digest("hex")
@@ -274,7 +308,7 @@ export async function publishEventGame(
       (!onlyTeamId || d.teamId === onlyTeamId)
   );
   for (const d of candidates) {
-    const embed = gameAnnouncement(g, d);
+    const embed = gameAnnouncement(g, d, guild.id);
     if (embed.length > 6000)
       throw new EventRequestError("Announcement exceeds Discord embed limits.");
     embed.toJSON();
@@ -335,7 +369,7 @@ export async function publishEventGame(
           .messages.fetch(d.messageId);
         if (
           message.author.id !== guild.client.user?.id ||
-          !message.embeds.some((e) => e.footer?.text === marker(g, d))
+          !message.embeds.some((e) => matchesAnnouncement(e, g, d, guild.id))
         )
           continue;
         await message.react(CHECK);
@@ -365,11 +399,15 @@ export async function recoverEventGameDelivery(
   const d = g.deliveries.find((d) => d.teamId === teamId);
   if (!d || d.status !== "SENDING")
     throw new EventRequestError("Select a team with uncertain delivery.");
+  if (d.attemptId && activeAttempts.has(d.attemptId))
+    throw new EventRequestError(
+      "Announcement delivery is still running; try again when it finishes."
+    );
   const channels = await io.validate(guild, g, [d]);
   const message = await channels.get(teamId)!.messages.fetch(messageId);
   if (
     message.author.id !== guild.client.user?.id ||
-    !message.embeds.some((e) => e.footer?.text === marker(g, d))
+    !message.embeds.some((e) => matchesAnnouncement(e, g, d, guild.id))
   )
     throw new EventRequestError(
       "Message is not the exact bot announcement for this game/team."
@@ -380,8 +418,16 @@ export async function recoverEventGameDelivery(
     g.number,
     async (tx, current) => {
       const row = current.deliveries.find((r) => r.teamId === teamId);
-      if (row?.status !== "SENDING" || row.attemptId !== d.attemptId)
-        throw new EventRequestError("Delivery changed; inspect again.");
+      if (
+        row?.status !== "SENDING" ||
+        row.attemptId !== d.attemptId ||
+        row.channelId !== d.channelId ||
+        row.roleId !== d.roleId ||
+        (row.attemptId && activeAttempts.has(row.attemptId))
+      )
+        throw new EventRequestError(
+          "Delivery changed or is still running; inspect again."
+        );
       return tx.eventGame.update({
         where: { id: g.id },
         data: {
@@ -468,10 +514,19 @@ export async function resolveUncertainDelivery(
 }
 
 // Database state remains authoritative if Discord no longer permits editing.
-export async function refreshEventGameMessages(guild: Guild, g: EventGame) {
+export async function refreshEventGameMessages(
+  guild: Guild,
+  g: EventGame,
+  onlyTeamId?: string
+) {
   const failures: string[] = [];
   for (const d of g.deliveries) {
-    if (!d.messageId || !["READY", "SENT"].includes(d.status)) continue;
+    if (onlyTeamId && d.teamId !== onlyTeamId) continue;
+    if (!["READY", "SENT"].includes(d.status)) continue;
+    if (!d.messageId) {
+      failures.push(d.teamId);
+      continue;
+    }
     try {
       const channel = await guild.channels.fetch(d.channelId);
       if (
@@ -487,12 +542,23 @@ export async function refreshEventGameMessages(guild: Guild, g: EventGame) {
       });
       if (
         message.author.id !== guild.client.user?.id ||
-        !message.embeds.some((e) => e.footer?.text === marker(g, d))
+        !message.embeds.some((e) => matchesAnnouncement(e, g, d, guild.id))
       )
         throw new Error("Unexpected announcement");
       const current = await eventGameService.get(guild.id, g.eventId, g.number);
+      const delivery = current.deliveries.find(
+        (row) => row.teamId === d.teamId
+      );
+      if (
+        current.id !== g.id ||
+        !delivery ||
+        delivery.channelId !== d.channelId ||
+        delivery.messageId !== d.messageId ||
+        !["READY", "SENT"].includes(delivery.status)
+      )
+        throw new Error("Announcement delivery changed");
       await message.edit({
-        embeds: [gameAnnouncement(current, d)],
+        embeds: [gameAnnouncement(current, delivery, guild.id)],
         allowedMentions: { parse: [], roles: [] },
       });
     } catch {
@@ -517,7 +583,7 @@ export async function reactionUsers(
     });
     if (
       message.author.id !== guild.client.user?.id ||
-      !message.embeds.some((e) => e.footer?.text === marker(g, d))
+      !message.embeds.some((e) => matchesAnnouncement(e, g, d, guild.id))
     )
       return null;
     const reaction = message.reactions.cache.find(

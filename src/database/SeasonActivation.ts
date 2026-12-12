@@ -50,8 +50,12 @@ export async function restorePreviousSeason(
   tx: Prisma.TransactionClient,
   request: SeasonActivation
 ): Promise<Season> {
-  const active = await tx.season.findUnique({ where: { id: request.activeId } });
-  const target = await tx.season.findUnique({ where: { id: request.targetId } });
+  const active = await tx.season.findUnique({
+    where: { id: request.activeId },
+  });
+  const target = await tx.season.findUnique({
+    where: { id: request.targetId },
+  });
   validatePair(active, target);
   const latest = await tx.season.findFirst({ orderBy: { number: "desc" } });
   if (

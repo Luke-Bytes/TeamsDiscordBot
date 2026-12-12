@@ -126,6 +126,6 @@ export const prismaClient = new PrismaClient({
             prismaClient.game.findUnique({ where: { id: matchId } }),
         });
       },
-    }
+    },
   },
 });

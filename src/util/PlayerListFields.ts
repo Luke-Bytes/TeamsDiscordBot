@@ -20,7 +20,8 @@ export function addPlayerListFields(
 ): EmbedBuilder {
   for (const [index, list] of lists.entries()) {
     const { name, entries, inline, codeBlock } = list;
-    const wrap = (value: string) => codeBlock ? `\`\`\`\n${value}\n\`\`\`` : value;
+    const wrap = (value: string) =>
+      codeBlock ? `\`\`\`\n${value}\n\`\`\`` : value;
     const fence = codeBlock ? 8 : 0;
     // Each later section gets at least one full field. Field names and the
     // optional part/count suffix also consume the aggregate embed budget.
@@ -52,7 +53,8 @@ export function addPlayerListFields(
         count++;
       }
       if (!count) {
-        if (requireComplete) throw new Error("A player list entry exceeds Discord field limits.");
+        if (requireComplete)
+          throw new Error("A player list entry exceeds Discord field limits.");
         values.push(wrap(formatBoundedPlayerList(remaining, limit)));
         break;
       }
@@ -61,14 +63,23 @@ export function addPlayerListFields(
       remaining = remaining.slice(count);
     } while (remaining.length);
 
-    embed.addFields(values.map((value, part) => ({
-      name: values.length === 1 ? name :
-        `${name.trim()} (part ${part + 1}/${values.length}, total ${entries.length})`,
-      value,
-      inline,
-    })));
+    embed.addFields(
+      values.map((value, part) => ({
+        name:
+          values.length === 1
+            ? name
+            : `${name.trim()} (part ${part + 1}/${values.length}, total ${entries.length})`,
+        value,
+        inline,
+      }))
+    );
   }
-  if (requireComplete && (embed.length > 6000 || (embed.data.fields?.length ?? 0) > 25))
-    throw new Error("Recovery preview exceeds Discord limits; cannot display all evidence for confirmation.");
+  if (
+    requireComplete &&
+    (embed.length > 6000 || (embed.data.fields?.length ?? 0) > 25)
+  )
+    throw new Error(
+      "Recovery preview exceeds Discord limits; cannot display all evidence for confirmation."
+    );
   return embed;
 }

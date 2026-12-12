@@ -4,7 +4,11 @@ import { PrismaUtils } from "../../src/util/PrismaUtils";
 import { prismaClient } from "../../src/database/prismaClient";
 import RegisterCommand from "../../src/commands/RegisterCommand";
 import PunishedCommand from "../../src/commands/PunishedCommand";
-import { createChatInputInteraction, FakeGuild, FakeGuildMember } from "../framework/mocks";
+import {
+  createChatInputInteraction,
+  FakeGuild,
+  FakeGuildMember,
+} from "../framework/mocks";
 import { CurrentGameManager } from "../../src/logic/CurrentGameManager";
 import TeamCommand from "../../src/commands/TeamCommand";
 import { PermissionsUtil } from "../../src/util/PermissionsUtil";
@@ -29,13 +33,20 @@ test("updatePunishmentsForExpiry conditionally clears only expired entries in on
       assertEqual(filter.isSet, true, "Missing expiry must be excluded");
       assertEqual(filter.not, null, "Null expiry must be excluded");
       assert(filter.lte instanceof Date, "Use a timestamp cutoff");
-      assertEqual(Object.keys(data).join(","), "punishmentExpiry", "History is untouched");
+      assertEqual(
+        Object.keys(data).join(","),
+        "punishmentExpiry",
+        "History is untouched"
+      );
       // Simulate an extension committed before the conditional write.
       punishments[4].punishmentExpiry = future;
       if (calls === 1) punishments[5].punishmentExpiry = filter.lte;
       let count = 0;
       for (const entry of punishments) {
-        if (entry.punishmentExpiry instanceof Date && entry.punishmentExpiry <= filter.lte) {
+        if (
+          entry.punishmentExpiry instanceof Date &&
+          entry.punishmentExpiry <= filter.lte
+        ) {
           entry.punishmentExpiry = data.punishmentExpiry;
           count++;
         }
@@ -44,15 +55,47 @@ test("updatePunishmentsForExpiry conditionally clears only expired entries in on
     },
   };
   try {
-    assertEqual(await PrismaUtils.updatePunishmentsForExpiry(), 2, "Expected expiry result");
-    assertEqual(await PrismaUtils.updatePunishmentsForExpiry(), 0, "Expected expiry result");
+    assertEqual(
+      await PrismaUtils.updatePunishmentsForExpiry(),
+      2,
+      "Expected expiry result"
+    );
+    assertEqual(
+      await PrismaUtils.updatePunishmentsForExpiry(),
+      0,
+      "Expected expiry result"
+    );
     assertEqual(calls, 2, "Exactly one database call per refresh");
-    assertEqual(punishments[0].punishmentExpiry, null, "Expected expiry result");
-    assertEqual(punishments[0].reasons?.[0], "history", "Expected expiry result");
-    assertEqual(punishments[1].punishmentExpiry, future, "Expected expiry result");
-    assertEqual(punishments[3].punishmentExpiry, undefined, "Expected expiry result");
-    assertEqual(punishments[4].punishmentExpiry, future, "Expected expiry result");
-    assertEqual(punishments[5].punishmentExpiry, null, "Expected expiry result");
+    assertEqual(
+      punishments[0].punishmentExpiry,
+      null,
+      "Expected expiry result"
+    );
+    assertEqual(
+      punishments[0].reasons?.[0],
+      "history",
+      "Expected expiry result"
+    );
+    assertEqual(
+      punishments[1].punishmentExpiry,
+      future,
+      "Expected expiry result"
+    );
+    assertEqual(
+      punishments[3].punishmentExpiry,
+      undefined,
+      "Expected expiry result"
+    );
+    assertEqual(
+      punishments[4].punishmentExpiry,
+      future,
+      "Expected expiry result"
+    );
+    assertEqual(
+      punishments[5].punishmentExpiry,
+      null,
+      "Expected expiry result"
+    );
   } finally {
     (prismaClient as any).playerPunishment = original;
   }
@@ -60,7 +103,9 @@ test("updatePunishmentsForExpiry conditionally clears only expired entries in on
 
 test("expiry refresh retries only rolled-back write conflicts", async () => {
   const original = (prismaClient as any).playerPunishment;
-  const conflict = Object.assign(new Error("Write conflict"), { code: "P2034" });
+  const conflict = Object.assign(new Error("Write conflict"), {
+    code: "P2034",
+  });
   let calls = 0;
   try {
     (prismaClient as any).playerPunishment = {
@@ -70,10 +115,17 @@ test("expiry refresh retries only rolled-back write conflicts", async () => {
         return { count: 0 };
       },
     };
-    assertEqual(await PrismaUtils.updatePunishmentsForExpiry(), 0, "Retry respects changed expiry");
+    assertEqual(
+      await PrismaUtils.updatePunishmentsForExpiry(),
+      0,
+      "Retry respects changed expiry"
+    );
     assertEqual(calls, 2, "One retry after a write conflict");
 
-    for (const [error, attempts] of [[conflict, 3], [new Error("Database unavailable"), 1]] as const) {
+    for (const [error, attempts] of [
+      [conflict, 3],
+      [new Error("Database unavailable"), 1],
+    ] as const) {
       calls = 0;
       (prismaClient as any).playerPunishment.updateMany = async () => {
         calls++;
@@ -86,7 +138,11 @@ test("expiry refresh retries only rolled-back write conflicts", async () => {
         caught = failure;
       }
       assertEqual(caught, error, "Unrecoverable failures are propagated");
-      assertEqual(calls, attempts, "Only known write conflicts have bounded retries");
+      assertEqual(
+        calls,
+        attempts,
+        "Only known write conflicts have bounded retries"
+      );
     }
   } finally {
     (prismaClient as any).playerPunishment = original;
@@ -160,8 +216,12 @@ test("/punished triggers punishment expiry refresh", async () => {
   try {
     await cmd.execute(interaction as any);
     assert(called, "Expected updatePunishmentsForExpiry to be called");
-    assert(filter?.isSet === true && filter.not === null && filter.gt instanceof Date,
-      "Active list excludes missing/null and already-expired records independently of cleanup");
+    assert(
+      filter?.isSet === true &&
+        filter.not === null &&
+        filter.gt instanceof Date,
+      "Active list excludes missing/null and already-expired records independently of cleanup"
+    );
   } finally {
     PrismaUtils.updatePunishmentsForExpiry = origUpdate;
     (prismaClient as any).playerPunishment = original;

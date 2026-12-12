@@ -14,6 +14,12 @@ import {
 import { ConfigManager } from "../ConfigManager";
 import { attachDiscordRateLimitLogging } from "../util/DiscordRateLimitLog";
 import { discordErrorCode } from "../util/DiscordFailures";
+import { prismaClient } from "../database/prismaClient";
+import {
+  gameRooms,
+  roomAuditAction,
+  roomOverwrites,
+} from "./EventGameRoomState";
 
 export const resourceFields = {
   role: "discordRoleId",
@@ -38,25 +44,42 @@ export interface ResourceCheckpoint {
 export function parseCheckpoint(value: unknown): ResourceCheckpoint {
   if (value == null) return { version: 1, names: {} };
   if (typeof value !== "object" || Array.isArray(value))
-    throw new Error("Invalid resource checkpoint; investigate before retrying.");
+    throw new Error(
+      "Invalid resource checkpoint; investigate before retrying."
+    );
   const state = value as ResourceCheckpoint;
-  if (state.version !== 1 || !state.names || typeof state.names !== "object" ||
-      Array.isArray(state.names) ||
-      Object.entries(state.names).some(([key, name]) =>
-        !teamResources.includes(key as TeamResource) || typeof name !== "string") ||
-      (state.pending !== undefined &&
-        (!state.pending || state.pending.kind !== "PROVISION" ||
-          !teamResources.includes(state.pending.resource) ||
-          typeof state.pending.token !== "string" || !state.pending.token ||
-          typeof state.pending.name !== "string")))
-    throw new Error("Unrecognised resource checkpoint; investigate before retrying.");
+  if (
+    state.version !== 1 ||
+    !state.names ||
+    typeof state.names !== "object" ||
+    Array.isArray(state.names) ||
+    Object.entries(state.names).some(
+      ([key, name]) =>
+        !teamResources.includes(key as TeamResource) || typeof name !== "string"
+    ) ||
+    (state.pending !== undefined &&
+      (!state.pending ||
+        state.pending.kind !== "PROVISION" ||
+        !teamResources.includes(state.pending.resource) ||
+        typeof state.pending.token !== "string" ||
+        !state.pending.token ||
+        typeof state.pending.name !== "string"))
+  )
+    throw new Error(
+      "Unrecognised resource checkpoint; investigate before retrying."
+    );
   return state;
 }
 
 export function resourceName(resource: TeamResource, name: string) {
   if (resource !== "text") return name;
-  return name.toLowerCase().replace(/[^\p{L}\p{N}_-]+/gu, "-")
-    .replace(/^-+|-+$/g, "").slice(0, 100) || "event-team";
+  return (
+    name
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}_-]+/gu, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 100) || "event-team"
+  );
 }
 
 export function operationReason(teamId: string, intent: ResourceIntent) {
@@ -66,9 +89,14 @@ export function operationReason(teamId: string, intent: ResourceIntent) {
 export function definitiveCreateFailure(error: unknown) {
   // The retry-free creation transport never resubmits an ambiguous POST.
   const status = (error as { status?: number } | null)?.status;
-  return typeof discordErrorCode(error) === "number" &&
-    typeof status === "number" && status >= 400 && status < 500 &&
-    status !== 408 && status !== 429;
+  return (
+    typeof discordErrorCode(error) === "number" &&
+    typeof status === "number" &&
+    status >= 400 &&
+    status < 500 &&
+    status !== 408 &&
+    status !== 429
+  );
 }
 
 export type TeamOverwrite = {
@@ -98,7 +126,9 @@ export function eventTeamOverwrites(
       id: guildId,
       type: OverwriteType.Role,
       allow: text ? 0n : P.ViewChannel,
-      deny: text ? textAccess : P.Connect | P.Speak | P.SendMessages | P.ReadMessageHistory,
+      deny: text
+        ? textAccess
+        : P.Connect | P.Speak | P.SendMessages | P.ReadMessageHistory,
     },
     ...[teamRoleId, organiserRoleId].map((id) => ({
       id,
@@ -106,7 +136,12 @@ export function eventTeamOverwrites(
       allow: access,
       deny: 0n,
     })),
-    { id: botId, type: OverwriteType.Member, allow: access | management, deny: 0n },
+    {
+      id: botId,
+      type: OverwriteType.Member,
+      allow: access | management,
+      deny: 0n,
+    },
   ];
 }
 
@@ -117,36 +152,86 @@ export interface GuildResources {
   channels: Map<string, GuildBasedChannel>;
   category: CategoryChannel | null;
   organiser: Role | null;
+  gameRoomRoles: Map<string, Set<string>>;
 }
 
-export async function loadGuildResources(guild: Guild): Promise<GuildResources> {
-  const [roles, channels, bot] = await Promise.all([
+export async function loadGuildResources(
+  guild: Guild,
+  db = prismaClient
+): Promise<GuildResources> {
+  const [roles, channels, bot, games] = await Promise.all([
     guild.roles.fetch(),
     guild.channels.fetch(),
     guild.members.fetchMe({ force: true }),
+    db.eventGame.findMany({
+      where: {
+        event: { guildId: guild.id },
+        audit: { some: { action: roomAuditAction } },
+      },
+      select: { audit: true },
+    }),
   ]);
   const config = ConfigManager.getConfig();
   const category = channels.get(config.channels.eventCategory || "");
+  const gameRoomRoles = new Map<string, Set<string>>();
+  const rooms = games.flatMap(gameRooms);
+  for (const room of rooms) {
+    if (
+      !room.channelId ||
+      rooms.filter((r) => r.channelId === room.channelId).length !== 1
+    )
+      continue;
+    const channel = channels.get(room.channelId);
+    if (
+      channel &&
+      !reservedResource(channel.id) &&
+      channel.guild.id === guild.id &&
+      channel.type === channelType(room.kind) &&
+      channel.parentId === room.categoryId &&
+      room.categoryId === category?.id &&
+      room.organiserId === config.roles.organiserRole &&
+      room.botId === bot.id &&
+      sameOverwrites(channel, roomOverwrites(guild.id, room))
+    )
+      gameRoomRoles.set(channel.id, new Set(room.roleIds));
+  }
   return {
-    guild, bot, roles,
-    channels: new Map<string, GuildBasedChannel>([...channels].flatMap(([id, channel]) => channel ? [[id, channel] as const] : [])),
-    category: category?.type === ChannelType.GuildCategory && category.guild.id === guild.id
-      ? category : null,
+    guild,
+    bot,
+    roles,
+    channels: new Map<string, GuildBasedChannel>(
+      [...channels].flatMap(([id, channel]) =>
+        channel ? [[id, channel] as const] : []
+      )
+    ),
+    category:
+      category?.type === ChannelType.GuildCategory &&
+      category.guild.id === guild.id
+        ? category
+        : null,
     organiser: roles.get(config.roles.organiserRole) || null,
+    gameRoomRoles,
   };
 }
 
 export function reservedResource(id: string) {
   const config = ConfigManager.getConfig();
-  return Object.values(config.roles).includes(id) ||
-    Object.values(config.channels).includes(id);
+  return (
+    Object.values(config.roles).includes(id) ||
+    Object.values(config.channels).includes(id)
+  );
 }
 
 export function safeRole(ctx: GuildResources, role: Role) {
-  return role.guild.id === ctx.guild.id && role.id !== ctx.guild.id &&
-    !reservedResource(role.id) && !role.managed && role.permissions.bitfield === 0n &&
+  return (
+    role.guild.id === ctx.guild.id &&
+    role.id !== ctx.guild.id &&
+    !reservedResource(role.id) &&
+    !role.managed &&
+    role.permissions.bitfield === 0n &&
     ctx.bot.roles.highest.comparePositionTo(role) > 0 &&
-    ctx.bot.permissions.has(P.ManageRoles);
+    ctx.bot.permissions.has(P.ManageRoles)
+  );
 }
 
 export function channelType(resource: "text" | "voice") {
@@ -159,11 +244,17 @@ export function sameOverwrites(
 ) {
   if (!("permissionOverwrites" in channel)) return false;
   const actual = channel.permissionOverwrites.cache;
-  return actual.size === desired.length && desired.every((row) => {
-    const current = actual.get(row.id);
-    return current?.type === row.type && current.allow.bitfield === row.allow &&
-      current.deny.bitfield === row.deny;
-  });
+  return (
+    actual.size === desired.length &&
+    desired.every((row) => {
+      const current = actual.get(row.id);
+      return (
+        current?.type === row.type &&
+        current.allow.bitfield === row.allow &&
+        current.deny.bitfield === row.deny
+      );
+    })
+  );
 }
 
 export interface CreationRequest {
@@ -184,26 +275,34 @@ export const createTeamResource: CreateTeamResource = async (request) => {
   const { guild, resource, name, reason, parentId, overwrites } = request;
   let rest = creationRest.get(guild.client);
   if (!rest) {
-    if (!guild.client.token) throw new Error("Discord client is not authenticated.");
+    if (!guild.client.token)
+      throw new Error("Discord client is not authenticated.");
     rest = new REST({ retries: 0 }).setToken(guild.client.token);
     attachDiscordRateLimitLogging(rest);
     creationRest.set(guild.client, rest);
   }
-  const result = await rest.post(
-    resource === "role" ? Routes.guildRoles(guild.id) : Routes.guildChannels(guild.id),
+  const result = (await rest.post(
+    resource === "role"
+      ? Routes.guildRoles(guild.id)
+      : Routes.guildChannels(guild.id),
     {
       reason,
-      body: resource === "role"
-        ? { name, permissions: "0", mentionable: false, hoist: false }
-        : {
-            name, type: channelType(resource), parent_id: parentId,
-            permission_overwrites: overwrites?.map((row) => ({
-              id: row.id, type: row.type,
-              allow: row.allow.toString(), deny: row.deny.toString(),
-            })),
-          },
+      body:
+        resource === "role"
+          ? { name, permissions: "0", mentionable: false, hoist: false }
+          : {
+              name,
+              type: channelType(resource),
+              parent_id: parentId,
+              permission_overwrites: overwrites?.map((row) => ({
+                id: row.id,
+                type: row.type,
+                allow: row.allow.toString(),
+                deny: row.deny.toString(),
+              })),
+            },
     }
-  ) as { id?: unknown };
+  )) as { id?: unknown };
   if (typeof result?.id !== "string" || !result.id)
     throw new Error("Discord creation returned no resource ID.");
   return result.id;
@@ -216,10 +315,22 @@ export async function findOperationEvidence(
   intent: ResourceIntent
 ): Promise<string[]> {
   if (!ctx.bot.permissions.has(P.ViewAuditLog)) return [];
-  const type = intent.resource === "role" ? AuditLogEvent.RoleCreate : AuditLogEvent.ChannelCreate;
+  const type =
+    intent.resource === "role"
+      ? AuditLogEvent.RoleCreate
+      : AuditLogEvent.ChannelCreate;
   const logs = await ctx.guild.fetchAuditLogs({ type, limit: 100 });
   const reason = operationReason(teamId, intent);
-  return [...new Set(logs.entries.filter((entry) =>
-    entry.reason === reason && entry.executorId === ctx.bot.id && !!entry.targetId
-  ).map((entry) => entry.targetId!))];
+  return [
+    ...new Set(
+      logs.entries
+        .filter(
+          (entry) =>
+            entry.reason === reason &&
+            entry.executorId === ctx.bot.id &&
+            !!entry.targetId
+        )
+        .map((entry) => entry.targetId!)
+    ),
+  ];
 }

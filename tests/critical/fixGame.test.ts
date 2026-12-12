@@ -21,13 +21,19 @@ import {
   repairFindings,
 } from "../../src/logic/GameRepair";
 import { MatchRecoveryGate } from "../../src/logic/MatchRecoveryGate";
-import { eventDraftService, EventDraftView } from "../../src/logic/EventDraftService";
+import {
+  eventDraftService,
+  EventDraftView,
+} from "../../src/logic/EventDraftService";
 import { DraftTeamPickingSession } from "../../src/logic/teams/DraftTeamPickingSession";
 import { RandomTeamPickingSession } from "../../src/logic/teams/RandomTeamPickingSession";
 import { PermissionsUtil } from "../../src/util/PermissionsUtil";
 import { DiscordUtil } from "../../src/util/DiscordUtil";
 import { prismaClient } from "../../src/database/prismaClient";
-import { parseTeams, parseRegistration } from "../../src/logic/DiscordGameRecovery";
+import {
+  parseTeams,
+  parseRegistration,
+} from "../../src/logic/DiscordGameRecovery";
 import RegisteredCommand from "../../src/commands/RegisteredCommand";
 import RecoverGameCommand from "../../src/commands/RecoverGameCommand";
 
@@ -550,7 +556,10 @@ test("fix-game rejects incomplete/duplicate/departed draft proposals without par
     s.proposedTeams.RED.pop();
     const originalPlayer = s.proposedTeams.RED.pop()!;
     s.proposedTeams.UNDECIDED.push(originalPlayer);
-    rejects(() => applyRepair(game, team, { kind: "finalise" }), "original draft player remains unassigned");
+    rejects(
+      () => applyRepair(game, team, { kind: "finalise" }),
+      "original draft player remains unassigned"
+    );
     s.proposedTeams.UNDECIDED.pop();
     s.proposedTeams.RED.push(originalPlayer);
     assertEqual(repairFingerprint(game, s), original);
@@ -593,7 +602,10 @@ test("fix-game restores only the selection marker on a started match for every m
       .find((s) => s.name === "finalise")
       .options.find((o: any) => o.name === "method").choices;
     assertEqual(
-      choices.map((c: any) => c.value).sort().join(","),
+      choices
+        .map((c: any) => c.value)
+        .sort()
+        .join(","),
       [...methods].sort().join(",")
     );
     game.teams.RED.push(...game.teams.UNDECIDED.splice(0, 2));
@@ -791,8 +803,12 @@ test("fix-game conservative pre-start restoration preserves match identity and r
 
 test("fix-game state start preserves a 12v12 roster and skips the normal start workflow", () =>
   fixture(async ({ game, team, fix, guild }) => {
-    game.teams.RED.push(...Array.from({ length: 11 }, (_, i) => player("r" + i)));
-    game.teams.BLUE.push(...Array.from({ length: 11 }, (_, i) => player("b" + i)));
+    game.teams.RED.push(
+      ...Array.from({ length: 11 }, (_, i) => player("r" + i))
+    );
+    game.teams.BLUE.push(
+      ...Array.from({ length: 11 }, (_, i) => player("b" + i))
+    );
     game.teams.UNDECIDED = [player("spare")];
     game.lateSignups.add("spare");
     game.isFinished = false;
@@ -811,7 +827,10 @@ test("fix-game state start preserves a 12v12 roster and skips the normal start w
     assertEqual(game.teams, roster);
     assertEqual(game.noElo, false);
     assert(game.hasFinalizedPlayableTeams(), "Normal end eligibility");
-    rejects(() => applyRepair(game, team, { kind: "start" }), "already started");
+    rejects(
+      () => applyRepair(game, team, { kind: "start" }),
+      "already started"
+    );
     applyRepair(game, team, { kind: "restore-prestart" });
     assertEqual(repairFingerprint(game, team.teamPickingSession), original);
     game.changeHowTeamsDecided(null);
@@ -825,7 +844,10 @@ test("fix-game state start preserves a 12v12 roster and skips the normal start w
 test("fix-game state start enforces lifecycle, roster and rating safeguards", () =>
   fixture(async ({ game, team }) => {
     const repair = { kind: "start", method: "ELO" } as const;
-    rejects(() => applyRepair(game, team, { kind: "start" }), "selection method required");
+    rejects(
+      () => applyRepair(game, team, { kind: "start" }),
+      "selection method required"
+    );
     const blue = game.teams.BLUE.pop()!;
     rejects(() => applyRepair(game, team, repair), "Both RED and BLUE");
     game.teams.BLUE.push(blue);
@@ -1025,20 +1047,28 @@ test("Event ownership blocks repair timer rearming and manual picks at confirmat
       ] as const) {
         const preview = slash(guild, group, sub, fields);
         await fix.execute(preview);
-        assert(preview.replies[0]?.components?.length, "Valid repair preview before ownership change");
+        assert(
+          preview.replies[0]?.components?.length,
+          "Valid repair preview before ownership change"
+        );
         const before = repairFingerprint(game, session);
-        eventDraftService.getActiveDraftByGuild = async () => ({ draft: { pickingChannelId: "picking", status: "ACTIVE" } } as EventDraftView);
+        eventDraftService.getActiveDraftByGuild = async () =>
+          ({
+            draft: { pickingChannelId: "picking", status: "ACTIVE" },
+          }) as EventDraftView;
         const confirmation = button(preview, guild);
         await fix.handleButtonPress(confirmation);
-        assert(confirmation.replies[0]?.content.includes("Finish or cancel"), "Repair refused: " + sub);
+        assert(
+          confirmation.replies[0]?.content.includes("Finish or cancel"),
+          "Repair refused: " + sub
+        );
         assertEqual(repairFingerprint(game, session), before);
         eventDraftService.getActiveDraftByGuild = old;
       }
     } finally {
       eventDraftService.getActiveDraftByGuild = old;
     }
-  })
-);
+  }));
 
 function captainPick(
   team: TeamCommand,
@@ -1056,141 +1086,219 @@ function captainPick(
 }
 
 for (const mode of ["draft", "snake"] as const) {
-  test(mode + " picks escaped IGNs and explains unavailable players without guessing", () =>
-    fixture(async ({ game, team, channel }) => {
-      game.teams.UNDECIDED[0].ignUsed = "__Ericc__";
-      game.teams.UNDECIDED[1].ignUsed = "Ericc";
-      game.teams.UNDECIDED[2].ignUsed = "Alex";
-      game.teams.UNDECIDED[3].ignUsed = "Alec";
-      const session = draft(game, team, mode);
-      const sent: string[] = [];
-      channel.send = async (payload: any) => {
-        if (typeof payload === "string") sent.push(payload);
-        return { edit: async () => {}, delete: async () => {} };
-      };
-      const pick = (ign: string, id?: string, author = "red") =>
-        team.handleTeamPickingMessage({
-          channel, author: { id: author, bot: false }, content: ign,
-          mentions: { users: new Map(id ? [[id, { id }]] : []) },
-          delete: async () => {},
-        } as any);
-      const rejectsPick = async (ign: string, expected: string, id?: string) => {
-        const before = JSON.stringify(session.proposedTeams);
-        const turn = session.turn;
-        await pick(ign, id);
-        assert(sent.at(-1)?.includes(expected), "Expected " + expected + ", got " + sent.at(-1));
-        assertEqual(JSON.stringify(session.proposedTeams), before);
-        assertEqual(session.turn, turn);
-      };
-      const late = player("LateOne");
-      const late2 = player("LateTwo");
-      const odd = player("LateOdd");
-      game.teams.UNDECIDED.push(late, late2, odd);
-      for (const p of [late, late2, odd]) await session.registerLateSignup(p);
-
-      await rejectsPick("LateOne", "remaining regular players first");
-      await rejectsPick("<@LateOdd>", "waiting for another signup", "LateOdd");
-      await rejectsPick("red", "RED captain");
-      await rejectsPick("<@blue>", "BLUE captain", "blue");
-      await rejectsPick("Alx", "Did you mean **Alex**");
-      await rejectsPick("Alen", "**Alex**, **Alec**");
-      await rejectsPick(String.fromCharCode(96) + "Ericc" + String.fromCharCode(96), "No registered player");
-      await rejectsPick("UnknownUser", "No registered player");
-      await rejectsPick("<@unknown>", "not registered for this game", "unknown");
-      (session as any).pendingVeto = { affected: "RED", target: "one" };
-      await rejectsPick(escapeIgn("__Ericc__"), "vetoed for this pick");
-      await rejectsPick("<@one>", "vetoed for this pick", "one");
-      (session as any).pendingVeto = undefined;
-      await pick("  " + escapeIgn("__ERICC__") + "  ", undefined, "blue");
-      assertEqual(session.proposedTeams.UNDECIDED.length, 4);
-      await pick("  " + escapeIgn("__ERICC__") + "  ");
-      assert(session.proposedTeams.RED.some((p) => p.ignUsed === "__Ericc__"), "Escaped exact IGN picked");
-      assert(session.proposedTeams.UNDECIDED.some((p) => p.ignUsed === "Ericc"), "Distinct IGN not picked");
-      assertEqual(session.turn, "BLUE");
-      await pick("__Ericc__", undefined, "blue");
-      assert(sent.at(-1)?.includes("already been drafted to RED"), "Already-picked feedback");
-      await pick("Ericc", undefined, "blue");
-      assert(session.proposedTeams.BLUE.some((p) => p.ignUsed === "Ericc"), "Exact plain IGN picked");
-    }));
-
-  test(mode + " distinguishes late-pick eligibility and registered players outside the draft", () =>
-    fixture(async ({ game, team, channel }) => {
-      const session = draft(game, team, mode);
-      session.proposedTeams.UNDECIDED = [];
-      const late = player("__Ericc__");
-      const late2 = player("LateTwo");
-      const odd = player("LateOdd");
-      const afterCutoff = player("AfterCutoff");
-      game.teams.UNDECIDED.push(late, late2, odd, afterCutoff);
-      for (const p of [late, late2, odd]) await session.registerLateSignup(p);
-      const sent: string[] = [];
-      channel.send = async (payload: any) => {
-        if (typeof payload === "string") sent.push(payload);
-        return { edit: async () => {}, delete: async () => {} };
-      };
-      await captainPick(team, channel, "red", "LateOdd");
-      assert(sent.at(-1)?.includes("not eligible for this draft"), "Odd late signup not eligible");
-      await captainPick(team, channel, "red", "AfterCutoff");
-      assert(sent.at(-1)?.includes("registered but is not in the current draft pool"), "Registered outside pool");
-      await captainPick(team, channel, "red", "Ericc");
-      assert(session.proposedTeams.RED.includes(late), "Unique missing-underscore late signup picked");
-      assertEqual(session.lateSignups.length, 2);
-    }));
-  test(mode + " auto-picks only a unique high-confidence typo across the whole roster", () =>
-    fixture(async ({ game, team, channel }) => {
-      const [target, rival, third, fourth] = game.teams.UNDECIDED;
-      target.ignUsed = "Ericc";
-      rival.ignUsed = "__Ericc__";
-      third.ignUsed = "Alex";
-      fourth.ignUsed = "OtherName";
-      const session = draft(game, team, mode);
-      const sent: string[] = [];
-      channel.send = async (payload: any) => {
-        if (typeof payload === "string") sent.push(payload);
-        return { edit: async () => {}, delete: async () => {} };
-      };
-      const reject = async (ign: string, expected: string) => {
-        const before = JSON.stringify(session.proposedTeams);
-        await captainPick(team, channel, "red", ign);
-        assert(sent.at(-1)?.includes(expected), "Expected " + expected + ", got " + sent.at(-1));
-        assertEqual(JSON.stringify(session.proposedTeams), before);
-        assertEqual(session.turn, "RED");
-      };
-      await reject("Eriic", "Did you mean");
-      assert(sent.at(-1)?.includes(escapeIgn("__Ericc__")), "Underscore variant also suggested");
-      (session as any).pendingVeto = { affected: "RED", target: rival.discordSnowflake };
-      await reject("Eriic", "vetoed for this pick");
-      (session as any).pendingVeto = undefined;
-      session.proposedTeams.UNDECIDED = session.proposedTeams.UNDECIDED.filter((p) => p !== rival);
-      session.proposedTeams.BLUE.push(rival);
-      await reject("Eriic", "already been drafted to BLUE");
-      await reject("__Ericc__", "already been drafted to BLUE");
-      const late = player("Alec");
-      game.teams.UNDECIDED.push(late);
-      await session.registerLateSignup(late);
-      await reject("Alen", "late signup");
-      await reject("Alecc", "late signup");
-      await reject("Alx", "Did you mean **Alex**");
-      await reject("OthrNme", "No registered player");
-      await captainPick(team, channel, "blue", "Alxe");
-      assert(session.proposedTeams.UNDECIDED.includes(third), "Wrong captain cannot fuzzy-pick");
-      await captainPick(team, channel, "red", "Alxe");
-      assert(session.proposedTeams.RED.includes(third), "Unique adjacent swap picked");
-      assertEqual(session.turn, "BLUE");
-    }));
-
-  test(mode + " accepts single insertion, deletion and substitution for a unique eligible IGN", async () => {
-    for (const typo of ["Playerr", "Playe", "Playar"]) {
-      await fixture(async ({ game, team, channel }) => {
-        const target = game.teams.UNDECIDED[0];
-        target.ignUsed = "Player";
+  test(
+    mode +
+      " picks escaped IGNs and explains unavailable players without guessing",
+    () =>
+      fixture(async ({ game, team, channel }) => {
+        game.teams.UNDECIDED[0].ignUsed = "__Ericc__";
+        game.teams.UNDECIDED[1].ignUsed = "Ericc";
+        game.teams.UNDECIDED[2].ignUsed = "Alex";
+        game.teams.UNDECIDED[3].ignUsed = "Alec";
         const session = draft(game, team, mode);
-        await captainPick(team, channel, "red", typo);
-        assert(session.proposedTeams.RED.includes(target), "Expected automatic match for " + typo);
+        const sent: string[] = [];
+        channel.send = async (payload: any) => {
+          if (typeof payload === "string") sent.push(payload);
+          return { edit: async () => {}, delete: async () => {} };
+        };
+        const pick = (ign: string, id?: string, author = "red") =>
+          team.handleTeamPickingMessage({
+            channel,
+            author: { id: author, bot: false },
+            content: ign,
+            mentions: { users: new Map(id ? [[id, { id }]] : []) },
+            delete: async () => {},
+          } as any);
+        const rejectsPick = async (
+          ign: string,
+          expected: string,
+          id?: string
+        ) => {
+          const before = JSON.stringify(session.proposedTeams);
+          const turn = session.turn;
+          await pick(ign, id);
+          assert(
+            sent.at(-1)?.includes(expected),
+            "Expected " + expected + ", got " + sent.at(-1)
+          );
+          assertEqual(JSON.stringify(session.proposedTeams), before);
+          assertEqual(session.turn, turn);
+        };
+        const late = player("LateOne");
+        const late2 = player("LateTwo");
+        const odd = player("LateOdd");
+        game.teams.UNDECIDED.push(late, late2, odd);
+        for (const p of [late, late2, odd]) await session.registerLateSignup(p);
+
+        await rejectsPick("LateOne", "remaining regular players first");
+        await rejectsPick(
+          "<@LateOdd>",
+          "waiting for another signup",
+          "LateOdd"
+        );
+        await rejectsPick("red", "RED captain");
+        await rejectsPick("<@blue>", "BLUE captain", "blue");
+        await rejectsPick("Alx", "Did you mean **Alex**");
+        await rejectsPick("Alen", "**Alex**, **Alec**");
+        await rejectsPick(
+          String.fromCharCode(96) + "Ericc" + String.fromCharCode(96),
+          "No registered player"
+        );
+        await rejectsPick("UnknownUser", "No registered player");
+        await rejectsPick(
+          "<@unknown>",
+          "not registered for this game",
+          "unknown"
+        );
+        (session as any).pendingVeto = { affected: "RED", target: "one" };
+        await rejectsPick(escapeIgn("__Ericc__"), "vetoed for this pick");
+        await rejectsPick("<@one>", "vetoed for this pick", "one");
+        (session as any).pendingVeto = undefined;
+        await pick("  " + escapeIgn("__ERICC__") + "  ", undefined, "blue");
+        assertEqual(session.proposedTeams.UNDECIDED.length, 4);
+        await pick("  " + escapeIgn("__ERICC__") + "  ");
+        assert(
+          session.proposedTeams.RED.some((p) => p.ignUsed === "__Ericc__"),
+          "Escaped exact IGN picked"
+        );
+        assert(
+          session.proposedTeams.UNDECIDED.some((p) => p.ignUsed === "Ericc"),
+          "Distinct IGN not picked"
+        );
         assertEqual(session.turn, "BLUE");
-      });
+        await pick("__Ericc__", undefined, "blue");
+        assert(
+          sent.at(-1)?.includes("already been drafted to RED"),
+          "Already-picked feedback"
+        );
+        await pick("Ericc", undefined, "blue");
+        assert(
+          session.proposedTeams.BLUE.some((p) => p.ignUsed === "Ericc"),
+          "Exact plain IGN picked"
+        );
+      })
+  );
+
+  test(
+    mode +
+      " distinguishes late-pick eligibility and registered players outside the draft",
+    () =>
+      fixture(async ({ game, team, channel }) => {
+        const session = draft(game, team, mode);
+        session.proposedTeams.UNDECIDED = [];
+        const late = player("__Ericc__");
+        const late2 = player("LateTwo");
+        const odd = player("LateOdd");
+        const afterCutoff = player("AfterCutoff");
+        game.teams.UNDECIDED.push(late, late2, odd, afterCutoff);
+        for (const p of [late, late2, odd]) await session.registerLateSignup(p);
+        const sent: string[] = [];
+        channel.send = async (payload: any) => {
+          if (typeof payload === "string") sent.push(payload);
+          return { edit: async () => {}, delete: async () => {} };
+        };
+        await captainPick(team, channel, "red", "LateOdd");
+        assert(
+          sent.at(-1)?.includes("not eligible for this draft"),
+          "Odd late signup not eligible"
+        );
+        await captainPick(team, channel, "red", "AfterCutoff");
+        assert(
+          sent
+            .at(-1)
+            ?.includes("registered but is not in the current draft pool"),
+          "Registered outside pool"
+        );
+        await captainPick(team, channel, "red", "Ericc");
+        assert(
+          session.proposedTeams.RED.includes(late),
+          "Unique missing-underscore late signup picked"
+        );
+        assertEqual(session.lateSignups.length, 2);
+      })
+  );
+  test(
+    mode +
+      " auto-picks only a unique high-confidence typo across the whole roster",
+    () =>
+      fixture(async ({ game, team, channel }) => {
+        const [target, rival, third, fourth] = game.teams.UNDECIDED;
+        target.ignUsed = "Ericc";
+        rival.ignUsed = "__Ericc__";
+        third.ignUsed = "Alex";
+        fourth.ignUsed = "OtherName";
+        const session = draft(game, team, mode);
+        const sent: string[] = [];
+        channel.send = async (payload: any) => {
+          if (typeof payload === "string") sent.push(payload);
+          return { edit: async () => {}, delete: async () => {} };
+        };
+        const reject = async (ign: string, expected: string) => {
+          const before = JSON.stringify(session.proposedTeams);
+          await captainPick(team, channel, "red", ign);
+          assert(
+            sent.at(-1)?.includes(expected),
+            "Expected " + expected + ", got " + sent.at(-1)
+          );
+          assertEqual(JSON.stringify(session.proposedTeams), before);
+          assertEqual(session.turn, "RED");
+        };
+        await reject("Eriic", "Did you mean");
+        assert(
+          sent.at(-1)?.includes(escapeIgn("__Ericc__")),
+          "Underscore variant also suggested"
+        );
+        (session as any).pendingVeto = {
+          affected: "RED",
+          target: rival.discordSnowflake,
+        };
+        await reject("Eriic", "vetoed for this pick");
+        (session as any).pendingVeto = undefined;
+        session.proposedTeams.UNDECIDED =
+          session.proposedTeams.UNDECIDED.filter((p) => p !== rival);
+        session.proposedTeams.BLUE.push(rival);
+        await reject("Eriic", "already been drafted to BLUE");
+        await reject("__Ericc__", "already been drafted to BLUE");
+        const late = player("Alec");
+        game.teams.UNDECIDED.push(late);
+        await session.registerLateSignup(late);
+        await reject("Alen", "late signup");
+        await reject("Alecc", "late signup");
+        await reject("Alx", "Did you mean **Alex**");
+        await reject("OthrNme", "No registered player");
+        await captainPick(team, channel, "blue", "Alxe");
+        assert(
+          session.proposedTeams.UNDECIDED.includes(third),
+          "Wrong captain cannot fuzzy-pick"
+        );
+        await captainPick(team, channel, "red", "Alxe");
+        assert(
+          session.proposedTeams.RED.includes(third),
+          "Unique adjacent swap picked"
+        );
+        assertEqual(session.turn, "BLUE");
+      })
+  );
+
+  test(
+    mode +
+      " accepts single insertion, deletion and substitution for a unique eligible IGN",
+    async () => {
+      for (const typo of ["Playerr", "Playe", "Playar"]) {
+        await fixture(async ({ game, team, channel }) => {
+          const target = game.teams.UNDECIDED[0];
+          target.ignUsed = "Player";
+          const session = draft(game, team, mode);
+          await captainPick(team, channel, "red", typo);
+          assert(
+            session.proposedTeams.RED.includes(target),
+            "Expected automatic match for " + typo
+          );
+          assertEqual(session.turn, "BLUE");
+        });
+      }
     }
-  });
+  );
 }
 
 function gate() {
@@ -1582,7 +1690,10 @@ for (const mode of ["draft", "snake"] as const) {
         session.turn === "RED" ? "red" : "blue",
         "late2"
       );
-      assert(session.finishedPicking, "Normal captain completes repaired draft");
+      assert(
+        session.finishedPicking,
+        "Normal captain completes repaired draft"
+      );
       await confirmRepair(fix, guild, "teams", "finalise");
       assertEqual(game.teams.RED.length, 4);
       assertEqual(game.teams.BLUE.length, 4);
@@ -1607,7 +1718,10 @@ for (const mode of ["draft", "snake"] as const) {
     fixture(async ({ game, team, channel }) => {
       for (const count of [2, 8, 16, 20, 24, 30, 32, 40, 50, 60]) {
         game.teams.UNDECIDED = longRoster(count - 2, count !== 30);
-        const original = game.getPlayers().map((p) => p.discordSnowflake).sort();
+        const original = game
+          .getPlayers()
+          .map((p) => p.discordSnowflake)
+          .sort();
         const session = new DraftTeamPickingSession(mode);
         let initial: any;
         let latest: any;
@@ -1620,47 +1734,120 @@ for (const mode of ["draft", "snake"] as const) {
         };
         channel.send = async (payload: any) => {
           serialize(payload);
-          return { id: "draft-message", edit: async (p: any) => serialize(p), delete: async () => {} };
+          return {
+            id: "draft-message",
+            edit: async (p: any) => serialize(p),
+            delete: async () => {},
+          };
         };
         team.teamPickingSession = session;
         try {
-          await session.initialize({ editReply: async () => {
-            assert(initial, "Initial embed is published before success");
-          } } as any);
+          await session.initialize({
+            editReply: async () => {
+              assert(initial, "Initial embed is published before success");
+            },
+          } as any);
           assertEqual(session.proposedTeams.UNDECIDED.length, count - 2);
-          assertEqual(game.getPlayers().map((p) => p.discordSnowflake).sort().join(","), original.join(","));
-          const poolFields = initial.embeds[0].fields.filter((f: any) => f.name.includes("Up for Grabs"));
-          assert(initial.embeds[0].fields[0].value.startsWith("**"), "Captain is prominent");
+          assertEqual(
+            game
+              .getPlayers()
+              .map((p) => p.discordSnowflake)
+              .sort()
+              .join(","),
+            original.join(",")
+          );
+          const poolFields = initial.embeds[0].fields.filter((f: any) =>
+            f.name.includes("Up for Grabs")
+          );
+          assert(
+            initial.embeds[0].fields[0].value.startsWith("**"),
+            "Captain is prominent"
+          );
           const parsed = parseTeams(initial);
-          assertEqual(parsed.names.UNDECIDED.join(","), game.teams.UNDECIDED.map((p) => p.ignUsed).join(","));
+          assertEqual(
+            parsed.names.UNDECIDED.join(","),
+            game.teams.UNDECIDED.map((p) => p.ignUsed).join(",")
+          );
           assertEqual(parsed.captains.RED, "red");
           assertEqual(parsed.captains.BLUE, "blue");
-          assert(!poolFields.some((f: any) => f.value.includes("...")), "No eligible player omitted");
-          assert(initial.embeds[0].fields.reduce((total: number, f: any) => total + f.name.length + f.value.length, initial.embeds[0].title.length + initial.embeds[0].footer.text.length) <= 6000, "Aggregate embed fits");
+          assert(
+            !poolFields.some((f: any) => f.value.includes("...")),
+            "No eligible player omitted"
+          );
+          assert(
+            initial.embeds[0].fields.reduce(
+              (total: number, f: any) => total + f.name.length + f.value.length,
+              initial.embeds[0].title.length +
+                initial.embeds[0].footer.text.length
+            ) <= 6000,
+            "Aggregate embed fits"
+          );
           if (count === 60) {
             assert(poolFields.length > 1, "Large pool spans fields");
-            const missingPart = { embeds: [{ ...initial.embeds[0], fields: initial.embeds[0].fields.filter((f: any) => f !== poolFields.at(-1)) }] };
+            const missingPart = {
+              embeds: [
+                {
+                  ...initial.embeds[0],
+                  fields: initial.embeds[0].fields.filter(
+                    (f: any) => f !== poolFields.at(-1)
+                  ),
+                },
+              ],
+            };
             rejects(() => parseTeams(missingPart), "missing");
-            const duplicate = { embeds: [{ ...initial.embeds[0], fields: [...initial.embeds[0].fields, poolFields[0]] }] };
+            const duplicate = {
+              embeds: [
+                {
+                  ...initial.embeds[0],
+                  fields: [...initial.embeds[0].fields, poolFields[0]],
+                },
+              ],
+            };
             rejects(() => parseTeams(duplicate), "duplicated");
-            const reversed = { embeds: [{ ...initial.embeds[0], fields: [...initial.embeds[0].fields].reverse() }] };
+            const reversed = {
+              embeds: [
+                {
+                  ...initial.embeds[0],
+                  fields: [...initial.embeds[0].fields].reverse(),
+                },
+              ],
+            };
             rejects(() => parseTeams(reversed), "ambiguous");
             const last = game.teams.UNDECIDED.at(-1)!;
-            const captain = () => session.turn === "RED" ? session.redCaptain! : session.blueCaptain!;
+            const captain = () =>
+              session.turn === "RED"
+                ? session.redCaptain!
+                : session.blueCaptain!;
             await session.handleMessage({
               author: { id: captain().discordSnowflake, bot: false },
-              channel, content: last.ignUsed,
-              mentions: { users: new Map() }, delete: async () => {},
+              channel,
+              content: last.ignUsed,
+              mentions: { users: new Map() },
+              delete: async () => {},
             } as any);
-            assert(!session.proposedTeams.UNDECIDED.includes(last), "Last IGN selectable");
+            assert(
+              !session.proposedTeams.UNDECIDED.includes(last),
+              "Last IGN selectable"
+            );
             const mentioned = session.proposedTeams.UNDECIDED.at(-1)!;
             await session.handleMessage({
               author: { id: captain().discordSnowflake, bot: false },
-              channel, content: `<@${mentioned.discordSnowflake}>`,
-              mentions: { users: new Map([[mentioned.discordSnowflake, { id: mentioned.discordSnowflake }]]) },
+              channel,
+              content: `<@${mentioned.discordSnowflake}>`,
+              mentions: {
+                users: new Map([
+                  [
+                    mentioned.discordSnowflake,
+                    { id: mentioned.discordSnowflake },
+                  ],
+                ]),
+              },
               delete: async () => {},
             } as any);
-            assert(!session.proposedTeams.UNDECIDED.includes(mentioned), "Last mention selectable");
+            assert(
+              !session.proposedTeams.UNDECIDED.includes(mentioned),
+              "Last mention selectable"
+            );
             const automatic = session.proposedTeams.UNDECIDED.at(-1)!;
             const random = Math.random;
             try {
@@ -1669,16 +1856,35 @@ for (const mode of ["draft", "snake"] as const) {
             } finally {
               Math.random = random;
             }
-            assert(!session.proposedTeams.UNDECIDED.includes(automatic), "Auto-pick includes last eligible player");
+            assert(
+              !session.proposedTeams.UNDECIDED.includes(automatic),
+              "Auto-pick includes last eligible player"
+            );
             while (!session.finishedPicking) {
-              await session.repairPick(game, session.proposedTeams.UNDECIDED[0].discordSnowflake);
+              await session.repairPick(
+                game,
+                session.proposedTeams.UNDECIDED[0].discordSnowflake
+              );
             }
             const parsed = parseTeams(latest);
-            assertEqual(parsed.names.RED.length + parsed.names.BLUE.length, count);
+            assertEqual(
+              parsed.names.RED.length + parsed.names.BLUE.length,
+              count
+            );
             const proposed = session.proposedTeams;
             session.commitCompletedDraft(game);
-            assertEqual(game.teams.RED.map((p) => p.discordSnowflake).join(","), proposed.RED.map((p) => p.discordSnowflake).join(","));
-            assertEqual(game.getPlayers().map((p) => p.discordSnowflake).sort().join(","), original.join(","));
+            assertEqual(
+              game.teams.RED.map((p) => p.discordSnowflake).join(","),
+              proposed.RED.map((p) => p.discordSnowflake).join(",")
+            );
+            assertEqual(
+              game
+                .getPlayers()
+                .map((p) => p.discordSnowflake)
+                .sort()
+                .join(","),
+              original.join(",")
+            );
             // Restore the captain-only fixture for subsequent boundary cases.
             game.teams.RED = [session.redCaptain!];
             game.teams.BLUE = [session.blueCaptain!];
@@ -1695,7 +1901,10 @@ for (const mode of ["draft", "snake"] as const) {
 test("draft initialization failure cancels the incomplete session but optional delivery failure does not", () =>
   fixture(async ({ game, team, channel, guild }) => {
     const roster = game.getPlayers().slice();
-    const captains = [game.getCaptainOfTeam("RED"), game.getCaptainOfTeam("BLUE")];
+    const captains = [
+      game.getCaptainOfTeam("RED"),
+      game.getCaptainOfTeam("BLUE"),
+    ];
     const roles = Object.setPrototypeOf(
       {
         cache: new Map([[PermissionsUtil.config.roles.organiserRole, true]]),
@@ -1710,36 +1919,60 @@ test("draft initialization failure cancels the incomplete session but optional d
     const originalCleanup = DiscordUtil.cleanUpAllChannelMessages;
     DiscordUtil.getGuildMember = () => member as any;
     DiscordUtil.cleanUpAllChannelMessages = async () => {};
-    const generate = () => createChatInputInteraction("organiser", {
-      guild, member, subcommand: "generate", strings: { method: "draft" },
-    });
+    const generate = () =>
+      createChatInputInteraction("organiser", {
+        guild,
+        member,
+        subcommand: "generate",
+        strings: { method: "draft" },
+      });
     const replies = (interaction: ReturnType<typeof generate>) =>
-      interaction.replies.map((reply) => reply.payload?.content ?? "").join("\n");
+      interaction.replies
+        .map((reply) => reply.payload?.content ?? "")
+        .join("\n");
     const assertRoster = () => {
-      assert(game.getPlayers().length === roster.length && roster.every((p) => game.getPlayers().includes(p)), "Original roster remains intact");
+      assert(
+        game.getPlayers().length === roster.length &&
+          roster.every((p) => game.getPlayers().includes(p)),
+        "Original roster remains intact"
+      );
       assertEqual(game.getCaptainOfTeam("RED"), captains[0]);
       assertEqual(game.getCaptainOfTeam("BLUE"), captains[1]);
     };
     const normalSend = channel.send;
     try {
       channel.send = async (payload: any) => {
-        if (payload?.embeds) throw Object.assign(new Error("Missing permissions"), { code: 50013 });
+        if (payload?.embeds)
+          throw Object.assign(new Error("Missing permissions"), {
+            code: 50013,
+          });
         return normalSend(payload);
       };
       const failed = generate();
       await team.execute(failed);
-      assert(failed.deferred && /operation failed/i.test(replies(failed)), "Organiser receives accurate failure after acknowledgement");
-      assert(!/started|in progress/i.test(replies(failed)), "No false successful start");
+      assert(
+        failed.deferred && /operation failed/i.test(replies(failed)),
+        "Organiser receives accurate failure after acknowledgement"
+      );
+      assert(
+        !/started|in progress/i.test(replies(failed)),
+        "No false successful start"
+      );
       assertEqual(team.teamPickingSession, undefined);
       assertRoster();
 
       let entered!: () => void;
       let release!: () => void;
-      const publishing = new Promise<void>((resolve) => { entered = resolve; });
-      const pending = new Promise<void>((resolve) => { release = resolve; });
+      const publishing = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      const pending = new Promise<void>((resolve) => {
+        release = resolve;
+      });
       let essentialSends = 0;
       channel.send = async (payload: any) => {
-        if (typeof payload === "string") throw new Error("Optional notification failed");
+        if (typeof payload === "string")
+          throw new Error("Optional notification failed");
         payload.embeds[0].toJSON();
         essentialSends++;
         entered();
@@ -1751,22 +1984,36 @@ test("draft initialization failure cancels the incomplete session but optional d
       await publishing;
       const duplicate = generate();
       const competing = team.execute(duplicate);
-      assert(retry.deferred && !replies(retry), "No success while initial publication is pending");
+      assert(
+        retry.deferred && !replies(retry),
+        "No success while initial publication is pending"
+      );
       release();
       await Promise.all([starting, competing]);
       const session = team.teamPickingSession as DraftTeamPickingSession;
-      assert(session.inspectRepairProgress().autoTimer, "Retry starts a live turn despite optional failures");
+      assert(
+        session.inspectRepairProgress().autoTimer,
+        "Retry starts a live turn despite optional failures"
+      );
       assert(/in progress/i.test(replies(retry)), "Success after publication");
-      assert(/already in process/i.test(replies(duplicate)), "Competing start rejected");
+      assert(
+        /already in process/i.test(replies(duplicate)),
+        "Competing start rejected"
+      );
       assertEqual(essentialSends, 1);
       assertRoster();
 
       session.invalidateForRepair();
       await team.resetTeamPickingSession();
       const expired = generate();
-      expired.editReply = async () => { throw Object.assign(new Error("Expired"), { code: 10062 }); };
+      expired.editReply = async () => {
+        throw Object.assign(new Error("Expired"), { code: 10062 });
+      };
       await team.execute(expired);
-      assert(team.isTeamPickingSessionActive(), "Expired success response does not cancel live draft");
+      assert(
+        team.isTeamPickingSessionActive(),
+        "Expired success response does not cancel live draft"
+      );
       assertRoster();
     } finally {
       DiscordUtil.getGuildMember = originalGetMember;
@@ -1781,10 +2028,13 @@ test("large late signup lists serialize and reject incomplete registration and d
     const late = longRoster(54);
     let latest: any;
     channel.send = async (payload: any) => {
-      if (payload?.embeds) latest = { embeds: payload.embeds.map((e: any) => e.toJSON()) };
+      if (payload?.embeds)
+        latest = { embeds: payload.embeds.map((e: any) => e.toJSON()) };
       return {
         id: "draft-message",
-        edit: async (p: any) => { latest = { embeds: p.embeds.map((e: any) => e.toJSON()) }; },
+        edit: async (p: any) => {
+          latest = { embeds: p.embeds.map((e: any) => e.toJSON()) };
+        },
         delete: async () => {},
       };
     };
@@ -1805,21 +2055,50 @@ test("large late signup lists serialize and reject incomplete registration and d
       if (session.lateSignups.length === 40) {
         const parsed = parseRegistration(await registration());
         assertEqual(parsed.names.length, 46);
-        assertEqual(parsed.late.join(","), late.slice(0, 40).map((p) => p.ignUsed).join(","));
+        assertEqual(
+          parsed.late.join(","),
+          late
+            .slice(0, 40)
+            .map((p) => p.ignUsed)
+            .join(",")
+        );
       }
     }
     assertEqual(session.lateSignups.length, late.length);
-    const fields = latest.embeds[0].fields.filter((f: any) => f.name.includes("Late Signups"));
+    const fields = latest.embeds[0].fields.filter((f: any) =>
+      f.name.includes("Late Signups")
+    );
     assert(fields.length > 1, "Late draft display spans fields");
-    assertEqual(fields.flatMap((f: any) => f.value.split("\n").map((v: string) => v.replace(/\\_/g, "_"))).join(","), late.map((p) => p.ignUsed).join(","));
+    assertEqual(
+      fields
+        .flatMap((f: any) =>
+          f.value.split("\n").map((v: string) => v.replace(/\\_/g, "_"))
+        )
+        .join(","),
+      late.map((p) => p.ignUsed).join(",")
+    );
     parseTeams(latest);
-    const missingPart = { embeds: [{ ...latest.embeds[0], fields: latest.embeds[0].fields.filter((f: any) => f !== fields.at(-1)) }] };
+    const missingPart = {
+      embeds: [
+        {
+          ...latest.embeds[0],
+          fields: latest.embeds[0].fields.filter(
+            (f: any) => f !== fields.at(-1)
+          ),
+        },
+      ],
+    };
     rejects(() => parseTeams(missingPart), "missing");
     const complete = await registration();
     assertEqual(parseRegistration(complete).late.length, 54);
     const incomplete = await registration();
-    const field = incomplete.embeds[0].fields.find((f: any) => f.name.includes("Late Signups"));
-    field.value = field.value.split("\n").filter((_: string, index: number) => index !== 1).join("\n");
+    const field = incomplete.embeds[0].fields.find((f: any) =>
+      f.name.includes("Late Signups")
+    );
+    field.value = field.value
+      .split("\n")
+      .filter((_: string, index: number) => index !== 1)
+      .join("\n");
     rejects(() => parseRegistration(incomplete), "truncated");
     assertEqual(game.getPlayers().length, 60);
   }));
@@ -1833,79 +2112,169 @@ test("roster field and message limits preserve complete entries at boundaries", 
     { name: "Players", entries: ["a".repeat(512), "b".repeat(512)] },
   ]).toJSON().fields!;
   assertEqual(split.length, 2);
-  assertEqual(split.map(f => f.value).join("\n").length, 1025);
+  assertEqual(split.map((f) => f.value).join("\n").length, 1025);
   const fenced = addPlayerListFields(new EmbedBuilder(), [
     { name: "Players", entries: ["a".repeat(1016)], codeBlock: true },
   ]);
   assertEqual(fenced.toJSON().fields![0].value.length, 1024);
-  const base = () => new EmbedBuilder().setTitle("T").setDescription("x".repeat(4096))
-    .addFields({ name: "A", value: "a".repeat(1024) });
-  const exact = addPlayerListFields(base(), [{ name: "B", entries: ["b".repeat(877)] }], true);
+  const base = () =>
+    new EmbedBuilder()
+      .setTitle("T")
+      .setDescription("x".repeat(4096))
+      .addFields({ name: "A", value: "a".repeat(1024) });
+  const exact = addPlayerListFields(
+    base(),
+    [{ name: "B", entries: ["b".repeat(877)] }],
+    true
+  );
   assertEqual(exact.length, 6000);
   exact.toJSON();
-  rejects(() => addPlayerListFields(base(), [{ name: "B", entries: ["b".repeat(878)] }], true), "Discord limits");
+  rejects(
+    () =>
+      addPlayerListFields(
+        base(),
+        [{ name: "B", entries: ["b".repeat(878)] }],
+        true
+      ),
+    "Discord limits"
+  );
 });
 
 test("large generated and current-team previews serialize with complete captain-first entries", () =>
   fixture(({ game, team }) => {
     game.teams.UNDECIDED = [];
     game.teams.RED.push(...longRoster(39));
-    game.teams.BLUE.push(...longRoster(39, false).map((p) => ({
-      ...p, discordSnowflake: "blue-" + p.discordSnowflake,
-    })));
+    game.teams.BLUE.push(
+      ...longRoster(39, false).map((p) => ({
+        ...p,
+        discordSnowflake: "blue-" + p.discordSnowflake,
+      }))
+    );
     // Captains may not be the first players after a shuffle.
     for (const side of ["RED", "BLUE"] as const) {
       const captain = game.teams[side].shift()!;
       game.teams[side].push(captain);
     }
-    const originalOrder = game.getPlayers().map((player) => player.discordSnowflake).join(",");
+    const originalOrder = game
+      .getPlayers()
+      .map((player) => player.discordSnowflake)
+      .join(",");
     for (const mode of ["random", "elo", "balance"] as const) {
-      const embed = new RandomTeamPickingSession(mode).createTeamGenerateEmbed(game).embeds[0].toJSON();
-      assert(embed.fields!.every((field) => field.value.length <= 1024), "Generated fields fit");
-      assert(!embed.fields!.some((field) => field.value.includes("...")), "Generated list complete");
-      assertEqual(embed.fields!.filter((field) => field.value.startsWith("**")).length, 2);
-      const all = embed.fields!.map(field => field.value).join("\n");
+      const embed = new RandomTeamPickingSession(mode)
+        .createTeamGenerateEmbed(game)
+        .embeds[0].toJSON();
+      assert(
+        embed.fields!.every((field) => field.value.length <= 1024),
+        "Generated fields fit"
+      );
+      assert(
+        !embed.fields!.some((field) => field.value.includes("...")),
+        "Generated list complete"
+      );
+      assertEqual(
+        embed.fields!.filter((field) => field.value.startsWith("**")).length,
+        2
+      );
+      const all = embed.fields!.map((field) => field.value).join("\n");
       for (const p of game.getPlayers())
-        assert(all.includes(escapeIgn(p.ignUsed!)), "Generated preview includes " + p.ignUsed);
+        assert(
+          all.includes(escapeIgn(p.ignUsed!)),
+          "Generated preview includes " + p.ignUsed
+        );
     }
     const view = team.createTeamViewEmbed(game).embeds[0].toJSON();
-    assert(view.fields!.every((field) => field.value.length <= 1024), "Team view fits");
+    assert(
+      view.fields!.every((field) => field.value.length <= 1024),
+      "Team view fits"
+    );
     for (const p of game.getPlayers())
-      assert(view.fields!.some(field => field.value.includes(escapeIgn(p.ignUsed!))), "Team view includes " + p.ignUsed);
-    assertEqual(game.getPlayers().map((player) => player.discordSnowflake).join(","), originalOrder);
+      assert(
+        view.fields!.some((field) =>
+          field.value.includes(escapeIgn(p.ignUsed!))
+        ),
+        "Team view includes " + p.ignUsed
+      );
+    assertEqual(
+      game
+        .getPlayers()
+        .map((player) => player.discordSnowflake)
+        .join(","),
+      originalOrder
+    );
     assertEqual(game.teams.RED.length, 40);
     assertEqual(game.teams.BLUE.length, 40);
   }));
 
 test("60-player recovery preview displays all roster and vote evidence", () => {
   const players = longRoster(60);
-  const teams = { RED: players.slice(0, 30), BLUE: players.slice(30), UNDECIDED: [] };
+  const teams = {
+    RED: players.slice(0, 30),
+    BLUE: players.slice(30),
+    UNDECIDED: [],
+  };
   teams.RED[0].captain = true;
   teams.BLUE[0].captain = true;
-  const votes = (["RED", "BLUE"] as const).flatMap(team =>
+  const votes = (["RED", "BLUE"] as const).flatMap((team) =>
     teams[team].map((p, i) => ({
-      team, voterId: p.discordSnowflake, targetId: teams[team][i === 1 ? 2 : 1].discordSnowflake,
+      team,
+      voterId: p.discordSnowflake,
+      targetId: teams[team][i === 1 ? 2 : 1].discordSnowflake,
       sourceMessageId: p.discordSnowflake,
-    })));
+    }))
+  );
   const result = {
-    teams, mvpVotes: votes, lateSignups: [],
-    sourceSummary: ["Verified messages"], warnings: ["Review evidence"],
-    startTime: new Date(), organiser: "Organiser", host: "Host", map: "DUELSTAL",
-    bannedClasses: [], modifiers: [], doubleElo: false, relaxed: false,
-    phase: "started", teamsDecidedBy: "RANDOMISED", seasonNumber: 1,
+    teams,
+    mvpVotes: votes,
+    lateSignups: [],
+    sourceSummary: ["Verified messages"],
+    warnings: ["Review evidence"],
+    startTime: new Date(),
+    organiser: "Organiser",
+    host: "Host",
+    map: "DUELSTAL",
+    bannedClasses: [],
+    modifiers: [],
+    doubleElo: false,
+    relaxed: false,
+    phase: "started",
+    teamsDecidedBy: "RANDOMISED",
+    seasonNumber: 1,
   };
   const command = new RecoverGameCommand({} as any);
   const preview = (command as any).previewEmbed(result) as EmbedBuilder;
   const fields = preview.toJSON().fields!;
   assert(preview.length <= 6000, "Combined recovery embed fits");
-  assert(fields.every(f => f.value.length <= 1024), "Recovery fields fit");
+  assert(
+    fields.every((f) => f.value.length <= 1024),
+    "Recovery fields fit"
+  );
   for (const side of ["RED", "BLUE"] as const) {
-    const rosterFields = fields.filter(f => f.name.startsWith(side === "RED" ? "🔴 Red (" : "🔵 Blue ("));
-    const rosterText = rosterFields.map(f => f.value).join("\n").replace(/\\_/g, "_");
-    for (const p of teams[side]) assert(rosterText.includes(p.ignUsed!), "Recovery roster includes " + p.ignUsed);
-    const voteText = fields.filter(f => f.name.startsWith(side === "RED" ? "🔴 Verified MVP" : "🔵 Verified MVP"))
-      .map(f => f.value).join("\n").replace(/\\_/g, "_");
-    for (const p of teams[side]) assert(voteText.includes(p.ignUsed! + " →"), "Recovery vote includes " + p.ignUsed);
+    const rosterFields = fields.filter((f) =>
+      f.name.startsWith(side === "RED" ? "🔴 Red (" : "🔵 Blue (")
+    );
+    const rosterText = rosterFields
+      .map((f) => f.value)
+      .join("\n")
+      .replace(/\\_/g, "_");
+    for (const p of teams[side])
+      assert(
+        rosterText.includes(p.ignUsed!),
+        "Recovery roster includes " + p.ignUsed
+      );
+    const voteText = fields
+      .filter((f) =>
+        f.name.startsWith(
+          side === "RED" ? "🔴 Verified MVP" : "🔵 Verified MVP"
+        )
+      )
+      .map((f) => f.value)
+      .join("\n")
+      .replace(/\\_/g, "_");
+    for (const p of teams[side])
+      assert(
+        voteText.includes(p.ignUsed! + " →"),
+        "Recovery vote includes " + p.ignUsed
+      );
   }
 });
 
@@ -1918,6 +2287,9 @@ test("ordinary draft with only two captains reaches a confirmable proposal", () 
     assert(session.finishedPicking, "There are no undecided players to pick");
     assert(!session.inspectRepairProgress().autoTimer, "No empty-pool timer");
     await confirmRepair(fix, guild, "teams", "finalise");
-    assert(game.hasFinalizedPlayableTeams(), "Two populated teams are playable");
+    assert(
+      game.hasFinalizedPlayableTeams(),
+      "Two populated teams are playable"
+    );
     assertEqual(game.getPlayers().length, 2);
   }));

@@ -254,10 +254,15 @@ export function createGameSnapshot(
       ? ["draft: uncommitted picks saved; manual team-picking review required"]
       : []),
     ...(preview ? ["team preview: unconfirmed teams not applied"] : []),
-    ...(session instanceof ScenarioTeamPickingSession && session.state === "inProgress"
-      ? ["scenario team preview: unconfirmed teams not applied"] : []),
+    ...(session instanceof ScenarioTeamPickingSession &&
+    session.state === "inProgress"
+      ? ["scenario team preview: unconfirmed teams not applied"]
+      : []),
     ...(game.scenarios.phase && game.scenarios.phase !== "completed"
-      ? ["scenario interactions: not automatically resumed; organiser review required"] : []),
+      ? [
+          "scenario interactions: not automatically resumed; organiser review required",
+        ]
+      : []),
     ...(game.mapVoteManager
       ? ["map vote: original Discord poll not automatically finalised"]
       : []),
@@ -420,8 +425,13 @@ export function validateGameSnapshot(
         "isDoubleElo",
         "isRelaxedSeason",
         "noElo",
-        ...(record(g) && Object.prototype.hasOwnProperty.call(g, "organiserNoElo") ? ["organiserNoElo"] : []),
-        ...(record(g) && Object.prototype.hasOwnProperty.call(g, "scenario") ? ["scenario"] : []),
+        ...(record(g) &&
+        Object.prototype.hasOwnProperty.call(g, "organiserNoElo")
+          ? ["organiserNoElo"]
+          : []),
+        ...(record(g) && Object.prototype.hasOwnProperty.call(g, "scenario")
+          ? ["scenario"]
+          : []),
         "pickOtherTeamsSupportRoles",
         "modifierMode",
         "redTeamPlan",
@@ -436,12 +446,17 @@ export function validateGameSnapshot(
   );
   requireCondition(
     (g.organiserNoElo === undefined || typeof g.organiserNoElo === "boolean") &&
-    (g.scenario === undefined || g.scenario === null || typeof g.scenario === "object"),
+      (g.scenario === undefined ||
+        g.scenario === null ||
+        typeof g.scenario === "object"),
     "optional scenario and rating fields"
   );
   if (g.scenario !== undefined && g.scenario !== null) {
     validateScenarioState(g.scenario);
-    requireCondition(g.scenario.gameToken === input.lifecycleToken, "scenario lifecycle token mismatch");
+    requireCondition(
+      g.scenario.gameToken === input.lifecycleToken,
+      "scenario lifecycle token mismatch"
+    );
   }
   requireCondition(
     g.gameStartStatus === undefined ||
@@ -648,9 +663,9 @@ export function validateGameSnapshot(
             str(wf.draft.pendingVeto.target) &&
             ["RED", "BLUE"].includes(wf.draft.pendingVeto.affected as string) &&
             !wf.draft.finishedPicking &&
-            (wf.draft.proposedTeams as Record<TeamKey, string[]>).UNDECIDED.includes(
-              wf.draft.pendingVeto.target
-            )))),
+            (
+              wf.draft.proposedTeams as Record<TeamKey, string[]>
+            ).UNDECIDED.includes(wf.draft.pendingVeto.target)))),
     "draft"
   );
   requireCondition(

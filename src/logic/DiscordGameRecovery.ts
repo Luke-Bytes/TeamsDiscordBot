@@ -11,7 +11,13 @@ import {
 } from "./ActiveGameRecovery";
 import { MatchRecoveryGate } from "./MatchRecoveryGate";
 import { isEventDraftMessage } from "./EventPickingOwnership";
+import { isEventGameMessage } from "./EventGameMessageIdentity";
 import { buildTeamPlanRecord, TeamPlanRecord } from "../util/PlanUtil";
+import {
+  findRecoveredFeedMessages,
+  RECOVERED_FEED_PAUSED,
+  RecoveredFeedIds,
+} from "./gameFeed/RecoveredGameFeed";
 
 export type RecoveryPhase = "announced" | "teams" | "started";
 export type RecoveryOptions = {
@@ -79,17 +85,18 @@ export type RecoveryProposal = {
   redPlan?: TeamPlanRecord;
   bluePlan?: TeamPlanRecord;
   announcementMessage?: Message<true>;
+  /** Absent when the current game-feed period cannot be safely identified. */
+  feedIds?: RecoveredFeedIds;
 };
 
 const emptyNames = (): Names => ({ RED: [], BLUE: [], UNDECIDED: [] });
 const normal = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
 const ignKey = (name: string) => name.toLowerCase();
+const isFriendlyWarTitle = (title?: string | null) =>
+  /^(?:🎉 )?FRIENDLY WAR ANNOUNCEMENT$/i.test(title ?? "");
 const isAnnouncement = (msg: Message) =>
-  msg.embeds.some(
-    (embed) =>
-      /FRIENDLY WAR ANNOUNCEMENT/i.test(embed.title ?? "") &&
-      !/PREVIEW/i.test(embed.title ?? "")
-  );
+  !isEventGameMessage(msg) &&
+  msg.embeds.some((embed) => isFriendlyWarTitle(embed.title));
 const isRegistration = (msg: Message) =>
   msg.embeds.some((embed) =>
     /^Registered Players \(\d+\)/i.test(embed.title ?? "")
@@ -151,20 +158,32 @@ function readRosterFields(
   const first = suffix.exec(fields[0].name);
   if (!first) {
     if (fields.length !== 1) throw new Error(duplicateMessage);
-    return { name: fields[0].name, names: extractIgns(fields[0].value, allowElo) };
+    return {
+      name: fields[0].name,
+      names: extractIgns(fields[0].value, allowElo),
+    };
   }
   const [, name, , parts, total] = first;
   if (Number(parts) < 2 || Number(parts) !== fields.length)
     throw new Error("Player list parts are missing or duplicated.");
   const names = fields.flatMap((field, index) => {
     const part = suffix.exec(field.name);
-    if (!part || part[1] !== name || Number(part[2]) !== index + 1 ||
-        part[3] !== parts || part[4] !== total)
-      throw new Error("Player list parts are missing, duplicated or ambiguous.");
+    if (
+      !part ||
+      part[1] !== name ||
+      Number(part[2]) !== index + 1 ||
+      part[3] !== parts ||
+      part[4] !== total
+    )
+      throw new Error(
+        "Player list parts are missing, duplicated or ambiguous."
+      );
     return extractIgns(field.value, allowElo);
   });
   if (names.length !== Number(total))
-    throw new Error("Player list count does not match its names (possibly truncated).");
+    throw new Error(
+      "Player list count does not match its names (possibly truncated)."
+    );
   return { name, names };
 }
 
@@ -172,7 +191,10 @@ export function parseRegistration(message: Pick<Message, "embeds">): {
   names: string[];
   late: string[];
 } {
-  if (isEventDraftMessage(message)) throw new Error("Event draft messages are not normal game evidence.");
+  if (isEventDraftMessage(message))
+    throw new Error("Event draft messages are not normal game evidence.");
+  if (isEventGameMessage(message))
+    throw new Error("Event game messages are not Friendly War evidence.");
   const embed = message.embeds.find((item) =>
     /^Registered Players \(\d+\)/i.test(item.title ?? "")
   );
@@ -181,12 +203,18 @@ export function parseRegistration(message: Pick<Message, "embeds">): {
   const lateFields = embed.fields.filter((field) =>
     /Late Signups/i.test(field.name)
   );
-  const { name: lateName, names: late } = readRosterFields(lateFields, false, "Multiple Late Signups fields make registration ambiguous.");
+  const { name: lateName, names: late } = readRosterFields(
+    lateFields,
+    false,
+    "Multiple Late Signups fields make registration ambiguous."
+  );
   if (lateFields.length) {
     const declared = /^\s*Late Signups\s*\((\d+)\)\s*$/i.exec(lateName);
     if (!declared) throw new Error("Malformed Late Signups count.");
     if (late.length !== Number(declared[1]))
-      throw new Error("Late Signups count does not match its names (possibly truncated).");
+      throw new Error(
+        "Late Signups count does not match its names (possibly truncated)."
+      );
   }
   const count = Number(/\((\d+)\)/.exec(embed.title ?? "")?.[1]);
   if (names.length !== count || (embed.description ?? "").includes("..."))
@@ -204,7 +232,10 @@ export function parseTeams(message: Pick<Message, "embeds">): {
   method: GameInstance["teamsDecidedBy"] | null;
   captains: { RED?: string; BLUE?: string };
 } {
-  if (isEventDraftMessage(message)) throw new Error("Event draft messages are not normal game evidence.");
+  if (isEventDraftMessage(message))
+    throw new Error("Event draft messages are not normal game evidence.");
+  if (isEventGameMessage(message))
+    throw new Error("Event game messages are not Friendly War evidence.");
   const embed = message.embeds.find((item) =>
     /^(Current Teams|Snake Drafting Teams|Drafting Teams)$/i.test(
       item.title ?? ""
@@ -225,16 +256,22 @@ export function parseTeams(message: Pick<Message, "embeds">): {
     result[team] = names;
     const claimed = /\[(\d+)\]/.exec(name);
     if (claimed && names.length !== Number(claimed[1]))
-      throw new Error(`Teams embed ${team} count does not match listed players.`);
+      throw new Error(
+        `Teams embed ${team} count does not match listed players.`
+      );
   }
-  const late = readRosterFields(embed.fields.filter((field) => /Late Signups/i.test(field.name)));
+  const late = readRosterFields(
+    embed.fields.filter((field) => /Late Signups/i.test(field.name))
+  );
   const lateCount = /\[(\d+)\]/.exec(late.name);
   if (lateCount && late.names.length !== Number(lateCount[1]))
     throw new Error("Late Signups count does not match listed players.");
   uniqueNames(result);
   const allNames = [...Object.values(result).flat(), ...late.names].map(ignKey);
   if (new Set(allNames).size !== allNames.length)
-    throw new Error("The recovered roster cannot be final: duplicate usernames including late signups.");
+    throw new Error(
+      "The recovered roster cannot be final: duplicate usernames including late signups."
+    );
   const title = embed.title ?? "";
   return {
     names: result,
@@ -295,11 +332,9 @@ export function parseModifiers(
 export function parseAnnouncement(
   message: Pick<Message, "embeds">
 ): Announcement {
-  const embed = message.embeds.find(
-    (item) =>
-      /FRIENDLY WAR ANNOUNCEMENT/i.test(item.title ?? "") &&
-      !/PREVIEW/i.test(item.title ?? "")
-  );
+  const embed = !isEventGameMessage(message)
+    ? message.embeds.find((item) => isFriendlyWarTitle(item.title))
+    : undefined;
   if (!embed) throw new Error("Not a confirmed game announcement.");
   const field = (name: string) =>
     embed.fields.find((item) => item.name.toUpperCase().includes(name))?.value;
@@ -318,10 +353,13 @@ export function parseAnnouncement(
   const hostMatch = /^Hosted by (.*)$/.exec(footer);
   const description = embed.description ?? "";
   const elo = field("ELO")?.replace(/\*/g, "").trim() ?? "";
-  const relaxed = /Relaxed season/i.test(description) || /Relaxed season/i.test(elo);
+  const relaxed =
+    /Relaxed season/i.test(description) || /Relaxed season/i.test(elo);
   // Older announcements mention Double Elo even when it is unavailable in a Relaxed season.
   const organiserNoElo = !relaxed && /^Disabled\b/i.test(elo);
-  const doubleElo = !relaxed && !organiserNoElo &&
+  const doubleElo =
+    !relaxed &&
+    !organiserNoElo &&
     (/Double Elo/i.test(elo) || /Double Elo/i.test(description));
   return {
     startTime,
@@ -372,6 +410,7 @@ async function fetchLinked(
     message.channelId !== channelId ||
     message.author.id !== guild.client.user?.id ||
     isEventDraftMessage(message) ||
+    isEventGameMessage(message) ||
     !expected(message)
   ) {
     throw new Error(
@@ -412,7 +451,12 @@ async function channelHistory(
         "Discord history pagination limit reached before the game window was fully scanned."
       );
   }
-  return messages.filter((msg) => msg.createdTimestamp >= after && !isEventDraftMessage(msg));
+  return messages.filter(
+    (msg) =>
+      msg.createdTimestamp >= after &&
+      !isEventDraftMessage(msg) &&
+      !isEventGameMessage(msg)
+  );
 }
 
 async function requiredHistory(
@@ -552,7 +596,7 @@ export function assertRepairableRecoveredGame(game: GameInstance): void {
     !game.hasFinalizedPlayableTeams() ||
     !game.announcementMessage ||
     !game.recoveryPausedWorkflows.some((item) =>
-      item.includes("Original timers, polls, feed updates")
+      item.startsWith("Original timers, polls,")
     ) ||
     game.isRestarting
   )
@@ -1225,8 +1269,31 @@ export async function buildDiscordRecovery(
   warnings.push(
     "Original game UUID, draft slots, captain class-ban history and automatic timers cannot be reconstructed. Undiscoverable MVP votes must be recast."
   );
+  // Only attach to the latest announced game's own publications. Roster
+  // evidence may instead come from a slash reply or a final draft.
+  const feedMessages =
+    announcementMessage && nextAnnouncementTime === undefined && !repairGame
+      ? findRecoveredFeedMessages(
+          feeds.filter(
+            (message) =>
+              message.createdTimestamp >= announcementMessage.createdTimestamp
+          ),
+          config.channels.gameFeed,
+          guild.client.user?.id
+        )
+      : undefined;
+  const feedIds = feedMessages
+    ? {
+        registration: feedMessages.registration?.id,
+        teams: feedMessages.teams?.id,
+      }
+    : undefined;
   warnings.push(
-    "Discord roles/voice channels and feed messages are NOT modified by recovery."
+    repairGame
+      ? "Discord roles, voice channels and feeds are unchanged by repair."
+      : feedIds
+        ? "Game feeds will resume; missing feed messages will be recreated. Roles and voice channels are unchanged."
+        : "Game feeds stay paused because the current feed period cannot be verified. Roles and voice channels are unchanged."
   );
   const plans = (
     history: Message<true>[]
@@ -1359,6 +1426,8 @@ export async function buildDiscordRecovery(
       teamsMessage,
       finalDraft,
       approvalEvidence,
+      feedMessages?.registration,
+      feedMessages?.teams,
     ].map((m) =>
       m
         ? {
@@ -1373,6 +1442,7 @@ export async function buildDiscordRecovery(
           }
         : null
     ),
+    feedIds,
     sourceSummary,
     warnings,
   });
@@ -1400,6 +1470,7 @@ export async function buildDiscordRecovery(
     redPlan,
     bluePlan,
     announcementMessage,
+    feedIds,
   };
 }
 
@@ -1552,7 +1623,8 @@ export function installDiscordRecovery(proposal: RecoveryProposal): void {
   game.blueTeamPlan = proposal.bluePlan;
   game.announcementMessage = proposal.announcementMessage;
   game.recoveryPausedWorkflows = [
-    "Original timers, polls, feed updates, draft session and MVP vote collectors were not resumed",
+    "Original timers, polls, draft session and MVP vote collectors were not resumed",
+    RECOVERED_FEED_PAUSED,
     "Verify captains, banned classes, plans, no-ELO status and Discord roles manually",
   ];
   if (proposal.phase === "started") {

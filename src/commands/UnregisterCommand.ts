@@ -66,7 +66,12 @@ export default class UnregisterCommand implements Command {
     targetUser: User,
     expectedToken?: string
   ): Promise<void> {
-    if (!PermissionsUtil.isChannel({ channelId: interaction.channelId ?? undefined }, "registration")) {
+    if (
+      !PermissionsUtil.isChannel(
+        { channelId: interaction.channelId ?? undefined },
+        "registration"
+      )
+    ) {
       await interaction.reply({
         content: "You can only unregister in the registration channel.",
         flags: MessageFlags.Ephemeral,
@@ -78,7 +83,8 @@ export default class UnregisterCommand implements Command {
     const token = game.getLifecycleToken();
     if (expectedToken !== undefined && expectedToken !== token) {
       await interaction.reply({
-        content: "This announcement is no longer active. Please use the latest announcement or /unregister.",
+        content:
+          "This announcement is no longer active. Please use the latest announcement or /unregister.",
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -114,10 +120,13 @@ export default class UnregisterCommand implements Command {
 
     if (!isRegistered) {
       await interaction.reply({
-        content: expectedToken !== undefined
-          ? "You are not registered for the announced game."
-          : `${discordUserName} is not registered for the announced game.`,
-        ...(expectedToken !== undefined ? { flags: MessageFlags.Ephemeral } : {}),
+        content:
+          expectedToken !== undefined
+            ? "You are not registered for the announced game."
+            : `${discordUserName} is not registered for the announced game.`,
+        ...(expectedToken !== undefined
+          ? { flags: MessageFlags.Ephemeral }
+          : {}),
       });
       return;
     }
@@ -142,7 +151,10 @@ export default class UnregisterCommand implements Command {
     let draftSyncFailed = false;
     const result = await this.teamCommand.runRosterOperation(async () => {
       if (!game.announced || game.getLifecycleToken() !== token) {
-        return { error: "The announced game changed before unregistering. Please check the roster." };
+        return {
+          error:
+            "The announced game changed before unregistering. Please check the roster.",
+        };
       }
       const removed = await game.removePlayerByDiscordId(discordUserId);
       if (!removed?.error) {
@@ -151,7 +163,10 @@ export default class UnregisterCommand implements Command {
           await session?.handleUnregister?.(discordUserId);
         } catch (error) {
           draftSyncFailed = true;
-          console.error(`Unregister draft sync failed member=${discordUserId}`, error);
+          console.error(
+            `Unregister draft sync failed member=${discordUserId}`,
+            error
+          );
         }
       }
       return removed;
@@ -159,7 +174,9 @@ export default class UnregisterCommand implements Command {
 
     if (!result?.error) {
       const warnings: string[] = draftSyncFailed
-        ? ["The team-picking display could not be updated; ask an organiser to check it."]
+        ? [
+            "The team-picking display could not be updated; ask an organiser to check it.",
+          ]
         : [];
       try {
         const member = await interaction.guild?.members.fetch(discordUserId);
@@ -173,20 +190,27 @@ export default class UnregisterCommand implements Command {
             try {
               await member.roles.remove(roleId);
             } catch (error) {
-              console.error(`Unregister role cleanup failed member=${discordUserId} role=${roleId}`, error);
+              console.error(
+                `Unregister role cleanup failed member=${discordUserId} role=${roleId}`,
+                error
+              );
               warnings.push("Discord roles could not be fully cleaned up.");
             }
           }
         }
       } catch (error) {
         if (discordErrorCode(error) !== 10007) {
-          console.warn(`Unregister member lookup failed member=${discordUserId}`, error);
+          console.warn(
+            `Unregister member lookup failed member=${discordUserId}`,
+            error
+          );
           warnings.push("Discord member/role cleanup was unavailable.");
         }
       }
-      const message = interaction.user.id === targetUser.id
-        ? "You have successfully unregistered from the game!"
-        : `${discordUserName} has been successfully unregistered.`;
+      const message =
+        interaction.user.id === targetUser.id
+          ? "You have successfully unregistered from the game!"
+          : `${discordUserName} has been successfully unregistered.`;
       const easterEgg =
         interaction.user.id === targetUser.id && !warnings.length
           ? unregistrationEasterEgg()

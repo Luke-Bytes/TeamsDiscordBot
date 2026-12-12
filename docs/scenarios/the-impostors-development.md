@@ -20,19 +20,20 @@
 
 ### Remaining recommended defaults (not additional user approvals)
 
-| Topic | Recommended v1 default |
-| --- | --- |
-| Impostor count | One per side at 8 players; two at 9-15; three at 16+ (initial cap of three impostors, not a player cap). Use smaller team for same count on both sides. |
-| Role knowledge | Impostors do not know each other; captains included in random draw. |
-| Mission assignment | Five distinct cards, complete any four. One optional private pregame reroll of an unwanted card (or an entire hand if necessary for feasibility; prefer single card for simplicity). No role questionnaire or global constrained allocation. |
-| Compulsory sabotage | One slot per impostor, assigned a random effect and distinct team window; auto activation earns credit if applied. |
-| Voting | All team members vote, including impostors; up to N distinct teammate suspects, no self-vote; 60-90s (recommend 90s), majority of frozen team with nonempty ballots for a valid team result; no arbitrary tie resolution. |
-| Postgame | Four-minute discussion, 90s ballot, 90s mission claim window, approximately 45s anonymous mission reveal/speculation, then final reveal. |
-| Rating | Recommend No Elo for first release; require explicit organiser choice rather than silently overriding existing rules. User has not confirmed whether it must be forced. |
-| Incomplete opportunities | Keep 4-of-5 quota, report claims accurately; technical/unreached voice slot neutral, not player fault. Do not automatically grant perfect victory for incomplete assignments. |
-| Crash | Abort unfinished scenario on unexpected restart, use simple shared effect cleanup/operational receipts and existing recovery. No replay, no dedicated scenario database or elaborate crash-resumption. |
+| Topic                    | Recommended v1 default                                                                                                                                                                                                                       |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Impostor count           | One per side at 8 players; two at 9-15; three at 16+ (initial cap of three impostors, not a player cap). Use smaller team for same count on both sides.                                                                                      |
+| Role knowledge           | Impostors do not know each other; captains included in random draw.                                                                                                                                                                          |
+| Mission assignment       | Five distinct cards, complete any four. One optional private pregame reroll of an unwanted card (or an entire hand if necessary for feasibility; prefer single card for simplicity). No role questionnaire or global constrained allocation. |
+| Compulsory sabotage      | One slot per impostor, assigned a random effect and distinct team window; auto activation earns credit if applied.                                                                                                                           |
+| Voting                   | All team members vote, including impostors; up to N distinct teammate suspects, no self-vote; 60-90s (recommend 90s), majority of frozen team with nonempty ballots for a valid team result; no arbitrary tie resolution.                    |
+| Postgame                 | Four-minute discussion, 90s ballot, 90s mission claim window, approximately 45s anonymous mission reveal/speculation, then final reveal.                                                                                                     |
+| Rating                   | Recommend No Elo for first release; require explicit organiser choice rather than silently overriding existing rules. User has not confirmed whether it must be forced.                                                                      |
+| Incomplete opportunities | Keep 4-of-5 quota, report claims accurately; technical/unreached voice slot neutral, not player fault. Do not automatically grant perfect victory for incomplete assignments.                                                                |
+| Crash                    | Abort unfinished scenario on unexpected restart, use simple shared effect cleanup/operational receipts and existing recovery. No replay, no dedicated scenario database or elaborate crash-resumption.                                       |
 
 Review findings that remain relevant:
+
 - Existing ScenarioCoordinator actions and stages are preparation-only. Its isLive() requires idle and not finished, complete() clears actions, startBlock() requires completed prep. GameInstance.completeGameStart() clears scenario schedules. Live and postgame need explicit capability gates rather than weakening all guards.
 - GameCommand.startGameWithRosterLock completes after Discord setup/planning, not real Minecraft start. Use announced-time estimate as approved above and bot start status as a safety check, not a phase signal.
 - GameCommand /game end currently sets isFinished, moves players to shared team-picking VC and opens MVP. For this scenario defer merging teams until final ballot lock. /game shutdown must not erase a pending scenario result or leave a temporary effect active.
@@ -65,19 +66,19 @@ Prior review source evidence: root AGENTS.md, both temporary documents, foundati
 
 The descriptions below are the objectives. Do not add qualifications, new limits, stricter completion criteria, verification obligations, additional missions or reinterpretations. Shotbow has given permission for these in the custom game as stated by the user. The ordinary conduct rules still apply outside the permitted mission context; no license for unrelated grief, throwing, harassment, theft or enemy coordination. No extra credit for repetition or completing more than the required four.
 
-| ID / label | User-supplied objective |
-| --- | --- |
-| confession / Confession | Place a sign in the open in your base saying 'THE IMPOSTER? ITS ME' |
-| furnace-failure / Furnace Failure | Break 1 of your bunker's furnaces while it's cooking gold |
-| crop-failure / Crop Failure | Break 15 of your farm's crops as NOT farmer |
-| potion-waster / Potion Waster | Waste a potion in front of a team mate |
-| bunker-blockade / Bunker Blockade | Block your own bunker off with at least 3 blocks |
-| witch-hunt / Witch Hunt | Hide your own team's witch |
-| diamond-denial / Diamond Denial | Cover 1 of the dia while your team controls mid |
-| fake-gapple / Fake Gapple | Convince your team 1 of the enemies they are fighting ate a gapple when they didn't |
-| property-development / Property Development | Build a house on your team's path to mid |
-| hoe-donation / Hoe Donation | Drop 10 wooden hoes on the level 1 enchanting table |
-| inside-job / Inside Job | Grief your gold mine and get your team to believe the enemy did it |
+| ID / label                                  | User-supplied objective                                                             |
+| ------------------------------------------- | ----------------------------------------------------------------------------------- |
+| confession / Confession                     | Place a sign in the open in your base saying 'THE IMPOSTER? ITS ME'                 |
+| furnace-failure / Furnace Failure           | Break 1 of your bunker's furnaces while it's cooking gold                           |
+| crop-failure / Crop Failure                 | Break 15 of your farm's crops as NOT farmer                                         |
+| potion-waster / Potion Waster               | Waste a potion in front of a team mate                                              |
+| bunker-blockade / Bunker Blockade           | Block your own bunker off with at least 3 blocks                                    |
+| witch-hunt / Witch Hunt                     | Hide your own team's witch                                                          |
+| diamond-denial / Diamond Denial             | Cover 1 of the dia while your team controls mid                                     |
+| fake-gapple / Fake Gapple                   | Convince your team 1 of the enemies they are fighting ate a gapple when they didn't |
+| property-development / Property Development | Build a house on your team's path to mid                                            |
+| hoe-donation / Hoe Donation                 | Drop 10 wooden hoes on the level 1 enchanting table                                 |
+| inside-job / Inside Job                     | Grief your gold mine and get your team to believe the enemy did it                  |
 
 No invented proof standard for "convince", crop class/duty, sign length, witch, house, mine or potion. Do not turn the previous review's proposed three-block cap, 15-second obstruction limit, exact house footprint, specific potion or screenshot requirements into rules. If unusual conduct questions arise, use existing community moderation rather than bot enforcement. Honour rules and player honesty are intentional.
 
@@ -87,14 +88,14 @@ Opportunity examples (not new requirements): defenders may prefer base missions;
 
 Implement all six effect types using a shared scenario voice effect service with generic inputs (match token, effect ID, team/channel, eligible participants, duration, selection policy, optional captain ID) and results (targets, started/ended, applied/failed/void, reason). No Impostors role semantics in reusable adapter. Keep scheduling, role/slot entitlement and scoring inside Impostors or shared runtime helper, not Discord effect code.
 
-| Effect | Target selection | Duration |
-| --- | --- | --- |
-| Radio Silence | Random ~30% of eligible connected team members, server mute | 3 min |
-| Blackout | Random ~20% of eligible connected team members, server deafen | 1 min |
-| Quarantine | 2-3 random eligible team members moved to a temporary private same-team VC | 2 min |
-| Communications Split | Randomly partition eligible team members into two same-team groups; one group remains, the other moves to a temporary same-team VC | 2 min |
-| Solitary Confinement | One random eligible team member moved to a temporary same-team VC | 3 min |
-| Leaderless | Current frozen team's captain, server mute | 2 min |
+| Effect               | Target selection                                                                                                                   | Duration |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| Radio Silence        | Random ~30% of eligible connected team members, server mute                                                                        | 3 min    |
+| Blackout             | Random ~20% of eligible connected team members, server deafen                                                                      | 1 min    |
+| Quarantine           | 2-3 random eligible team members moved to a temporary private same-team VC                                                         | 2 min    |
+| Communications Split | Randomly partition eligible team members into two same-team groups; one group remains, the other moves to a temporary same-team VC | 2 min    |
+| Solitary Confinement | One random eligible team member moved to a temporary same-team VC                                                                  | 3 min    |
+| Leaderless           | Current frozen team's captain, server mute                                                                                         | 2 min    |
 
 All six available for random assignment. No deferment or replacement effects. Leaderless deliberately targets the captain and Solitary Confinement is single-player; other targets chosen randomly without names typed. The effect does not reveal its impostor actor. For percentages use rounded count with min 1 and sensible cap preserving some unaffected members; e.g. 10 connected eligible -> 3 mute, 2 deafen. Quarantine -> 2 for smaller connected groups, 3 for ten or more (proposed); leave others able to communicate. Split groups as evenly as possible; random which stays. Never mix enemy teams. If insufficient eligible targets, missing captain or inaccessible resource, mark slot void rather than silently select an unrelated person. All effects must work in offline tests; actual Discord behaviour subject to normal permissions and separately authorised staging validation.
 
@@ -103,10 +104,10 @@ All six available for random assignment. No deferment or replacement effects. Le
 Use announcement start time + 3 minutes as estimated play start, fixed when the bot's normal start workflow completes. E.g. 13:00 announcement -> estimated 13:03 play start; windows near expected Phase 3/4/5 (ordinary phases nominally ten minutes).
 
 | Window | Offset from estimated play start | Example with 13:00 announcement |
-| --- | --- | --- |
-| 1 | 20-24 min | 13:23-13:27 |
-| 2 | 30-34 min | 13:33-13:37 |
-| 3 | 40-44 min | 13:43-13:47 |
+| ------ | -------------------------------- | ------------------------------- |
+| 1      | 20-24 min                        | 13:23-13:27                     |
+| 2      | 30-34 min                        | 13:33-13:37                     |
+| 3      | 40-44 min                        | 13:43-13:47                     |
 
 Proposed one compulsory slot per impostor; distinct same-team windows for up to three actors, assign randomly; choose enough windows to match N (earlier windows preferred to reduce short-game voids). Opposite-team effects can coincide, not same-team overlaps. If future count exceeds three, revisit scheduling separately. Pick effect type randomly, avoid repeats per team when practical. Do not delay match finish for a slot.
 
@@ -143,6 +144,7 @@ First Impressions: optional private prediction after role assignment, before bot
 Final discussion four minutes in separate team VCs; allow team text participation, no demands for role proof or mandatory speech. Then 90-second final ballot (proposed; originally one minute). Each frozen eligible participant including impostors can choose up to N distinct teammates (N = assigned impostor count on their own team). One vote per selected suspect, no self, duplicates, enemy, nonparticipant, stale ID. Explicit submit/abstain, edit until deadline, private responses. Same role-independent UI and error messages for everyone. More than 25 candidates use pagination/multi-page selection and review/submit atomically, not reject larger teams. No public live totals or individual votes, no public turnout by role. Generic deadline and reminders. Never reveal missions or evidence before both team ballots are locked.
 
 Recommended tally:
+
 1. Frozen denominator R = original team's eligible roster. Majority positive-ballot quorum floor(R/2)+1 (one valid nonempty ballot per eligible voter). Explicit abstain distinct from absent; neither establishes positive quorum. No reduction for disconnect/strategic unregister. If no quorum, team deduction inconclusive; no hidden/exposed credit from invalid tally.
 2. Count each selected suspect once per ballot. Rank positive counts; fill N seats from highest down. If tied group fits remaining seats, all are definite accused; if tied group straddles cutoff, leave those seats unresolved (no random ID tiebreak). No runoff recommended for v1; can reuse configurable policy later. Fewer positive suspects than N => incomplete.
 3. Valid quorum + N definite accused = complete. Definite accused impostor exposed; with incomplete tally, unaccused impostor is inconclusive, not confirmed hidden. In complete tally, unaccused impostor stayed hidden. Innocents' deduction result is how many true impostors exposed; full/partial/none on valid complete tally, unresolved otherwise. Team deduction independent of match result.
@@ -167,21 +169,22 @@ Nominal total after /game end = 4 min discussion + 90s vote + 90s claims + 45s s
 ## 8. Scoring
 
 Keep normal Annihilation result and scenario result independent. Winning own team remains core; no Elo bonuses, persistent leaderboards or reward for losing. Normal winner authoritative; no need to sacrifice defence or extend game for a mission. Four of five distinct self-reported physical missions satisfies physical assignment. Five gives no extra scoring reward. Compulsory voice slot successful application is separate. Recommended combined assignment:
+
 - PASS when 4+ physical claims and voice slot fulfilled (manual or fallback).
 - FAIL when fewer than four claimed or deliberate noncompletion established by normal rule enforcement; no automated misconduct inference from nonresponse.
 - INCONCLUSIVE when physical quota met but slot never safely reached/applied due to short game/technical problem. Do not penalise normal result or manufacture perfect victory. Report actual claimed count and voice status regardless.
 - Scenario void on aborted/invalid match, role-integrity failure or unresolved critical technical failure. Unknown winner distinct from loss; no perfect label until winner confirmed. No automatic quota reduction for impossible card; rerolls pregame and spare card mitigate.
 
-| Own team won | Assignment pass | Hidden | Result label (proposed) |
-| --- | --- | --- | --- |
-| yes | yes | yes | Perfect Impostor Victory |
-| yes | yes | no | Won the War, Cover Blown |
-| yes | no | yes | Won the War, Assignment Incomplete |
-| yes | no | no | Won the War, Exposed |
-| no | yes | yes | Successful Deception (match lost) |
-| no | yes | no | Missions Complete, Cover Blown |
-| no | no | yes | Stayed Hidden, Assignment Incomplete |
-| no | no | no | Assignment Incomplete, Exposed |
+| Own team won | Assignment pass | Hidden | Result label (proposed)              |
+| ------------ | --------------- | ------ | ------------------------------------ |
+| yes          | yes             | yes    | Perfect Impostor Victory             |
+| yes          | yes             | no     | Won the War, Cover Blown             |
+| yes          | no              | yes    | Won the War, Assignment Incomplete   |
+| yes          | no              | no     | Won the War, Exposed                 |
+| no           | yes             | yes    | Successful Deception (match lost)    |
+| no           | yes             | no     | Missions Complete, Cover Blown       |
+| no           | no              | yes    | Stayed Hidden, Assignment Incomplete |
+| no           | no              | no     | Assignment Incomplete, Exposed       |
 
 If any axis unknown/inconclusive, show known achievements and neutral outcome, not binary fabricated label. All innocent players have normal match result plus team deduction/optional detective achievements, no assignment. Full perfect victory never granted with failed/inconclusive mission or vote. Losing impostor partial result is descriptive, not competitive bonus.
 
@@ -191,16 +194,16 @@ Winner may be reported before/after end; preserve scoring axes at lock, compute 
 
 One GameInstance, one match token, normal team/registration/captain/winner authority. Extend ScenarioTypes and ScenarioCoordinator with optional runtime/postgame capability and explicit action/stage policy. Current preparation phase is still completed to pass normal game start; separate runtime state or stage type for live/postgame rather than weakening isLive() globally. Keep existing seven modes untouched, use general reusable helpers for future game overlays. Do not build unrelated scenarios or speculative general-purpose engine.
 
-| Runtime stage | Entry / responsibility |
-| --- | --- |
-| preparation | Normal final team event; assign cards and optional predictions/reroll, finish prep. |
-| playing | Normal successful bot start, lock predictions, compute announced-time estimate and schedule shared voice effects; no separate host command. |
-| discussion | /game end, stop effects, keep team VCs separate, start four-minute timer. |
-| voting | Timed private ballots; freeze both teams at deadline, tally once. |
-| claims | Private impostor self-report, lock at deadline. |
-| mission-reveal | Anonymous reported mission lists, short timed speculation. |
-| result-ready | Reveal roles/results; safe shutdown/persistence. |
-| aborted/void | Cancel timers, restore effects, preserve ordinary game, neutral result and bounded cleanup. |
+| Runtime stage  | Entry / responsibility                                                                                                                      |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| preparation    | Normal final team event; assign cards and optional predictions/reroll, finish prep.                                                         |
+| playing        | Normal successful bot start, lock predictions, compute announced-time estimate and schedule shared voice effects; no separate host command. |
+| discussion     | /game end, stop effects, keep team VCs separate, start four-minute timer.                                                                   |
+| voting         | Timed private ballots; freeze both teams at deadline, tally once.                                                                           |
+| claims         | Private impostor self-report, lock at deadline.                                                                                             |
+| mission-reveal | Anonymous reported mission lists, short timed speculation.                                                                                  |
+| result-ready   | Reveal roles/results; safe shutdown/persistence.                                                                                            |
+| aborted/void   | Cancel timers, restore effects, preserve ordinary game, neutral result and bounded cleanup.                                                 |
 
 Use token/revision/stage/deadline checks, fixed server deadlines, idempotent transitions, shared roster lock for roster/start/end/shutdown decisions and effect reservation before async REST. Don't wait under lock for callback reacquiring it. End invalidates activation before awaiting cleanup. Stale interaction cannot affect next game. Ordinary game flow not held indefinitely. No separate game manager.
 
@@ -225,25 +228,25 @@ Use token/revision/stage/deadline checks, fixed server deadlines, idempotent tra
 
 ## 10. Acceptance criteria and test matrix
 
-| Area / example | Expected |
-| --- | --- |
-| 8v8, 10v10, 12v12, 16+ teams, uneven valid roster and >25 candidates | Correct minimum, same N using smaller side, no arbitrary player cap, pagination/atomic ballots, no duplicate role IDs. |
-| Map/role opportunity and reroll | Exactly eleven unchanged objectives; five unique cards, one allowed pregame reroll, fixed role and hand, no forced role change, no formal proof or invented constraints. |
-| DM blocked, stale/forwarded control, wrong owner/guild/team, organiser resend, roster changes | Private reopen, generic failure, no impersonation, token/revision/stage validation, no public role leak, no silent reshuffle. |
-| 13:00 announcement, bot start before/after 13:03, reschedule, failed/duplicate start | Estimate 13:03 for that announcement, windows 13:23 etc, no host phase command, no activation before normal start, no stale scheduling or pretend phase detection. |
-| All six sabotage types | Random group or explicit solo/captain policy, correct durations, mute only/deafen only/move correctly, same-team split, no enemy/spectator/bot/out-of-VC target, include impostors in pool. All enabled in effect catalogue, no deferral. |
-| Manual delay versus automatic fallback, short game, duplicate click/timer | Slot once, full duration fits, no overlap, no late/catch-up activation after end, actual application status, short/technical void. |
-| Already server-muted/deafened, known moderator conflict, captain unavailable, spectator | Skip conflicting prior state, simple spectator check, restore only flags actually changed, staff priority, no blanket clear, unavailable target void. Same-value conflict limitation explicit. |
-| Partial REST failure, move/disconnect/rejoin, temporary channel access, permission missing | Track per-target state, bounded safe restore/hand off, no force reconnect or unrelated move/delete, no duplicate effects, actionable cleanup. |
-| Stream permission roles/member/admin/active streams, isolation | Effective deny for ordinary participant, no permanent/global changes, restore own changes, privileged/external limitations disclosed, no false guarantee. |
-| End/cancel/reset/intentional restart/emergency stop; unexpected crash | Timers invalidated, normal cleanup restores owned state, no replay on restart, minimal operational receipts/manual reconciliation, no full crash-resumption requirement; don't blindly unmute. |
-| Discussion, private vote, First Impressions, tie/quorum/abstain/absent | Four-minute separate VC, timed private ballot, all eligible votes count, deterministic unresolved tie, no self/duplicate/enemy, no live totals or raw ballots; early guess optional. |
-| Claims, missing claim, duplicate/unassigned mission, early mission reveal | Impostor self-report only; no evidence/verification required; lock both ballots first, anonymous reported list, speculation period, then roles, no reopen. |
-| All eight outcome combinations plus incomplete/void/unknown winner | Separate normal winner, physical quota and actual voice status, hidden only with valid complete vote; no losing bonus or perfect with failed mission, correct fun awards. |
-| Repeated end/shutdown, winner/forfeit, MVP, recovery | Ordinary match result/persistence once, bounded postgame and safe skip, no premature team merge/secret leak, no reset while known effects unresolved without authorised handoff. |
-| Existing seven modes and none; upcoming guide, announcement and Navi | Regression unchanged, no new selectable entry until implemented/tested, guide accurate, future reusable modules independent, no raw secret state/temporary doc in Navi. |
+| Area / example                                                                                | Expected                                                                                                                                                                                                                                  |
+| --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 8v8, 10v10, 12v12, 16+ teams, uneven valid roster and >25 candidates                          | Correct minimum, same N using smaller side, no arbitrary player cap, pagination/atomic ballots, no duplicate role IDs.                                                                                                                    |
+| Map/role opportunity and reroll                                                               | Exactly eleven unchanged objectives; five unique cards, one allowed pregame reroll, fixed role and hand, no forced role change, no formal proof or invented constraints.                                                                  |
+| DM blocked, stale/forwarded control, wrong owner/guild/team, organiser resend, roster changes | Private reopen, generic failure, no impersonation, token/revision/stage validation, no public role leak, no silent reshuffle.                                                                                                             |
+| 13:00 announcement, bot start before/after 13:03, reschedule, failed/duplicate start          | Estimate 13:03 for that announcement, windows 13:23 etc, no host phase command, no activation before normal start, no stale scheduling or pretend phase detection.                                                                        |
+| All six sabotage types                                                                        | Random group or explicit solo/captain policy, correct durations, mute only/deafen only/move correctly, same-team split, no enemy/spectator/bot/out-of-VC target, include impostors in pool. All enabled in effect catalogue, no deferral. |
+| Manual delay versus automatic fallback, short game, duplicate click/timer                     | Slot once, full duration fits, no overlap, no late/catch-up activation after end, actual application status, short/technical void.                                                                                                        |
+| Already server-muted/deafened, known moderator conflict, captain unavailable, spectator       | Skip conflicting prior state, simple spectator check, restore only flags actually changed, staff priority, no blanket clear, unavailable target void. Same-value conflict limitation explicit.                                            |
+| Partial REST failure, move/disconnect/rejoin, temporary channel access, permission missing    | Track per-target state, bounded safe restore/hand off, no force reconnect or unrelated move/delete, no duplicate effects, actionable cleanup.                                                                                             |
+| Stream permission roles/member/admin/active streams, isolation                                | Effective deny for ordinary participant, no permanent/global changes, restore own changes, privileged/external limitations disclosed, no false guarantee.                                                                                 |
+| End/cancel/reset/intentional restart/emergency stop; unexpected crash                         | Timers invalidated, normal cleanup restores owned state, no replay on restart, minimal operational receipts/manual reconciliation, no full crash-resumption requirement; don't blindly unmute.                                            |
+| Discussion, private vote, First Impressions, tie/quorum/abstain/absent                        | Four-minute separate VC, timed private ballot, all eligible votes count, deterministic unresolved tie, no self/duplicate/enemy, no live totals or raw ballots; early guess optional.                                                      |
+| Claims, missing claim, duplicate/unassigned mission, early mission reveal                     | Impostor self-report only; no evidence/verification required; lock both ballots first, anonymous reported list, speculation period, then roles, no reopen.                                                                                |
+| All eight outcome combinations plus incomplete/void/unknown winner                            | Separate normal winner, physical quota and actual voice status, hidden only with valid complete vote; no losing bonus or perfect with failed mission, correct fun awards.                                                                 |
+| Repeated end/shutdown, winner/forfeit, MVP, recovery                                          | Ordinary match result/persistence once, bounded postgame and safe skip, no premature team merge/secret leak, no reset while known effects unresolved without authorised handoff.                                                          |
+| Existing seven modes and none; upcoming guide, announcement and Navi                          | Regression unchanged, no new selectable entry until implemented/tested, guide accurate, future reusable modules independent, no raw secret state/temporary doc in Navi.                                                                   |
 
-Existing relevant tests: tests/cases/scenarioFoundation.test.ts, scenarioImplementations.test.ts, scenarioGuide.test.ts, aiKnowledgeQc.test.ts and tests/critical/activeGameRecovery*.test.ts, discordGameRecovery.test.ts plus normal lifecycle tests. Add fake timer, deterministic randomness, stub Discord/Prisma tests for above. Actual validation required from implementation agent; design review did not run tests.
+Existing relevant tests: tests/cases/scenarioFoundation.test.ts, scenarioImplementations.test.ts, scenarioGuide.test.ts, aiKnowledgeQc.test.ts and tests/critical/activeGameRecovery\*.test.ts, discordGameRecovery.test.ts plus normal lifecycle tests. Add fake timer, deterministic randomness, stub Discord/Prisma tests for above. Actual validation required from implementation agent; design review did not run tests.
 
 ## 11. Handoff
 

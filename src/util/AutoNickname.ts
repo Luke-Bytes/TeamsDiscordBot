@@ -15,7 +15,9 @@ export async function syncRegistrationNickname(
     // Re-read the preference after registration so a recently changed opt-out
     // is respected, including for members registered by an organiser.
     if (!registeredIgn) return "skipped";
-    const playerId = knownPlayerId ?? (await prismaClient.player.byDiscordSnowflake(discordUserId))?.id;
+    const playerId =
+      knownPlayerId ??
+      (await prismaClient.player.byDiscordSnowflake(discordUserId))?.id;
     if (!playerId) return "skipped";
 
     // Profiles are optional. Missing profiles or unset preferences mean on.

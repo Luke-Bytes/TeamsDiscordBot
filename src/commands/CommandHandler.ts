@@ -71,7 +71,10 @@ import {
 import { GameRecoveryCoordinator } from "../logic/ActiveGameRecovery";
 import { isGuildOnlyCommand, serializeCommand } from "./CommandContexts";
 import { commandAuditLog } from "../util/CommandAuditLog";
-import { isScenarioInteraction, routeScenarioInteraction } from "../logic/scenarios/ScenarioInteractionRouter";
+import {
+  isScenarioInteraction,
+  routeScenarioInteraction,
+} from "../logic/scenarios/ScenarioInteractionRouter";
 
 export class CommandHandler {
   commands: Command[] = [];
@@ -86,7 +89,9 @@ export class CommandHandler {
   historyCommand = new HistoryCommand();
   statsCommand = new StatsCommand();
   teamCommand = new TeamCommand();
-  eventCommand = new EventCommand((input) => this.teamCommand.startEventDraft(input));
+  eventCommand = new EventCommand((input) =>
+    this.teamCommand.startEventDraft(input)
+  );
   eventGameCommand = new EventGameCommand();
   recoverGameCommand = new RecoverGameCommand(this.announcementCommand);
   fixGameCommand = new FixGameCommand(this.teamCommand);
@@ -213,7 +218,8 @@ export class CommandHandler {
     const eventInteraction =
       (interaction.isChatInputCommand() &&
         ["event", "event-game", "sign"].includes(interaction.commandName)) ||
-      (interaction.isAutocomplete() && ["event", "event-game"].includes(interaction.commandName)) ||
+      (interaction.isAutocomplete() &&
+        ["event", "event-game"].includes(interaction.commandName)) ||
       ((interaction.isButton() ||
         interaction.isStringSelectMenu() ||
         interaction.isModalSubmit()) &&
@@ -228,11 +234,15 @@ export class CommandHandler {
         interaction.customId.startsWith("recover-game-"));
     // Fix-game confirmations own a synchronous idle boundary and must not
     // count themselves as a normal operation. Previews remain normal operations.
-    const fixConfirmation = interaction.isButton() &&
+    const fixConfirmation =
+      interaction.isButton() &&
       (interaction.customId.startsWith("fix-game-confirm:") ||
         interaction.customId.startsWith("fix-game-cancel:"));
     const done =
-      restart || eventInteraction || discordRecoveryInteraction || fixConfirmation
+      restart ||
+      eventInteraction ||
+      discordRecoveryInteraction ||
+      fixConfirmation
         ? () => {}
         : GameRecoveryCoordinator.enterOperation();
     if (!done) {
@@ -273,8 +283,13 @@ export class CommandHandler {
       if (!(await this.interactionGuard.checkInputSafety(interaction))) {
         return;
       }
-      if ((interaction.isButton() || interaction.isStringSelectMenu() || interaction.isUserSelectMenu() || interaction.isModalSubmit()) &&
-          isScenarioInteraction(interaction)) {
+      if (
+        (interaction.isButton() ||
+          interaction.isStringSelectMenu() ||
+          interaction.isUserSelectMenu() ||
+          interaction.isModalSubmit()) &&
+        isScenarioInteraction(interaction)
+      ) {
         await routeScenarioInteraction(interaction);
         return;
       }
@@ -285,7 +300,11 @@ export class CommandHandler {
         );
 
         if (command) {
-          if (isGuildOnlyCommand(command.name) && !chatInteraction.guildId && !chatInteraction.guild) {
+          if (
+            isGuildOnlyCommand(command.name) &&
+            !chatInteraction.guildId &&
+            !chatInteraction.guild
+          ) {
             await chatInteraction.reply("Use this command in the server.");
             return;
           }
@@ -433,7 +452,10 @@ export class CommandHandler {
         );
       }
     } catch (error) {
-      console.error("Failed to register commands: ", error instanceof Error ? error.message : String(error));
+      console.error(
+        "Failed to register commands: ",
+        error instanceof Error ? error.message : String(error)
+      );
     }
   }
 }

@@ -4,7 +4,6 @@ import { prismaClient } from "../database/prismaClient";
 import { PrismaUtils } from "../util/PrismaUtils";
 import { escapeIgn, escapeText } from "../util/Utils";
 
-
 export default class PunishedCommand implements Command {
   data = new SlashCommandBuilder()
     .setName("punished")

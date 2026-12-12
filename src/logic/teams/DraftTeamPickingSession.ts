@@ -20,10 +20,16 @@ import { Team } from "@prisma/client";
 import { ConfigManager } from "../../ConfigManager";
 import { EloUtil } from "../../util/EloUtil";
 import { escapeIgn } from "../../util/Utils";
-import { resolveDraftPickFallback, normalizeDraftIgn } from "./DraftPickFeedback";
+import {
+  resolveDraftPickFallback,
+  normalizeDraftIgn,
+} from "./DraftPickFeedback";
 import { addPlayerListFields } from "../../util/PlayerListFields";
 import { PrismaUtils } from "../../util/PrismaUtils";
-import { bestEffortPresentation, withObsoleteMessageGuard } from "../../util/DiscordFailures";
+import {
+  bestEffortPresentation,
+  withObsoleteMessageGuard,
+} from "../../util/DiscordFailures";
 import TeamCommand from "../../commands/TeamCommand";
 import { GameInstance } from "../../database/GameInstance";
 import { GameRecoveryCoordinator } from "../ActiveGameRecovery";
@@ -64,13 +70,22 @@ export class DraftTeamPickingSession extends TeamPickingSession {
 
   /** Read-only power eligibility for the currently active, ordinary draft turn. */
   public wildcardTurn() {
-    const own = this.turn ? this.proposedTeams[this.turn].filter((p) => !p.captain) : [];
-    const next = this.mode === "draft" || !this.firstPickTeam
-      ? (this.turn === "RED" ? "BLUE" : "RED")
-      : ((Math.floor((this.totalPicksMade + 2) / 2) % 2 === 0)
-          ? this.firstPickTeam : (this.firstPickTeam === "RED" ? "BLUE" : "RED"));
+    const own = this.turn
+      ? this.proposedTeams[this.turn].filter((p) => !p.captain)
+      : [];
+    const next =
+      this.mode === "draft" || !this.firstPickTeam
+        ? this.turn === "RED"
+          ? "BLUE"
+          : "RED"
+        : Math.floor((this.totalPicksMade + 2) / 2) % 2 === 0
+          ? this.firstPickTeam
+          : this.firstPickTeam === "RED"
+            ? "BLUE"
+            : "RED";
     return {
-      team: this.turn, index: this.totalPicksMade,
+      team: this.turn,
+      index: this.totalPicksMade,
       owner: this.getTurnCaptain()?.discordSnowflake,
       next,
       own: own.map((p) => p.discordSnowflake),
@@ -78,32 +93,66 @@ export class DraftTeamPickingSession extends TeamPickingSession {
     };
   }
 
-  public async useWildcardVeto(actorId: string, targetId: string): Promise<void> {
+  public async useWildcardVeto(
+    actorId: string,
+    targetId: string
+  ): Promise<void> {
     const turn = this.wildcardTurn();
-    if (this.state !== "inProgress" || this.finishedPicking || !turn.team || turn.owner !== actorId ||
-        turn.next === turn.team || turn.pool.length < 4 || !turn.pool.includes(targetId))
+    if (
+      this.state !== "inProgress" ||
+      this.finishedPicking ||
+      !turn.team ||
+      turn.owner !== actorId ||
+      turn.next === turn.team ||
+      turn.pool.length < 4 ||
+      !turn.pool.includes(targetId)
+    )
       throw new Error("Veto is not legal for this next opposing turn.");
     this.pendingVeto = { target: targetId, affected: turn.next };
     if (Channels.teamPicking?.isSendable())
-      await Channels.teamPicking.send(`🚫 ${turn.team} used Veto: ${escapeIgn(this.proposedTeams.UNDECIDED.find((p) => p.discordSnowflake === targetId)?.ignUsed ?? "Player")} cannot be selected by ${turn.next} on their next pick.`);
+      await Channels.teamPicking.send(
+        `🚫 ${turn.team} used Veto: ${escapeIgn(this.proposedTeams.UNDECIDED.find((p) => p.discordSnowflake === targetId)?.ignUsed ?? "Player")} cannot be selected by ${turn.next} on their next pick.`
+      );
   }
 
-  public async useWildcardSwap(actorId: string, fromId: string, toId: string): Promise<void> {
+  public async useWildcardSwap(
+    actorId: string,
+    fromId: string,
+    toId: string
+  ): Promise<void> {
     const turn = this.wildcardTurn();
-    if (this.state !== "inProgress" || this.finishedPicking || !turn.team || turn.owner !== actorId ||
-        !turn.own.includes(fromId) || !turn.pool.includes(toId))
-      throw new Error("Switcheroo requires your own drafted non-captain and one undrafted player.");
+    if (
+      this.state !== "inProgress" ||
+      this.finishedPicking ||
+      !turn.team ||
+      turn.owner !== actorId ||
+      !turn.own.includes(fromId) ||
+      !turn.pool.includes(toId)
+    )
+      throw new Error(
+        "Switcheroo requires your own drafted non-captain and one undrafted player."
+      );
     const own = this.proposedTeams[turn.team];
     const outgoing = own.find((p) => p.discordSnowflake === fromId)!;
-    const incoming = this.proposedTeams.UNDECIDED.find((p) => p.discordSnowflake === toId)!;
+    const incoming = this.proposedTeams.UNDECIDED.find(
+      (p) => p.discordSnowflake === toId
+    )!;
     own.splice(own.indexOf(outgoing), 1, incoming);
-    this.proposedTeams.UNDECIDED.splice(this.proposedTeams.UNDECIDED.indexOf(incoming), 1, outgoing);
+    this.proposedTeams.UNDECIDED.splice(
+      this.proposedTeams.UNDECIDED.indexOf(incoming),
+      1,
+      outgoing
+    );
     incoming.draftSlotPlacement = outgoing.draftSlotPlacement;
     outgoing.draftSlotPlacement = undefined;
-    if (this.embedMessage) await withObsoleteMessageGuard("edit", this.embedMessage, () =>
-      this.embedMessage!.edit(this.createDraftEmbed(false)));
+    if (this.embedMessage)
+      await withObsoleteMessageGuard("edit", this.embedMessage, () =>
+        this.embedMessage!.edit(this.createDraftEmbed(false))
+      );
     if (Channels.teamPicking?.isSendable())
-      await Channels.teamPicking.send(`🔄 ${turn.team} used Switcheroo: returned ${escapeIgn(outgoing.ignUsed ?? "Player")} and received ${escapeIgn(incoming.ignUsed ?? "Player")}.`);
+      await Channels.teamPicking.send(
+        `🔄 ${turn.team} used Switcheroo: returned ${escapeIgn(outgoing.ignUsed ?? "Player")} and received ${escapeIgn(incoming.ignUsed ?? "Player")}.`
+      );
   }
 
   constructor(mode: "draft" | "snake" = "draft") {
@@ -117,17 +166,22 @@ export class DraftTeamPickingSession extends TeamPickingSession {
 
   /** Uncommitted draft choices survive as a paused, inspectable recovery record. */
   public exportRecoveryProgress(): DraftRecoveryProgress {
-    const ids = (players: PlayerInstance[]) => players.map((p) => p.discordSnowflake);
+    const ids = (players: PlayerInstance[]) =>
+      players.map((p) => p.discordSnowflake);
     // A target may already have been picked or withdrawn before the affected turn.
     // Only preserve a still-applicable veto; never mutate the live session here.
     const veto = this.pendingVeto;
     const pendingVeto =
-      !this.finishedPicking && veto &&
-      this.proposedTeams.UNDECIDED.some((p) => p.discordSnowflake === veto.target)
+      !this.finishedPicking &&
+      veto &&
+      this.proposedTeams.UNDECIDED.some(
+        (p) => p.discordSnowflake === veto.target
+      )
         ? { ...veto }
         : null;
     return {
-      mode: this.mode, turn: this.turn ?? null,
+      mode: this.mode,
+      turn: this.turn ?? null,
       proposedTeams: {
         RED: ids(this.proposedTeams.RED),
         BLUE: ids(this.proposedTeams.BLUE),
@@ -189,7 +243,9 @@ export class DraftTeamPickingSession extends TeamPickingSession {
 
     // The initial draft embed is essential; do not acknowledge success until
     // it exists and the first turn (or completed proposal) is ready.
-    this.embedMessage = await teamPickingChannel.send(this.createDraftEmbed(false));
+    this.embedMessage = await teamPickingChannel.send(
+      this.createDraftEmbed(false)
+    );
     await bestEffortPresentation("draft.instructions", () =>
       teamPickingChannel.send(
         `⚠️ Captains have **2 minutes** for their opening pick and **1 minute** for every pick after that. If time expires, random eligible player will be automatically picked. You'll get a DM with 1 minute remaining on your opening pick and a channel warning 15 seconds before any auto-pick.${
@@ -263,8 +319,16 @@ export class DraftTeamPickingSession extends TeamPickingSession {
         this.mode === "snake" ? "Snake Drafting Teams" : "Drafting Teams"
       );
     const lists = [
-      { name: `🔵  Blue Team  [${bluePlayers.length}] 🔵`, entries: getString(bluePlayers), inline: true },
-      { name: `🔴  Red Team  [${redPlayers.length}] 🔴`, entries: getString(redPlayers), inline: true },
+      {
+        name: `🔵  Blue Team  [${bluePlayers.length}] 🔵`,
+        entries: getString(bluePlayers),
+        inline: true,
+      },
+      {
+        name: `🔴  Red Team  [${redPlayers.length}] 🔴`,
+        entries: getString(redPlayers),
+        inline: true,
+      },
     ];
     if (!finalized) {
       lists.push({
@@ -277,7 +341,9 @@ export class DraftTeamPickingSession extends TeamPickingSession {
     if (!finalized && lateDraftablePlayers.length > 0) {
       lists.push({
         name: ` 🕒 Late Signups  [${lateDraftablePlayers.length}]`,
-        entries: lateDraftablePlayers.map((p) => escapeIgn(p.ignUsed ?? "Unknown Player")),
+        entries: lateDraftablePlayers.map((p) =>
+          escapeIgn(p.ignUsed ?? "Unknown Player")
+        ),
         inline: false,
       });
     }
@@ -293,11 +359,18 @@ export class DraftTeamPickingSession extends TeamPickingSession {
       });
     }
 
-    if (CurrentGameManager.getCurrentGame().scenarios?.selectedId === "captains-wildcards") {
-      const power = CurrentGameManager.getCurrentGame().scenarios.snapshot()?.data.wildcards as
-        | { credits?: { RED: number; BLUE: number } } | undefined;
-      embed.addFields({ name: "Captain wildcards", value:
-        `RED ${power?.credits?.RED ?? 1} · BLUE ${power?.credits?.BLUE ?? 1} remaining. Check captain DMs for powers.` });
+    if (
+      CurrentGameManager.getCurrentGame().scenarios?.selectedId ===
+      "captains-wildcards"
+    ) {
+      const power = CurrentGameManager.getCurrentGame().scenarios.snapshot()
+        ?.data.wildcards as
+        | { credits?: { RED: number; BLUE: number } }
+        | undefined;
+      embed.addFields({
+        name: "Captain wildcards",
+        value: `RED ${power?.credits?.RED ?? 1} · BLUE ${power?.credits?.BLUE ?? 1} remaining. Check captain DMs for powers.`,
+      });
     }
     const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder()
@@ -333,7 +406,10 @@ export class DraftTeamPickingSession extends TeamPickingSession {
         this.commitCompletedDraft(CurrentGameManager.getCurrentGame());
         await bestEffortPresentation("draft.accept.edit", async () => {
           const embed = this.createDraftEmbed(true, false);
-          await this.finalizeMessage?.edit({ embeds: embed.embeds, components: [] });
+          await this.finalizeMessage?.edit({
+            embeds: embed.embeds,
+            components: [],
+          });
         });
         await bestEffortPresentation("draft.accept.announce", () =>
           interaction.channel?.isSendable()
@@ -351,28 +427,39 @@ export class DraftTeamPickingSession extends TeamPickingSession {
           );
         }
         if (interaction.channel?.isSendable())
-          await bestEffortPresentation("draft.cancel.announce", () => interaction.channel!.isSendable() ? interaction.channel!.send("Draft picking cancelled.") : Promise.resolve());
+          await bestEffortPresentation("draft.cancel.announce", () =>
+            interaction.channel!.isSendable()
+              ? interaction.channel!.send("Draft picking cancelled.")
+              : Promise.resolve()
+          );
         break;
     }
   }
 
   /** Validate the whole live roster before changing any authoritative assignment. */
   public completedDraftTeams(game: GameInstance, repair = false) {
-    if ((!repair && this.state !== "inProgress") || !this.finishedPicking ||
-        this.getLateDraftablePlayers().length > 0)
+    if (
+      (!repair && this.state !== "inProgress") ||
+      !this.finishedPicking ||
+      this.getLateDraftablePlayers().length > 0
+    )
       throw new Error("Draft is not complete.");
     const roster = game.getPlayers();
     const current = new Map(roster.map((p) => [p.discordSnowflake, p]));
-    if (current.size !== roster.length) throw new Error("Duplicate live roster membership.");
+    if (current.size !== roster.length)
+      throw new Error("Duplicate live roster membership.");
     const seen = new Set<string>();
-    const take = (players: PlayerInstance[]) => players.map((player) => {
-      const id = player.discordSnowflake;
-      const live = current.get(id);
-      if (!live || seen.has(id)) throw new Error("Draft has a departed or duplicate player.");
-      if (repair && live !== player) throw new Error("Draft contains a stale player reference.");
-      seen.add(id);
-      return live;
-    });
+    const take = (players: PlayerInstance[]) =>
+      players.map((player) => {
+        const id = player.discordSnowflake;
+        const live = current.get(id);
+        if (!live || seen.has(id))
+          throw new Error("Draft has a departed or duplicate player.");
+        if (repair && live !== player)
+          throw new Error("Draft contains a stale player reference.");
+        seen.add(id);
+        return live;
+      });
     const teams = {
       RED: take(this.proposedTeams.RED),
       BLUE: take(this.proposedTeams.BLUE),
@@ -381,17 +468,24 @@ export class DraftTeamPickingSession extends TeamPickingSession {
     for (const team of ["RED", "BLUE"] as const) {
       const captain = team === "RED" ? this.redCaptain : this.blueCaptain;
       const captains = teams[team].filter((p) => p.captain);
-      if (!captain || captains.length !== 1 ||
-          captains[0].discordSnowflake !== captain.discordSnowflake ||
-          game.getCaptainOfTeam(team)?.discordSnowflake !== captain.discordSnowflake)
+      if (
+        !captain ||
+        captains.length !== 1 ||
+        captains[0].discordSnowflake !== captain.discordSnowflake ||
+        game.getCaptainOfTeam(team)?.discordSnowflake !==
+          captain.discordSnowflake
+      )
         throw new Error(`Invalid ${team} draft captain.`);
     }
     if (teams.UNDECIDED.some((p) => !game.lateSignups?.has(p.discordSnowflake)))
       throw new Error("An original draft player remains unassigned.");
     for (const player of roster) {
       if (seen.has(player.discordSnowflake)) continue;
-      if (!game.teams.UNDECIDED.includes(player) || player.captain ||
-          (repair && !game.lateSignups.has(player.discordSnowflake)))
+      if (
+        !game.teams.UNDECIDED.includes(player) ||
+        player.captain ||
+        (repair && !game.lateSignups.has(player.discordSnowflake))
+      )
         throw new Error("Draft omits an assigned or original player.");
       teams.UNDECIDED.push(player);
     }
@@ -426,11 +520,18 @@ export class DraftTeamPickingSession extends TeamPickingSession {
    * A requested turn must be derivable from intact draft progression. */
   public validateRepairTurn(game: GameInstance, requested?: Team): Team {
     const expected = this.getNextExpectedTurn();
-    if (this.state !== "inProgress" || this.finishedPicking || !expected ||
-        !this.getPickPool()?.pool.length || !Channels.teamPicking?.isSendable())
+    if (
+      this.state !== "inProgress" ||
+      this.finishedPicking ||
+      !expected ||
+      !this.getPickPool()?.pool.length ||
+      !Channels.teamPicking?.isSendable()
+    )
       throw new Error("Draft turn/pool/channel cannot be resumed safely.");
     if (requested ? requested !== expected : this.turn !== expected)
-      throw new Error("Requested or recorded turn does not match draft progression.");
+      throw new Error(
+        "Requested or recorded turn does not match draft progression."
+      );
     // A finished draft can reopen on its existing turn when two late
     // signups arrive. Its final pick was recorded but did not advance
     // the turn cursor. Only allow discrepancies recorded by this session.
@@ -439,19 +540,37 @@ export class DraftTeamPickingSession extends TeamPickingSession {
         this.totalPicksMade + this.completedWithoutAdvance ||
       (requested && (this.pendingVeto || this.latePickingStarted))
     )
-      throw new Error("Turn cannot be reconstructed from the recorded counters.");
+      throw new Error(
+        "Turn cannot be reconstructed from the recorded counters."
+      );
     for (const team of ["RED", "BLUE"] as const) {
       const captain = team === "RED" ? this.redCaptain : this.blueCaptain;
-      if (!captain || game.getCaptainOfTeam(team)?.discordSnowflake !== captain.discordSnowflake ||
-          !this.proposedTeams[team].some((p) => p.discordSnowflake === captain.discordSnowflake))
+      if (
+        !captain ||
+        game.getCaptainOfTeam(team)?.discordSnowflake !==
+          captain.discordSnowflake ||
+        !this.proposedTeams[team].some(
+          (p) => p.discordSnowflake === captain.discordSnowflake
+        )
+      )
         throw new Error("Draft captain changed; cannot resume.");
     }
-    const roster = new Map(game.getPlayers().map((p) => [p.discordSnowflake, p]));
-    const proposed = [...Object.values(this.proposedTeams).flat(), ...this.lateSignups];
+    const roster = new Map(
+      game.getPlayers().map((p) => [p.discordSnowflake, p])
+    );
+    const proposed = [
+      ...Object.values(this.proposedTeams).flat(),
+      ...this.lateSignups,
+    ];
     const ids = new Set(proposed.map((p) => p.discordSnowflake));
-    if (ids.size !== proposed.length || proposed.some((p) => roster.get(p.discordSnowflake) !== p))
+    if (
+      ids.size !== proposed.length ||
+      proposed.some((p) => roster.get(p.discordSnowflake) !== p)
+    )
       throw new Error("Draft contains duplicate, departed or stale players.");
-    if ([...roster.keys()].some((id) => !ids.has(id) && !game.lateSignups.has(id)))
+    if (
+      [...roster.keys()].some((id) => !ids.has(id) && !game.lateSignups.has(id))
+    )
       throw new Error("Draft omits an original registered player.");
     return expected;
   }
@@ -466,14 +585,22 @@ export class DraftTeamPickingSession extends TeamPickingSession {
     const team = this.validateRepairTurn(game);
     const pool = this.getPickPool();
     const player = pool?.pool.find((p) => p.discordSnowflake === targetId);
-    if (!player || !pool || player.captain ||
-        this.proposedTeams.RED.includes(player) || this.proposedTeams.BLUE.includes(player))
+    if (
+      !player ||
+      !pool ||
+      player.captain ||
+      this.proposedTeams.RED.includes(player) ||
+      this.proposedTeams.BLUE.includes(player)
+    )
       throw new Error("Player is not eligible for the current draft turn.");
     return { team, player, pool: pool.type };
   }
 
   /** Caller owns the normal roster-operation queue. Uses the normal pick rules. */
-  public async repairPick(game: GameInstance, targetId: string): Promise<string | undefined> {
+  public async repairPick(
+    game: GameInstance,
+    targetId: string
+  ): Promise<string | undefined> {
     const { team, player, pool } = this.validateManualPick(game, targetId);
     this.clearTurnTimers();
     try {
@@ -488,10 +615,16 @@ export class DraftTeamPickingSession extends TeamPickingSession {
   private getNextExpectedTurn(): Team | undefined {
     if (!this.firstPickTeam) return undefined;
     if (this.mode === "draft")
-      return this.totalPicksMade % 2 === 0 ? this.firstPickTeam :
-        this.firstPickTeam === "RED" ? "BLUE" : "RED";
+      return this.totalPicksMade % 2 === 0
+        ? this.firstPickTeam
+        : this.firstPickTeam === "RED"
+          ? "BLUE"
+          : "RED";
     return Math.floor((this.totalPicksMade + 1) / 2) % 2 === 0
-      ? this.firstPickTeam : this.firstPickTeam === "RED" ? "BLUE" : "RED";
+      ? this.firstPickTeam
+      : this.firstPickTeam === "RED"
+        ? "BLUE"
+        : "RED";
   }
 
   /** Synchronous invalidation; caller must ensure no operations are in flight. */
@@ -525,23 +658,27 @@ export class DraftTeamPickingSession extends TeamPickingSession {
       return;
     }
 
-    await CurrentGameManager.getCurrentGame().scenarios?.onDraftTurn(this.turn!);
+    await CurrentGameManager.getCurrentGame().scenarios?.onDraftTurn(
+      this.turn!
+    );
     await bestEffortPresentation("draft.turn", async () => {
-    const messages = await teamPickingChannel.messages.fetch({ limit: 10 });
-    const lastTurnMessage = messages.find((msg) =>
-      !isEventDraftMessage(msg) && msg.content.includes("It's your turn to choose!")
-    );
+      const messages = await teamPickingChannel.messages.fetch({ limit: 10 });
+      const lastTurnMessage = messages.find(
+        (msg) =>
+          !isEventDraftMessage(msg) &&
+          msg.content.includes("It's your turn to choose!")
+      );
 
-    if (lastTurnMessage) {
-      await lastTurnMessage.delete().catch(() => {});
-    }
+      if (lastTurnMessage) {
+        await lastTurnMessage.delete().catch(() => {});
+      }
 
-    await teamPickingChannel.send(
-      `<@${currentCaptain.discordSnowflake}> It's your turn to choose! Please type an IGN or ping a player.` +
-        (this.pendingVeto?.affected === this.turn
-          ? ` 🚫 ${escapeIgn(this.proposedTeams.UNDECIDED.find((p) => p.discordSnowflake === this.pendingVeto?.target)?.ignUsed ?? "Player")} is vetoed this pick.`
-          : "")
-    );
+      await teamPickingChannel.send(
+        `<@${currentCaptain.discordSnowflake}> It's your turn to choose! Please type an IGN or ping a player.` +
+          (this.pendingVeto?.affected === this.turn
+            ? ` 🚫 ${escapeIgn(this.proposedTeams.UNDECIDED.find((p) => p.discordSnowflake === this.pendingVeto?.target)?.ignUsed ?? "Player")} is vetoed this pick.`
+            : "")
+      );
     });
     this.startTurnTimer();
   }
@@ -551,8 +688,14 @@ export class DraftTeamPickingSession extends TeamPickingSession {
     | { type: "LATE"; pool: PlayerInstance[] }
     | null {
     if (this.proposedTeams.UNDECIDED.length > 0) {
-      return { type: "UNDECIDED", pool: this.proposedTeams.UNDECIDED.filter((p) =>
-        this.pendingVeto?.affected !== this.turn || p.discordSnowflake !== this.pendingVeto?.target) };
+      return {
+        type: "UNDECIDED",
+        pool: this.proposedTeams.UNDECIDED.filter(
+          (p) =>
+            this.pendingVeto?.affected !== this.turn ||
+            p.discordSnowflake !== this.pendingVeto?.target
+        ),
+      };
     }
     const lateDraftable = this.getLateDraftablePlayers();
     if (lateDraftable.length > 0) {
@@ -588,7 +731,8 @@ export class DraftTeamPickingSession extends TeamPickingSession {
       );
     }
 
-    if (this.pendingVeto?.affected === pickingTeam) this.pendingVeto = undefined;
+    if (this.pendingVeto?.affected === pickingTeam)
+      this.pendingVeto = undefined;
     this.pickCounts[pickingTeam] += 1;
     player.draftSlotPlacement = this.pickCounts[pickingTeam];
     if (this.embedMessage) {
@@ -630,17 +774,17 @@ export class DraftTeamPickingSession extends TeamPickingSession {
       }
       if (this.state !== "inProgress") return;
       await bestEffortPresentation("draft.last-pick.announce", async () => {
-      if (teamPickingChannel.isSendable()) {
-        const safeLast = escapeIgn(lastPlayer.ignUsed ?? "Unknown Player");
-        const displayLast = await PrismaUtils.getDisplayNameWithTitle(
-          lastPlayer.playerId,
-          safeLast
-        );
-        const otherEmoji = otherTeam === "RED" ? "🔴" : "🔵";
-        await teamPickingChannel.send(
-          `${displayLast} was automatically assigned to **${otherTeam}** ${otherEmoji}`
-        );
-      }
+        if (teamPickingChannel.isSendable()) {
+          const safeLast = escapeIgn(lastPlayer.ignUsed ?? "Unknown Player");
+          const displayLast = await PrismaUtils.getDisplayNameWithTitle(
+            lastPlayer.playerId,
+            safeLast
+          );
+          const otherEmoji = otherTeam === "RED" ? "🔴" : "🔵";
+          await teamPickingChannel.send(
+            `${displayLast} was automatically assigned to **${otherTeam}** ${otherEmoji}`
+          );
+        }
       });
     }
 
@@ -739,15 +883,27 @@ export class DraftTeamPickingSession extends TeamPickingSession {
       const sendPickWarning = async () => {
         const done = GameRecoveryCoordinator.enterOperation();
         if (!done) {
-          GameRecoveryCoordinator.deferUntilCaptureAborts(() => { void sendPickWarning(); });
+          GameRecoveryCoordinator.deferUntilCaptureAborts(() => {
+            void sendPickWarning();
+          });
           return;
         }
         try {
-          if (this.state !== "inProgress" || this.turn !== team || this.turnRevision !== revision || !teamPickingChannel.isSendable()) return;
-          await bestEffortPresentation("draft.timer.warning", () => teamPickingChannel.send(
-            `<@${captain.discordSnowflake}> has 15 seconds remaining before auto-pick for **${team}**.`
-          ));
-        } finally { done(); }
+          if (
+            this.state !== "inProgress" ||
+            this.turn !== team ||
+            this.turnRevision !== revision ||
+            !teamPickingChannel.isSendable()
+          )
+            return;
+          await bestEffortPresentation("draft.timer.warning", () =>
+            teamPickingChannel.send(
+              `<@${captain.discordSnowflake}> has 15 seconds remaining before auto-pick for **${team}**.`
+            )
+          );
+        } finally {
+          done();
+        }
       };
       this.pickWarningTimeout = setTimeout(sendPickWarning, duration - 15_000);
     }
@@ -756,11 +912,18 @@ export class DraftTeamPickingSession extends TeamPickingSession {
       const sendPickReminder = async () => {
         const done = GameRecoveryCoordinator.enterOperation();
         if (!done) {
-          GameRecoveryCoordinator.deferUntilCaptureAborts(() => { void sendPickReminder(); });
+          GameRecoveryCoordinator.deferUntilCaptureAborts(() => {
+            void sendPickReminder();
+          });
           return;
         }
         try {
-          if (this.state !== "inProgress" || this.turn !== team || this.turnRevision !== revision) return;
+          if (
+            this.state !== "inProgress" ||
+            this.turn !== team ||
+            this.turnRevision !== revision
+          )
+            return;
           try {
             const user = await teamPickingChannel.client.users.fetch(
               captain.discordSnowflake
@@ -771,7 +934,9 @@ export class DraftTeamPickingSession extends TeamPickingSession {
           } catch {
             // ignore DM failures
           }
-        } finally { done(); }
+        } finally {
+          done();
+        }
       };
       this.pickDmTimeout = setTimeout(sendPickReminder, duration - 60_000);
     }
@@ -794,7 +959,11 @@ export class DraftTeamPickingSession extends TeamPickingSession {
   }
 
   private async executeAutoPick(expectedTeam: Team) {
-    if (this.turn !== expectedTeam || this.state !== "inProgress" || this.finishedPicking) {
+    if (
+      this.turn !== expectedTeam ||
+      this.state !== "inProgress" ||
+      this.finishedPicking
+    ) {
       return;
     }
     this.clearTurnTimers();
@@ -911,7 +1080,10 @@ export class DraftTeamPickingSession extends TeamPickingSession {
     if (this.state !== "inProgress") return;
     const messages = await message.channel.messages.fetch({ limit: 10 });
     const invalidMessages = messages.filter(
-      (msg) => msg.author.bot && !isEventDraftMessage(msg) && msg.content.includes("Invalid player pick:")
+      (msg) =>
+        msg.author.bot &&
+        !isEventDraftMessage(msg) &&
+        msg.content.includes("Invalid player pick:")
     );
 
     await Promise.all(
@@ -922,8 +1094,14 @@ export class DraftTeamPickingSession extends TeamPickingSession {
   }
 
   public async registerLateSignup(player: PlayerInstance) {
-    if (this.state !== "inProgress" || this.latePickingStarted ||
-        this.lateSignups.some((p) => p.discordSnowflake === player.discordSnowflake)) return;
+    if (
+      this.state !== "inProgress" ||
+      this.latePickingStarted ||
+      this.lateSignups.some(
+        (p) => p.discordSnowflake === player.discordSnowflake
+      )
+    )
+      return;
     this.lateSignups.push(player);
     this.syncLateDraftableWindow();
     if (this.finishedPicking && this.getLateDraftablePlayers().length > 0) {
@@ -933,9 +1111,10 @@ export class DraftTeamPickingSession extends TeamPickingSession {
       const oldFinalization = this.finalizeMessage;
       this.finalizeMessage = undefined;
       this.startTurnTimer();
-      if (oldFinalization) await bestEffortPresentation("draft.late.reopen", () =>
-        oldFinalization.edit({ components: [] })
-      );
+      if (oldFinalization)
+        await bestEffortPresentation("draft.late.reopen", () =>
+          oldFinalization.edit({ components: [] })
+        );
     }
     if (this.embedMessage) {
       await withObsoleteMessageGuard("edit", this.embedMessage, () =>
@@ -992,14 +1171,14 @@ export class DraftTeamPickingSession extends TeamPickingSession {
     }
     if (this.state !== "inProgress") return;
     await bestEffortPresentation("draft.late.announce", async () => {
-    if (channel.isSendable()) {
-      const names = uniqueLeftovers
-        .map((p) => escapeIgn(p.ignUsed ?? "Unknown Player"))
-        .join(", ");
-      await channel.send(
-        `Late signup${uniqueLeftovers.length > 1 ? "s" : ""} ${names} remain undecided and may not participate.`
-      );
-    }
+      if (channel.isSendable()) {
+        const names = uniqueLeftovers
+          .map((p) => escapeIgn(p.ignUsed ?? "Unknown Player"))
+          .join(", ");
+        await channel.send(
+          `Late signup${uniqueLeftovers.length > 1 ? "s" : ""} ${names} remain undecided and may not participate.`
+        );
+      }
     });
   }
 

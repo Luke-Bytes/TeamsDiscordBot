@@ -9,7 +9,9 @@ export interface EventAdmissionPolicy {
 }
 
 /** Both legacy zero/missing values and null represent unlimited capacity. */
-export function effectiveEventCapacity(capacity: number | null | undefined): number | null {
+export function effectiveEventCapacity(
+  capacity: number | null | undefined
+): number | null {
   return capacity == null || capacity === 0 ? null : capacity;
 }
 

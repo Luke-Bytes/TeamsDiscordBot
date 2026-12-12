@@ -125,8 +125,15 @@ export default class CaptainCommand implements Command {
       await interaction.editReply(
         `Captains have been selected:\n🔵 Blue: **${escapeIgn(result.blue.ignUsed ?? "Unknown")}**\n🔴 Red: **${escapeIgn(result.red.ignUsed ?? "Unknown")}**`
       );
-      if (game.getLifecycleToken() === gameToken && game.scenarios.selectedId === "class-hex" && game.hasFinalizedPlayableTeams())
-        await game.scenarios.activateType("on_teams_finalized", interaction.guild);
+      if (
+        game.getLifecycleToken() === gameToken &&
+        game.scenarios.selectedId === "class-hex" &&
+        game.hasFinalizedPlayableTeams()
+      )
+        await game.scenarios.activateType(
+          "on_teams_finalized",
+          interaction.guild
+        );
       return;
     }
 
@@ -165,8 +172,10 @@ export default class CaptainCommand implements Command {
       return;
     }
 
-    if ((game.getGameStartStatus() === "started" || game.isFinished) &&
-        currentTeam !== teamColor) {
+    if (
+      (game.getGameStartStatus() === "started" || game.isFinished) &&
+      currentTeam !== teamColor
+    ) {
       await interaction.editReply(
         "During play, select a captain already on the requested team."
       );
@@ -255,9 +264,17 @@ export default class CaptainCommand implements Command {
         "Discord role updates failed; captain assignment was not committed. Check roles before retrying.";
     }
     await interaction.editReply({ content: resultMessage });
-    if (resultMessage.startsWith("Successfully set captain") && game.getLifecycleToken() === gameToken &&
-        game.scenarios.selectedId === "class-hex" && game.hasFinalizedPlayableTeams() &&
-        game.getCaptainOfTeam("RED") && game.getCaptainOfTeam("BLUE"))
-      await game.scenarios.activateType("on_teams_finalized", interaction.guild);
+    if (
+      resultMessage.startsWith("Successfully set captain") &&
+      game.getLifecycleToken() === gameToken &&
+      game.scenarios.selectedId === "class-hex" &&
+      game.hasFinalizedPlayableTeams() &&
+      game.getCaptainOfTeam("RED") &&
+      game.getCaptainOfTeam("BLUE")
+    )
+      await game.scenarios.activateType(
+        "on_teams_finalized",
+        interaction.guild
+      );
   }
 }

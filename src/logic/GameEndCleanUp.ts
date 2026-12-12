@@ -25,7 +25,9 @@ export async function cleanUpAfterGame(guild: Guild) {
   game.scenarios.assertRuntimeResetSafe();
   await game.countMVPVotes();
   const saved = await prismaClient.game.saveGameFromInstance(game);
-  console.info(`event=match.persist game=${matchId} outcome=succeeded duration_ms=${Date.now() - cleanupStartedAt}`);
+  console.info(
+    `event=match.persist game=${matchId} outcome=succeeded duration_ms=${Date.now() - cleanupStartedAt}`
+  );
   Scheduler.cancel("mapVote");
   Scheduler.cancel("minerushVote");
   const config = ConfigManager.getConfig();
@@ -48,7 +50,10 @@ export async function cleanUpAfterGame(guild: Guild) {
         DELAY_MS
       );
     } catch (error) {
-      console.error(`[match-shutdown] role cleanup failed match=${game.gameId ?? token} role=${roleId}`, error);
+      console.error(
+        `[match-shutdown] role cleanup failed match=${game.gameId ?? token} role=${roleId}`,
+        error
+      );
       cleanupFailures.push(`team role ${roleId}`);
     }
   }
@@ -63,7 +68,10 @@ export async function cleanUpAfterGame(guild: Guild) {
         DELAY_MS
       );
     } catch (error) {
-      console.error(`[match-shutdown] voice cleanup failed match=${game.gameId ?? token} channel=${channelId}`, error);
+      console.error(
+        `[match-shutdown] voice cleanup failed match=${game.gameId ?? token} channel=${channelId}`,
+        error
+      );
       cleanupFailures.push(`voice channel ${channelId}`);
     }
   }
@@ -78,7 +86,10 @@ export async function cleanUpAfterGame(guild: Guild) {
     redMeanElo: game.redMeanElo,
     blueMeanElo: game.blueMeanElo,
   });
-  await DiscordUtil.sendMessage("gameFeed", [messageText, ...flavour].join("\n"));
+  await DiscordUtil.sendMessage(
+    "gameFeed",
+    [messageText, ...flavour].join("\n")
+  );
 
   // Do not reset the only in-memory cleanup context yet.
   // Failure handling below must retain the original match token and result.
@@ -134,7 +145,11 @@ export async function cleanUpAfterGame(guild: Guild) {
 
   try {
     // Both shutdown commands own the roster queue through this deletion.
-    const safeChannels = await normalPickingCleanupChannels(guild.id, chatChannelIds, config.channels.teamPickingChat);
+    const safeChannels = await normalPickingCleanupChannels(
+      guild.id,
+      chatChannelIds,
+      config.channels.teamPickingChat
+    );
     await DiscordUtil.cleanUpAllChannelMessages(guild, safeChannels);
   } catch (error) {
     console.error("Failed to clean up messages:", error);
@@ -152,23 +167,37 @@ export async function cleanUpAfterGame(guild: Guild) {
   try {
     const marked = await prismaClient.game.updateMany({
       where: { id: matchId, cleanupState: MatchCleanupState.PENDING },
-      data: { cleanupState: MatchCleanupState.COMPLETE, cleanupCompletedAt: new Date() },
+      data: {
+        cleanupState: MatchCleanupState.COMPLETE,
+        cleanupCompletedAt: new Date(),
+      },
     });
     if (marked.count !== 1) {
-      const current = await prismaClient.game.findUnique({ where: { id: matchId } });
+      const current = await prismaClient.game.findUnique({
+        where: { id: matchId },
+      });
       if (current?.cleanupState !== MatchCleanupState.COMPLETE) {
         throw new Error("Cleanup checkpoint not confirmed");
       }
     }
   } catch (error) {
-    const current = await prismaClient.game.findUnique({ where: { id: matchId } }).catch(() => null);
+    const current = await prismaClient.game
+      .findUnique({ where: { id: matchId } })
+      .catch(() => null);
     if (current?.cleanupState !== MatchCleanupState.COMPLETE) {
-      console.error(`[match-shutdown] checkpoint unknown match=${matchId}`, error);
-      throw new Error(`Match ${matchId} external cleanup was attempted but checkpoint is uncertain; operator reconciliation required`);
+      console.error(
+        `[match-shutdown] checkpoint unknown match=${matchId}`,
+        error
+      );
+      throw new Error(
+        `Match ${matchId} external cleanup was attempted but checkpoint is uncertain; operator reconciliation required`
+      );
     }
   }
   await CurrentGameManager.resetCurrentGame();
-  console.info(`event=match.cleanup game=${matchId} outcome=succeeded duration_ms=${Date.now() - cleanupStartedAt}`);
+  console.info(
+    `event=match.cleanup game=${matchId} outcome=succeeded duration_ms=${Date.now() - cleanupStartedAt}`
+  );
   await new Promise((resolve) => setTimeout(resolve, 10 * 1000));
   const restartCommand = new RestartCommand();
   restartCommand.restartBot();

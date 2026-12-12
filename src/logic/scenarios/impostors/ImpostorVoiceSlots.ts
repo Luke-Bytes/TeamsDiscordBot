@@ -11,15 +11,26 @@ export interface ImpostorVoiceSlot {
   windowIndex: number;
 }
 
-export function drawVoiceSlots(owners: readonly string[], random: ScenarioRandom = Math.random): ImpostorVoiceSlot[] {
+export function drawVoiceSlots(
+  owners: readonly string[],
+  random: ScenarioRandom = Math.random
+): ImpostorVoiceSlot[] {
   const order = sampleDistinct(owners, owners.length, random);
   const effects = sampleDistinct(catalogue, owners.length, random);
   if (owners.length > windows.length || new Set(owners).size !== owners.length)
     throw new Error("Invalid voice slot allocation.");
-  return order.map((ownerId, windowIndex) => ({ ownerId, windowIndex, effect: effects[windowIndex] }));
+  return order.map((ownerId, windowIndex) => ({
+    ownerId,
+    windowIndex,
+    effect: effects[windowIndex],
+  }));
 }
 
-export function slotTiming(slot: ImpostorVoiceSlot, announcedStart: number, random: ScenarioRandom = Math.random) {
+export function slotTiming(
+  slot: ImpostorVoiceSlot,
+  announcedStart: number,
+  random: ScenarioRandom = Math.random
+) {
   if (!Number.isFinite(announcedStart) || !windows[slot.windowIndex])
     throw new Error("Invalid sabotage timing.");
   const estimate = announcedStart + 3 * minute;

@@ -180,7 +180,9 @@ export default class HistoryCommand implements Command {
         busy: true,
         lastNavigation: -Infinity,
         expiresAt: Infinity,
-        deleteOnExpiry: !isBotDirectMessage(interaction) && interaction.channelId !== Channels.botCommands?.id,
+        deleteOnExpiry:
+          !isBotDirectMessage(interaction) &&
+          interaction.channelId !== Channels.botCommands?.id,
       };
       this.sessions.set(message.id, session);
       session.message = await interaction.editReply(historyPage(view, 0));

@@ -3,7 +3,9 @@ export class EventRequestError extends Error {}
 
 export class EventUsernameRequired extends EventRequestError {
   constructor() {
-    super("No Minecraft account linked yet. Use /sign up with minecraft-username to link your IGN and continue.");
+    super(
+      "No Minecraft account linked yet. Use /sign up with minecraft-username to link your IGN and continue."
+    );
   }
 }
 

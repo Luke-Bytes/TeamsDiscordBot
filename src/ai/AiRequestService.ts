@@ -190,9 +190,14 @@ export class AiRequestService {
         return;
       }
 
-      if (request.hasAttachment && /\b(?:picture|image|screenshot|photo|attachment)\b/i.test(question)) {
+      if (
+        request.hasAttachment &&
+        /\b(?:picture|image|screenshot|photo|attachment)\b/i.test(question)
+      ) {
         trace.outcome = "unsupported_attachment";
-        await deliver("I can read your message, but not the attached image. Describe what it shows and I can help interpret it.");
+        await deliver(
+          "I can read your message, but not the attached image. Describe what it shows and I can help interpret it."
+        );
         return;
       }
       const easterEgg = request.hasAttachment
@@ -208,7 +213,9 @@ export class AiRequestService {
       const selected = selectAiProvider({
         settings: config,
         fetchImpl: async (input, init) => {
-          const attempt: { round: number; status?: number } = { round: trace.inferenceRounds };
+          const attempt: { round: number; status?: number } = {
+            round: trace.inferenceRounds,
+          };
           trace.httpAttempts.push(attempt);
           const response = await fetch(input, init);
           attempt.status = response.status;
@@ -319,15 +326,20 @@ export class AiRequestService {
       const delivered =
         safeDiscordText(result.text, result.trustedLinks) ||
         "No verified answer was available.";
-      trace.outcome = result.failureKind ? "provider_failed" : result.kind ?? (trace.inferenceRounds ? "completed" : "deterministic");
+      trace.outcome = result.failureKind
+        ? "provider_failed"
+        : (result.kind ??
+          (trace.inferenceRounds ? "completed" : "deterministic"));
       trace.errorKind = result.failureKind;
       trace.errorCode = result.failureCode;
-      if (!result.failureKind && result.kind !== "read_failed") trace.stage = "answer";
+      if (!result.failureKind && result.kind !== "read_failed")
+        trace.stage = "answer";
       await deliver(delivered);
     } catch {
       if (!deliveryAttempted) {
         try {
-          trace.reply = "AI is unavailable; /stats and /leaderboards still work.";
+          trace.reply =
+            "AI is unavailable; /stats and /leaderboards still work.";
           trace.delivery = "failed";
           await request.respond(trace.reply, acknowledged);
           trace.delivery = "delivered";
@@ -336,7 +348,8 @@ export class AiRequestService {
         }
       }
       // Never attempt a second reply if Discord already rejected the first.
-      if (trace.delivery === "failed" && deliveryAttempted) trace.stage = "delivery";
+      if (trace.delivery === "failed" && deliveryAttempted)
+        trace.stage = "delivery";
       else trace.outcome = "failed";
     } finally {
       admission.release();

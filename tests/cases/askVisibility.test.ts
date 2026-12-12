@@ -400,7 +400,10 @@ test("Successful inference and failed Discord delivery remain distinct", async (
   await withOfflineGroq(
     async (requests, logs) => {
       await new AskCommand(settings).execute(mock.interaction as any);
-      assert(requests.length === 1 && deliveries === 1, "No retry after failed delivery");
+      assert(
+        requests.length === 1 && deliveries === 1,
+        "No retry after failed delivery"
+      );
       assert(
         logs.length === 1 &&
           logs[0].includes('"outcome":"completed"') &&
@@ -410,9 +413,18 @@ test("Successful inference and failed Discord delivery remain distinct", async (
         "Successful inference is not a successful delivery"
       );
     },
-    () => new Response(JSON.stringify({
-      choices: [{ finish_reason: "stop", message: { content: "Defending the nexus wins games." } }],
-    }), { status: 200 })
+    () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            {
+              finish_reason: "stop",
+              message: { content: "Defending the nexus wins games." },
+            },
+          ],
+        }),
+        { status: 200 }
+      )
   );
 });
 

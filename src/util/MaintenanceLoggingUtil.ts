@@ -23,6 +23,8 @@ export class MaintenanceLoggingUtil {
 
   private static logBotStatus() {
     const memoryUsage = process.memoryUsage().heapUsed / 1024 / 1024;
-    console.info(`Bot process heartbeat. Heap usage: ${memoryUsage.toFixed(2)} MiB`);
+    console.info(
+      `Bot process heartbeat. Heap usage: ${memoryUsage.toFixed(2)} MiB`
+    );
   }
 }

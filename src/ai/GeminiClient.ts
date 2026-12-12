@@ -40,14 +40,18 @@ function geminiHistory(messages: AiMessage[]): {
           functions.some(
             (part, index) =>
               part.functionCall?.name !== calls[index].function.name ||
-              JSON.stringify(part.functionCall?.args) !== calls[index].function.arguments
+              JSON.stringify(part.functionCall?.args) !==
+                calls[index].function.arguments
           )
         )
           throw new AiTransportError("invalid");
         contents.push({ role: "model", parts: previousParts });
         pending = [...calls];
       } else {
-        contents.push({ role: "model", parts: [{ text: message.content ?? "" }] });
+        contents.push({
+          role: "model",
+          parts: [{ text: message.content ?? "" }],
+        });
         previousParts = [];
       }
     } else if (message.role === "tool") {
@@ -64,8 +68,13 @@ function geminiHistory(messages: AiMessage[]): {
         result && typeof result === "object" && !Array.isArray(result)
           ? result
           : { result };
-      const index = previousParts.filter((part) => part.functionCall).length - pending.length - 1;
-      const originalId = previousParts.filter((part) => part.functionCall)[index]?.functionCall?.id;
+      const index =
+        previousParts.filter((part) => part.functionCall).length -
+        pending.length -
+        1;
+      const originalId = previousParts.filter((part) => part.functionCall)[
+        index
+      ]?.functionCall?.id;
       const part = {
         functionResponse: {
           name: next.function.name,
@@ -104,8 +113,11 @@ function parseGeminiReply(
       content?: { role?: unknown; parts?: unknown };
     }>;
   };
-  if (response?.promptFeedback?.blockReason || !Array.isArray(response?.candidates) ||
-    response.candidates.length !== 1)
+  if (
+    response?.promptFeedback?.blockReason ||
+    !Array.isArray(response?.candidates) ||
+    response.candidates.length !== 1
+  )
     throw new AiTransportError("invalid");
   const candidate = response.candidates[0];
   if (
@@ -114,7 +126,8 @@ function parseGeminiReply(
     !Array.isArray(candidate.content.parts) ||
     candidate.content.parts.length < 1 ||
     candidate.content.parts.length > 32
-  ) throw new AiTransportError("invalid");
+  )
+    throw new AiTransportError("invalid");
   const parts: GeminiPart[] = [];
   let content = "";
   const calls: AiFunctionCall[] = [];
@@ -125,12 +138,16 @@ function parseGeminiReply(
       (raw.text !== undefined && typeof raw.text !== "string") ||
       (raw.thought !== undefined && typeof raw.thought !== "boolean") ||
       (raw.thoughtSignature !== undefined &&
-        (typeof raw.thoughtSignature !== "string" || raw.thoughtSignature.length > 32768))
-    ) throw new AiTransportError("invalid");
+        (typeof raw.thoughtSignature !== "string" ||
+          raw.thoughtSignature.length > 32768))
+    )
+      throw new AiTransportError("invalid");
     const part: GeminiPart = {
       ...(raw.text !== undefined ? { text: raw.text } : {}),
       ...(raw.thought !== undefined ? { thought: raw.thought } : {}),
-      ...(raw.thoughtSignature !== undefined ? { thoughtSignature: raw.thoughtSignature } : {}),
+      ...(raw.thoughtSignature !== undefined
+        ? { thoughtSignature: raw.thoughtSignature }
+        : {}),
     };
     if (raw.functionCall !== undefined) {
       const func = raw.functionCall;
@@ -138,18 +155,23 @@ function parseGeminiReply(
         !func ||
         typeof func.name !== "string" ||
         !offered.has(func.name) ||
-        (func.id !== undefined && (typeof func.id !== "string" || func.id.length > 100))
-      ) throw new AiTransportError("invalid");
+        (func.id !== undefined &&
+          (typeof func.id !== "string" || func.id.length > 100))
+      )
+        throw new AiTransportError("invalid");
       const args = parseToolArguments(func.args);
-      const id = func.id && /^[a-zA-Z0-9_-]{1,100}$/.test(func.id)
-        ? func.id : `gemini_${turnIndex}_${calls.length}`;
+      const id =
+        func.id && /^[a-zA-Z0-9_-]{1,100}$/.test(func.id)
+          ? func.id
+          : `gemini_${turnIndex}_${calls.length}`;
       part.functionCall = {
         ...(func.id ? { id: func.id } : {}),
         name: func.name,
         args: JSON.parse(args) as Record<string, unknown>,
       };
       calls.push({
-        id, type: "function",
+        id,
+        type: "function",
         function: { name: func.name, arguments: args },
       });
     }
@@ -158,19 +180,30 @@ function parseGeminiReply(
   }
   validateCalls(calls, AI_DEFAULTS.maxToolCalls);
   // Gemini 3+ rejects tool-call continuation without a provider-origin signature.
-  if (calls.length && /^gemini-[3-9](?:\.|-)/.test(model) &&
-    !parts.some((part) => part.thoughtSignature))
+  if (
+    calls.length &&
+    /^gemini-[3-9](?:\.|-)/.test(model) &&
+    !parts.some((part) => part.thoughtSignature)
+  )
     throw new AiTransportError("invalid");
   if (content.length > 8000 || (!content.trim() && !calls.length))
     throw new AiTransportError("invalid");
-  return { content, calls, ...(calls.length ? { continuation: { provider: "gemini" as const, parts } } : {}) };
+  return {
+    content,
+    calls,
+    ...(calls.length
+      ? { continuation: { provider: "gemini" as const, parts } }
+      : {}),
+  };
 }
 
 /** Gemini REST generateContent; preserve opaque model-origin signed parts within this /ask. */
-export function createGeminiInference(options: {
-  model: string;
-  credential: () => string;
-} & AiHttpOptions): AiInference {
+export function createGeminiInference(
+  options: {
+    model: string;
+    credential: () => string;
+  } & AiHttpOptions
+): AiInference {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,159}$/.test(options.model))
     throw new AiTransportError("invalid");
   return async (messages, tools, signal) => {
@@ -183,13 +216,15 @@ export function createGeminiInference(options: {
         ...history,
         ...(tools.length
           ? {
-              tools: [{
-                functionDeclarations: tools.map((tool) => ({
-                  name: tool.function.name,
-                  description: tool.function.description,
-                  parametersJsonSchema: tool.function.parameters,
-                })),
-              }],
+              tools: [
+                {
+                  functionDeclarations: tools.map((tool) => ({
+                    name: tool.function.name,
+                    description: tool.function.description,
+                    parametersJsonSchema: tool.function.parameters,
+                  })),
+                },
+              ],
               toolConfig: { functionCallingConfig: { mode: "AUTO" } },
             }
           : {}),

@@ -58,17 +58,21 @@ test("E2E happy path: announce -> register -> nominate -> set captains -> random
     }
 
     // Match cleanup must observe a resolvable captain role projection.
-    guild.roles.cache = new Map([[
-      captainRole,
-      {
-        id: captainRole,
-        get members() {
-          return new Map(players
-            .filter((member) => member.roles.cache.has(captainRole))
-            .map((member) => [member.id, member]));
+    guild.roles.cache = new Map([
+      [
+        captainRole,
+        {
+          id: captainRole,
+          get members() {
+            return new Map(
+              players
+                .filter((member) => member.roles.cache.has(captainRole))
+                .map((member) => [member.id, member])
+            );
+          },
         },
-      },
-    ]]);
+      ],
+    ]);
     for (const member of players) {
       const remove = member.roles.remove;
       member.roles.remove = async (role: any) =>
@@ -126,7 +130,10 @@ test("E2E happy path: announce -> register -> nominate -> set captains -> random
       const nameToUUID = new Map<string, string>();
       const idToPlayer = new Map<string, any>();
       (MojangAPI as any).usernameToUUID = async (name: string) => {
-        const uuid = Buffer.from(name).toString("hex").padEnd(32, "0").slice(0, 32);
+        const uuid = Buffer.from(name)
+          .toString("hex")
+          .padEnd(32, "0")
+          .slice(0, 32);
         nameToUUID.set(name, uuid);
         return uuid;
       };
@@ -270,8 +277,14 @@ test("E2E happy path: announce -> register -> nominate -> set captains -> random
         update: async () => {},
         followUp: async () => {},
       } as any);
-      assert(game.hasFinalizedPlayableTeams(), "Team acceptance commits the selection method");
-      assert(game.teams.RED.length === 5 && game.teams.BLUE.length === 5, "All ten players are assigned");
+      assert(
+        game.hasFinalizedPlayableTeams(),
+        "Team acceptance commits the selection method"
+      );
+      assert(
+        game.teams.RED.length === 5 && game.teams.BLUE.length === 5,
+        "All ten players are assigned"
+      );
 
       // Step 6: Organiser starts game
       const gameCmd = new GameCommand();

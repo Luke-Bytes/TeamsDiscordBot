@@ -10,54 +10,221 @@ import {
   readiness,
   uniquePlayers,
 } from "./EventGameRules";
-import { escapeText } from "../util/Utils";
+import { formatTimestamp } from "../util/Utils";
+import { presentationText } from "../util/DiscordPresentation";
 
-const safe = escapeText;
+const safe = presentationText;
 const date = (d: Date | null | undefined) => (d ? d.toISOString() : "Unknown");
 const sideLabel = (s: EventGameSide) =>
-  s.label + (s.colour ? " (" + s.colour + ")" : "");
+  safe(s.label) + (s.colour ? " (" + s.colour.toLowerCase() + ")" : "");
 const duration = (g: EventGame) =>
   g.actualStartAt && g.actualEndAt
     ? (g.actualEndAt.getTime() - g.actualStartAt.getTime()) / 60000
     : null;
+const gameStates: Record<EventGame["status"], string> = {
+  SCHEDULED: "Scheduled",
+  IN_PROGRESS: "In progress",
+  COMPLETED: "Completed",
+  CANCELLED: "Cancelled",
+  ABANDONED: "Abandoned",
+};
+
+const registrationStates: Record<EventGame["availabilityStatus"], string> = {
+  OPEN: "Registration open",
+  CLOSING: "Finalising registrations",
+  CLOSED: "Registration closed",
+  CANCELLED: "Registration cancelled",
+};
+
 export function gameHeadline(g: EventGame) {
-  return (
-    "#" +
-    g.number +
-    " • " +
-    g.type +
-    " • " +
-    (g.title ? safe(g.title) + " • " : "") +
-    g.status +
-    " • " +
-    matchFormat(g.sides) +
-    " • " +
-    safe(g.map)
-  );
+  return `**${g.type === "PRACTICE" ? "Practice" : "Official"} game #${g.number}${g.title ? " — " + safe(g.title) : ""}** · ${gameStates[g.status]}`;
 }
-export function registeredGameReport(g: EventGame, rows: EventGameAvailability[]) {
-  const heading = "**Registered Players — Game #" + g.number + (g.title ? " — " + safe(g.title) : "") + "**";
+
+function resultText(g: EventGame): string {
+  const result = g.result;
+  if (!result) return "";
+  const side = (id: string) => {
+    const s = g.sides.find((candidate) => candidate.id === id);
+    return s ? sideLabel(s) : "Unknown side";
+  };
+  const outcome = {
+    WIN: "Win",
+    DRAW: "Draw",
+    FORFEIT: "Forfeit",
+    VOID: "Void",
+    ABANDONED: "Abandoned",
+    CANCELLED: "Cancelled",
+  }[result.outcome];
+  return [
+    outcome + (result.winnerSideId ? " — " + side(result.winnerSideId) : ""),
+    result.placements.length
+      ? result.placements.map((p) => `${p.rank}. ${side(p.sideId)}`).join(", ")
+      : "",
+    result.forfeitingSideIds.length
+      ? "Forfeited: " + result.forfeitingSideIds.map(side).join(", ")
+      : "",
+    result.notes ? safe(result.notes) : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+/** Ordinary organiser summary. Diagnostic IDs remain available via explicit view. */
+export function gameSummary(g: EventGame): string {
+  const incomplete = g.deliveries.filter((d) => d.status !== "READY");
+  const teams = new Map(invitedGameTeams(g).map((t) => [t.teamId, t.name]));
+  const deliveryLabels = {
+    READY: "Notified",
+    SENT: "Registration reaction missing",
+    PENDING: "Not sent",
+    SENDING: "Needs verification",
+    SKIPPED: "Skipped",
+  } as const;
+  const result = resultText(g);
+  const lines = [
+    gameHeadline(g),
+    `**Time:** ${formatTimestamp(g.scheduledAt)}`,
+    `**Map:** ${safe(g.map)}`,
+    g.actualStartAt ? "**Started:** " + formatTimestamp(g.actualStartAt) : "",
+    g.actualEndAt ? "**Ended:** " + formatTimestamp(g.actualEndAt) : "",
+    g.settings ? "\n**Settings**\n" + safe(g.settings) : "",
+    g.sides.length
+      ? "\n**Teams**\n" +
+        g.sides
+          .map(
+            (s) =>
+              sideLabel(s) + ": " + s.teams.map((t) => safe(t.name)).join(" + ")
+          )
+          .join("\n")
+      : "",
+    g.playersNeeded != null
+      ? `Players needed per team: ${g.playersNeeded}`
+      : "",
+    g.sidePlayersNeeded != null
+      ? `Players needed per side: ${g.sidePlayersNeeded}`
+      : "",
+    "\n" + registrationStates[g.availabilityStatus],
+    result ? "\n**Result**\n" + result : "",
+    g.participationStatus === "PARTIAL"
+      ? "Some actual participants are not yet recorded."
+      : "",
+    g.participationStatus === "COMPLETE"
+      ? "Actual participation recorded."
+      : "",
+    incomplete.length
+      ? "\n**Announcements needing attention**\n" +
+        incomplete
+          .map(
+            (d) =>
+              safe(teams.get(d.teamId) ?? "Unknown team") +
+              ": " +
+              deliveryLabels[d.status]
+          )
+          .join("\n") +
+        `\nUse /event-game view game:${g.number} for delivery details.`
+      : "",
+  ];
+  return lines.filter(Boolean).join("\n");
+}
+export function registeredGameReport(
+  g: EventGame,
+  rows: EventGameAvailability[]
+) {
+  // Keep headings on one line so report sections can be paged intact.
+  const labelText = (value: string) => safe(value.replace(/\s+/g, " "));
+  const heading =
+    "**Registered Players — Game #" +
+    g.number +
+    (g.title ? " — " + labelText(g.title) : "") +
+    "**";
   if (g.availabilityStatus === "CANCELLED")
     return heading + "\nRegistration cancelled.";
   const verified = rows.filter((r) => r.verified);
   const invited = invitedGameTeams(g);
-  const unknown = invited.some((t) => !verified.some((r) => r.teamId === t.teamId));
+  const unknown = invited.some(
+    (t) => !verified.some((r) => r.teamId === t.teamId)
+  );
   const total = uniquePlayers(verified.flatMap((r) => r.available)).length;
   const lines = [
     heading,
     "Total registered: " + (unknown ? "at least " : "") + total,
-    ...(g.availabilityStatus === "CLOSED" ? ["Registration closed — saved list."] : []),
-    ...(g.availabilityStatus === "CLOSING" ? ["Registration finalisation in progress."] : []),
+    ...(g.availabilityStatus === "CLOSED"
+      ? ["Registration closed — saved list."]
+      : []),
+    ...(g.availabilityStatus === "CLOSING"
+      ? ["Registration finalisation in progress."]
+      : []),
   ];
-  for (const team of invited) {
-    const row = verified.find((r) => r.teamId === team.teamId);
-    const side = g.sides.find((s) => s.teams.some((t) => t.teamId === team.teamId));
-    const label = safe(team.name) + (side ? " — " + sideLabel(side) : g.sides.length ? " — not selected" : "");
-    const players = row ? uniquePlayers(row.available) : [];
-    lines.push("", "**" + label + " (" + (row ? players.length : "unknown") + ")**",
-      row ? players.map((p) => safe(p.minecraftUsername)).join(", ") || "No players registered." : "Unable to verify registrations.");
+  const sections = [lines.join("\n")];
+  const selected = new Set(
+    g.sides.flatMap((s) => s.teams.map((t) => t.teamId))
+  );
+  const groups = [
+    ...g.sides.map((side) => ({
+      label: side.colour
+        ? side.colour[0] + side.colour.slice(1).toLowerCase()
+        : labelText(side.label),
+      teams: side.teams,
+    })),
+    ...invited
+      .filter((team) => !selected.has(team.teamId))
+      .map((team) => ({
+        label: labelText(team.name) + (g.sides.length ? " — not selected" : ""),
+        teams: [team],
+      })),
+  ];
+  for (const group of groups) {
+    const known = group.teams.flatMap((team) =>
+      verified.filter((row) => row.teamId === team.teamId)
+    );
+    const missing = group.teams.filter(
+      (team) => !known.some((row) => row.teamId === team.teamId)
+    );
+    const players = uniquePlayers(known.flatMap((row) => row.available));
+    const count = !known.length
+      ? "unknown"
+      : (missing.length ? "at least " : "") + players.length;
+    const title = "**" + group.label + " (" + count + ")**";
+    // Valid Minecraft names need no Markdown escaping inside a code block.
+    // Reject malformed legacy values rather than copying a modified name or
+    // allowing an injected fence/newline into the roster.
+    const names = players
+      .map((p) => p.minecraftUsername)
+      .filter((name) => /^[a-zA-Z0-9_]{1,16}$/.test(name));
+    // Each block fits a Discord message even with its heading. Never split a
+    // username or a code fence when the roster needs multiple messages.
+    for (let start = 0; start < names.length; start += 80) {
+      const chunk = names.slice(start, start + 80);
+      sections.push(
+        title +
+          (names.length > 80
+            ? " — Part " + (start / 80 + 1) + "/" + Math.ceil(names.length / 80)
+            : "") +
+          "\n```\n" +
+          chunk.join("\n") +
+          "\n```"
+      );
+    }
+    if (!players.length && known.length && !missing.length)
+      sections.push(title + "\nNo players registered.");
+    if (missing.length) {
+      for (const team of missing)
+        sections.push(
+          title +
+            "\nUnable to verify registrations: " +
+            labelText(team.name) +
+            "."
+        );
+    }
+    if (names.length !== players.length)
+      sections.push(
+        title +
+          "\n" +
+          (players.length - names.length) +
+          " registered player(s) have invalid saved Minecraft names and are not in the copyable list."
+      );
   }
-  return lines.join("\n");
+  return sections.join("\n\n");
 }
 
 export function availabilityReport(
@@ -66,28 +233,36 @@ export function availabilityReport(
 ) {
   if (g.availabilityStatus === "CANCELLED") return "Availability cancelled.";
   if (!rows.length) return "Availability not yet retrieved.";
-  const lines = ["Availability: " + g.availabilityStatus];
-  const selected = new Set(g.sides.flatMap((s) => s.teams.map((t) => t.teamId)));
+  const lines = ["**" + registrationStates[g.availabilityStatus] + "**"];
+  const selected = new Set(
+    g.sides.flatMap((s) => s.teams.map((t) => t.teamId))
+  );
   const sections = [
     ...g.sides,
-    ...invitedGameTeams(g).filter((t) => !selected.has(t.teamId)).map((t) => ({ id: "", label: "", colour: null, teams: [t] })),
+    ...invitedGameTeams(g)
+      .filter((t) => !selected.has(t.teamId))
+      .map((t) => ({ id: "", label: "", colour: null, teams: [t] })),
   ];
   for (const s of sections) {
     const teamRows = s.teams
       .map((t) => rows.find((r) => r.teamId === t.teamId))
       .filter((r): r is EventGameAvailability => !!r);
-    const summary = readiness(s.id ? g : { ...g, sidePlayersNeeded: null }, teamRows);
-    if (s.id) lines.push(
-      "**" +
-        sideLabel(s) +
-        " — " +
-        (summary.unknown ? "at least " : "") +
-        summary.available +
-        "/" +
-        summary.eligible +
-        (summary.readiness ? " • " + summary.readiness : "") +
-        "**"
+    const summary = readiness(
+      s.id ? g : { ...g, sidePlayersNeeded: null },
+      teamRows
     );
+    if (s.id)
+      lines.push(
+        "**" +
+          sideLabel(s) +
+          " — " +
+          (summary.unknown ? "at least " : "") +
+          summary.available +
+          "/" +
+          summary.eligible +
+          (summary.readiness ? " · " + summary.readiness.toLowerCase() : "") +
+          "**"
+      );
     for (const t of s.teams) {
       const r = rows.find((r) => r.teamId === t.teamId);
       lines.push(
@@ -97,22 +272,25 @@ export function availabilityReport(
           (!r?.verified ? "unknown" : r.available.length) +
           "/" +
           (r?.eligible.length ?? "unknown") +
-          (!s.id && summary.readiness ? " • " + summary.readiness : "")
+          (!s.id && summary.readiness
+            ? " · " + summary.readiness.toLowerCase()
+            : "")
       );
       if (r) {
         const available = new Set(r.available.map((p) => p.signupId));
         lines.push(
-          "Available: " +
+          "Registered: " +
             (r.verified
               ? r.available.map((p) => safe(p.minecraftUsername)).join(", ") ||
                 "None"
-              : "Unverified"),
-          "Other eligible: " +
-            r.eligible
-              .filter((p) => !available.has(p.signupId))
-              .map((p) => safe(p.minecraftUsername))
-              .join(", ")
+              : "Unable to verify")
         );
+        const other = r.eligible.filter((p) => !available.has(p.signupId));
+        if (other.length)
+          lines.push(
+            (r.verified ? "Other eligible: " : "Eligible players: ") +
+              other.map((p) => safe(p.minecraftUsername)).join(", ")
+          );
       }
     }
   }
@@ -129,44 +307,35 @@ export function availabilityReport(
 }
 export function gameHistorySummary(g: EventGame) {
   const known = g.availability.filter((r) => r.verified);
+  const result = resultText(g);
   return [
     gameHeadline(g),
-    "Scheduled: " +
-      date(g.scheduledAt) +
-      " | Actual: " +
-      date(g.actualStartAt) +
-      " → " +
-      date(g.actualEndAt),
-    "Sides: " +
-      g.sides
-        .map(
-          (s) =>
-            sideLabel(s) + ": " + s.teams.map((t) => safe(t.name)).join(" + ")
-        )
-        .join(" | ") + (g.sides.length ? "" : "To be decided"),
-    "Settings: " + safe(g.settings || "None"),
-    "Result: " +
-      (g.result
-        ? g.result.outcome +
-          (g.result.winnerSideId ? " (" + g.result.winnerSideId + ")" : "") +
-          (g.result.placements.length
-            ? " — " +
-              g.result.placements.map((p) => p.sideId + "=" + p.rank).join(", ")
-            : "")
-        : "Unrecorded"),
-    "Availability: " +
-      g.availabilityStatus +
-      (g.availability.length
-        ? " — " +
-          (known.length !== g.availability.length ? "at least " : "") +
-          uniquePlayers(known.flatMap((r) => r.available)).length +
-          "/" +
-          uniquePlayers(g.availability.flatMap((r) => r.eligible)).length +
-          " available"
-        : "") +
-      " | Participation: " +
-      g.participationStatus,
-  ].join("\n");
+    `**${safe(g.map)}** · ${formatTimestamp(g.scheduledAt)}`,
+    g.sides.length
+      ? g.sides
+          .map(
+            (s) =>
+              sideLabel(s) + ": " + s.teams.map((t) => safe(t.name)).join(" + ")
+          )
+          .join("\n")
+      : "",
+    result ? "**Result:** " + result : "",
+    g.settings ? "**Settings:** " + safe(g.settings) : "",
+    g.actualStartAt ? "Started: " + formatTimestamp(g.actualStartAt) : "",
+    g.actualEndAt ? "Ended: " + formatTimestamp(g.actualEndAt) : "",
+    g.availability.length
+      ? (known.length !== g.availability.length ? "At least " : "") +
+        uniquePlayers(known.flatMap((r) => r.available)).length +
+        "/" +
+        uniquePlayers(g.availability.flatMap((r) => r.eligible)).length +
+        " registered"
+      : "",
+    g.participationStatus === "PARTIAL"
+      ? "Actual participation partly recorded."
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 export function gameView(g: EventGame, rows = g.availability) {
   const lines = [
@@ -182,7 +351,8 @@ export function gameView(g: EventGame, rows = g.availability) {
           (s) =>
             sideLabel(s) + ": " + s.teams.map((t) => safe(t.name)).join(" + ")
         )
-        .join(" | ") + (g.sides.length ? "" : "To be decided"),
+        .join(" | ") +
+      (g.sides.length ? "" : "To be decided"),
     "Targets: team " +
       (g.playersNeeded ?? "none") +
       ", side " +
@@ -192,8 +362,8 @@ export function gameView(g: EventGame, rows = g.availability) {
         .map(
           (d) =>
             safe(
-              invitedGameTeams(g).find((t) => t.teamId === d.teamId)
-                ?.name ?? d.teamId
+              invitedGameTeams(g).find((t) => t.teamId === d.teamId)?.name ??
+                d.teamId
             ) +
             ": " +
             d.status +
@@ -338,6 +508,7 @@ export function gameStatistics(games: EventGame[]) {
 }
 export function statsText(games: EventGame[]) {
   const s = gameStatistics(games);
+  if (!s.matches) return "No completed competitive event games yet.";
   const line = (t: Appearance) =>
     safe(t.name) +
     ": " +
@@ -366,25 +537,23 @@ export function statsText(games: EventGame[]) {
       " • Practice: " +
       games.filter((g) => competitive(g) && g.type === "PRACTICE").length,
     "Team appearances: " + s.teams.reduce((sum, t) => sum + t.appearances, 0),
-    "Duration: " +
-      (s.knownDurations
-        ? (s.totalMinutes / s.knownDurations).toFixed(1) +
-          " min average (" +
-          s.knownDurations +
-          " known)"
-        : "Unknown"),
+    ...(s.knownDurations
+      ? [
+          `Average duration: ${(s.totalMinutes / s.knownDurations).toFixed(1)} min (${s.knownDurations} recorded)`,
+        ]
+      : []),
     "Maps: " + [...s.maps].map(([k, v]) => safe(k) + ": " + v).join(", "),
     "Formats: " + [...s.formats].map(([k, v]) => k + ": " + v).join(", "),
-    "**Teams**",
+    "\n**Teams**",
     ...s.teams.map(line),
-    "**Players — complete actual participation only (" +
+    "\n**Players — complete actual participation only (" +
       s.completeParticipation +
       "/" +
       s.matches +
       " matches)**",
     ...(s.players.length
       ? s.players.map(line)
-      : ["Unknown / no completely recorded participant lists."]),
+      : ["No complete player participation records yet."]),
     "Forfeits count as wins/losses; draws credit tied first sides (all sides if no placements). Unknown lower draw placements are not assigned outcomes. Void, abandoned and cancelled games excluded.",
   ].join("\n");
 }
@@ -460,7 +629,9 @@ export function gameCsv(games: EventGame[]) {
           p.minecraftUUID,
           p.minecraftUsername,
           a.verified,
-          a.verified ? a.available.some((x) => x.signupId === p.signupId) : null,
+          a.verified
+            ? a.available.some((x) => x.signupId === p.signupId)
+            : null,
         ]);
     for (const p of g.participants)
       participants.push([

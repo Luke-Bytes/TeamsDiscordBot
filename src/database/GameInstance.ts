@@ -16,7 +16,10 @@ import { MapVoteManager } from "../logic/MapVoteManager";
 import { RegistrationIdentity } from "./RegistrationIdentity";
 import { SeasonService } from "./SeasonService";
 import { MojangAPI } from "../api/MojangAPI";
-import { bestEffortPresentation, fetchGuildMember } from "../util/DiscordFailures";
+import {
+  bestEffortPresentation,
+  fetchGuildMember,
+} from "../util/DiscordFailures";
 import { MinerushVoteManager } from "../logic/MinerushVoteManager";
 import { prismaClient } from "./prismaClient";
 import { ConfigManager } from "../ConfigManager";
@@ -250,7 +253,9 @@ export class GameInstance {
     this.gameStartStatus = "idle";
     this.liveStartedAt = undefined;
     this.captainBanCounts.clear();
-    metadata.captainBanCounts.forEach(([id, count]) => this.captainBanCounts.set(id, count));
+    metadata.captainBanCounts.forEach(([id, count]) =>
+      this.captainBanCounts.set(id, count)
+    );
     this.captainBanLocked.clear();
     metadata.captainBanLocked.forEach((id) => this.captainBanLocked.add(id));
     this.classBansAnnounced = metadata.classBansAnnounced;
@@ -272,11 +277,21 @@ export class GameInstance {
 
   /** Emergency pre-start restoration, after exclusive idle verification. */
   public restorePreStartPhase(): void {
-    if (this.gameStartStatus === "starting" || this.endWorkflowStatus !== "idle" ||
-        this.isRestarting || this.gameWinner || this.endTime ||
-        this.mvpVoters.size || Object.keys(this.mvpVotes.RED).length ||
-        Object.keys(this.mvpVotes.BLUE).length || this.MVPPlayerRed || this.MVPPlayerBlue)
-      throw new Error("Start/end evidence or active workflow prevents reopening.");
+    if (
+      this.gameStartStatus === "starting" ||
+      this.endWorkflowStatus !== "idle" ||
+      this.isRestarting ||
+      this.gameWinner ||
+      this.endTime ||
+      this.mvpVoters.size ||
+      Object.keys(this.mvpVotes.RED).length ||
+      Object.keys(this.mvpVotes.BLUE).length ||
+      this.MVPPlayerRed ||
+      this.MVPPlayerBlue
+    )
+      throw new Error(
+        "Start/end evidence or active workflow prevents reopening."
+      );
     this.gameStartStatus = "idle";
     this.liveStartedAt = undefined;
     this.isFinished = false;
@@ -290,9 +305,13 @@ export class GameInstance {
 
   public beginConfirmedAnnouncement(): void {
     SeasonService.assertGameAdmission();
-    const blocked = MatchRecoveryGate.getBlockReason() ?? GameRecoveryCoordinator.getBlockReason();
+    const blocked =
+      MatchRecoveryGate.getBlockReason() ??
+      GameRecoveryCoordinator.getBlockReason();
     if (blocked) {
-      throw new Error(`Cannot begin announcement while recovery is unresolved: ${blocked}`);
+      throw new Error(
+        `Cannot begin announcement while recovery is unresolved: ${blocked}`
+      );
     }
     this.lifecycleVersion += 1;
     this.lifecycleToken = randomUUID();
@@ -381,8 +400,13 @@ export class GameInstance {
     const manager = new MapVoteManager(maps);
     this.mapVoteManager = manager;
     manager.on("pollEnd", (winningMap) => {
-      if (this.mapVoteManager !== manager ||
-          !this.announced || this.isFinished || GameRecoveryCoordinator.isFrozen()) return;
+      if (
+        this.mapVoteManager !== manager ||
+        !this.announced ||
+        this.isFinished ||
+        GameRecoveryCoordinator.isFrozen()
+      )
+        return;
       this.setMap(winningMap);
     });
   }
@@ -427,7 +451,10 @@ export class GameInstance {
 
   /** Organiser No Elo is additive: never force a game rated against attendance/season rules. */
   public refreshNoElo(): boolean {
-    this.noElo = this.organiserNoElo || this.isRelaxedSeason || this.shouldBeNoEloForPlayerCount();
+    this.noElo =
+      this.organiserNoElo ||
+      this.isRelaxedSeason ||
+      this.shouldBeNoEloForPlayerCount();
     return this.noElo;
   }
 
@@ -487,29 +514,54 @@ export class GameInstance {
     duringTeamPicking = false
   ) {
     const token = this.getLifecycleToken();
-    if (this.getPlayers().some((p) => p.discordSnowflake === discordSnowflake)) {
+    if (
+      this.getPlayers().some((p) => p.discordSnowflake === discordSnowflake)
+    ) {
       return { error: "This player is already registered." } as const;
     }
     if (prepared === undefined) {
       // Internal callers without prepared evidence must resolve identity before
       // creating any profile or statistics.
-      const existing = await prismaClient.player.byDiscordSnowflake(discordSnowflake);
-      const result = await RegistrationIdentity.prepare(discordSnowflake, token, existing, ignUsed, true);
+      const existing =
+        await prismaClient.player.byDiscordSnowflake(discordSnowflake);
+      const result = await RegistrationIdentity.prepare(
+        discordSnowflake,
+        token,
+        existing,
+        ignUsed,
+        true
+      );
       if ("error" in result) return { error: result.error } as const;
       prepared = result.identity;
     }
-    if (!(prepared instanceof RegistrationIdentity) ||
-        prepared.discordSnowflake !== discordSnowflake || prepared.gameToken !== token) {
-      return { error: "The registration identity or announced game changed. Please register again." } as const;
+    if (
+      !(prepared instanceof RegistrationIdentity) ||
+      prepared.discordSnowflake !== discordSnowflake ||
+      prepared.gameToken !== token
+    ) {
+      return {
+        error:
+          "The registration identity or announced game changed. Please register again.",
+      } as const;
     }
-    const { uuid, expectedPrimary, expectedIGN, expectedAccounts, playerId } = prepared;
+    const { uuid, expectedPrimary, expectedIGN, expectedAccounts, playerId } =
+      prepared;
     if (this.getLifecycleToken() !== token || this.isRestarting)
-      return { error: "The announced game changed. Please register again." } as const;
+      return {
+        error: "The announced game changed. Please register again.",
+      } as const;
 
     // An overlapping registration may have completed during the awaits above.
-    if (this.getPlayers().some((p) => p.discordSnowflake === discordSnowflake ||
-        p.primaryMinecraftAccount?.toLowerCase() === uuid.toLowerCase())) {
-      return { error: "This player or Minecraft account is already registered." } as const;
+    if (
+      this.getPlayers().some(
+        (p) =>
+          p.discordSnowflake === discordSnowflake ||
+          p.primaryMinecraftAccount?.toLowerCase() === uuid.toLowerCase()
+      )
+    ) {
+      return {
+        error: "This player or Minecraft account is already registered.",
+      } as const;
     }
 
     // Refresh the profile after acquiring the roster lock. A database snapshot
@@ -517,20 +569,35 @@ export class GameInstance {
     const resolved = await MojangAPI.uuidToUsername(uuid, true);
     const ign = resolved ?? prepared.ign;
     if (this.getLifecycleToken() !== token || this.isRestarting)
-      return { error: "The announced game changed. Please register again." } as const;
+      return {
+        error: "The announced game changed. Please register again.",
+      } as const;
     // A new account must not be linked to a UUID whose current name now
     // contradicts the forward lookup. Existing UUID associations remain stable.
-    if (!expectedPrimary && resolved && resolved.toLowerCase() !== prepared.ign.toLowerCase())
-      return { error: "The Minecraft username changed during verification. Please register again." } as const;
+    if (
+      !expectedPrimary &&
+      resolved &&
+      resolved.toLowerCase() !== prepared.ign.toLowerCase()
+    )
+      return {
+        error:
+          "The Minecraft username changed during verification. Please register again.",
+      } as const;
     if (!MojangAPI.validateUsername(ign))
-      return { error: "Unable to retrieve a verified Minecraft username. Please retry later." } as const;
+      return {
+        error:
+          "Unable to retrieve a verified Minecraft username. Please retry later.",
+      } as const;
     const committed = await RegistrationIdentity.serializeMutation(async () => {
       if (playerId) {
-        const punishment = await PrismaUtils.registrationPunishmentError(playerId);
+        const punishment =
+          await PrismaUtils.registrationPunishmentError(playerId);
         if (punishment) return { error: punishment } as const;
       }
       if (this.getLifecycleToken() !== token || this.isRestarting)
-        return { error: "The announced game changed. Please register again." } as const;
+        return {
+          error: "The announced game changed. Please register again.",
+        } as const;
       // Check ownership inside the shared identity-write queue, before linking.
       if (!expectedPrimary) {
         const owner = await prismaClient.player.findFirst({
@@ -540,55 +607,102 @@ export class GameInstance {
           },
           select: { id: true },
         });
-        if (owner) return { error: "That Minecraft account is already linked to another member." } as const;
+        if (owner)
+          return {
+            error:
+              "That Minecraft account is already linked to another member.",
+          } as const;
       }
       if (this.getLifecycleToken() !== token || this.isRestarting)
-        return { error: "The announced game changed. Please register again." } as const;
-      const player = await PlayerInstance.byDiscordSnowflake(discordSnowflake, playerId);
+        return {
+          error: "The announced game changed. Please register again.",
+        } as const;
+      const player = await PlayerInstance.byDiscordSnowflake(
+        discordSnowflake,
+        playerId
+      );
       if (this.getLifecycleToken() !== token || this.isRestarting)
-        return { error: "The announced game changed. Please register again." } as const;
-      if (player.primaryMinecraftAccount !== expectedPrimary || player.latestIGN !== expectedIGN ||
-          (playerId && player.playerId !== playerId) ||
-          player.minecraftAccounts.length !== expectedAccounts.length ||
-          player.minecraftAccounts.some((name, index) => name !== expectedAccounts[index])) {
-        return { error: "The stored Minecraft identity changed. Please register again." } as const;
+        return {
+          error: "The announced game changed. Please register again.",
+        } as const;
+      if (
+        player.primaryMinecraftAccount !== expectedPrimary ||
+        player.latestIGN !== expectedIGN ||
+        (playerId && player.playerId !== playerId) ||
+        player.minecraftAccounts.length !== expectedAccounts.length ||
+        player.minecraftAccounts.some(
+          (name, index) => name !== expectedAccounts[index]
+        )
+      ) {
+        return {
+          error:
+            "The stored Minecraft identity changed. Please register again.",
+        } as const;
       }
       // A blank profile may have appeared concurrently after preparation.
       if (!playerId) {
-        const punishment = await PrismaUtils.registrationPunishmentError(player.playerId);
+        const punishment = await PrismaUtils.registrationPunishmentError(
+          player.playerId
+        );
         if (punishment) return { error: punishment } as const;
         if (this.getLifecycleToken() !== token || this.isRestarting)
-          return { error: "The announced game changed. Please register again." } as const;
+          return {
+            error: "The announced game changed. Please register again.",
+          } as const;
       }
       const addName = !player.minecraftAccounts.includes(ign);
-      const accounts = addName ? [...player.minecraftAccounts, ign] : player.minecraftAccounts;
-      if (!player.primaryMinecraftAccount || addName || player.latestIGN !== ign) {
+      const accounts = addName
+        ? [...player.minecraftAccounts, ign]
+        : player.minecraftAccounts;
+      if (
+        !player.primaryMinecraftAccount ||
+        addName ||
+        player.latestIGN !== ign
+      ) {
         // Compare-and-swap all identity fields: never overwrite a concurrent
         // organiser account change or another registration's name history.
         // MongoDB distinguishes explicitly null fields from missing legacy fields.
-        const result = await prismaClient.player.update({
-          where: {
-            id: player.playerId,
-            AND: [
-              expectedPrimary === undefined
-                ? { OR: [{ primaryMinecraftAccount: null }, { primaryMinecraftAccount: { isSet: false } }] }
-                : { primaryMinecraftAccount: expectedPrimary },
-              expectedIGN === undefined
-                ? { OR: [{ latestIGN: null }, { latestIGN: { isSet: false } }] }
-                : { latestIGN: expectedIGN },
-              { minecraftAccounts: { equals: player.minecraftAccounts } },
-            ],
-          },
-          data: {
-            ...(!player.primaryMinecraftAccount ? { primaryMinecraftAccount: uuid } : {}),
-            ...(addName ? { minecraftAccounts: accounts } : {}),
-            ...(player.latestIGN !== ign ? { latestIGN: ign } : {}),
-          },
-        }).catch((error: unknown) => {
-          if ((error as { code?: string })?.code === "P2025") return null;
-          throw error;
-        });
-        if (!result) return { error: "The stored Minecraft identity changed. Please register again." } as const;
+        const result = await prismaClient.player
+          .update({
+            where: {
+              id: player.playerId,
+              AND: [
+                expectedPrimary === undefined
+                  ? {
+                      OR: [
+                        { primaryMinecraftAccount: null },
+                        { primaryMinecraftAccount: { isSet: false } },
+                      ],
+                    }
+                  : { primaryMinecraftAccount: expectedPrimary },
+                expectedIGN === undefined
+                  ? {
+                      OR: [
+                        { latestIGN: null },
+                        { latestIGN: { isSet: false } },
+                      ],
+                    }
+                  : { latestIGN: expectedIGN },
+                { minecraftAccounts: { equals: player.minecraftAccounts } },
+              ],
+            },
+            data: {
+              ...(!player.primaryMinecraftAccount
+                ? { primaryMinecraftAccount: uuid }
+                : {}),
+              ...(addName ? { minecraftAccounts: accounts } : {}),
+              ...(player.latestIGN !== ign ? { latestIGN: ign } : {}),
+            },
+          })
+          .catch((error: unknown) => {
+            if ((error as { code?: string })?.code === "P2025") return null;
+            throw error;
+          });
+        if (!result)
+          return {
+            error:
+              "The stored Minecraft identity changed. Please register again.",
+          } as const;
         player.primaryMinecraftAccount = uuid;
         player.minecraftAccounts = accounts;
         player.latestIGN = ign;
@@ -598,18 +712,29 @@ export class GameInstance {
       // Check again after all identity/statistics I/O. The same per-player
       // queue orders organiser ban additions against this synchronous admission.
       return PrismaUtils.withPunishmentAdmission(player.playerId, async () => {
-        const punishment = await PrismaUtils.registrationPunishmentError(player.playerId);
+        const punishment = await PrismaUtils.registrationPunishmentError(
+          player.playerId
+        );
         if (punishment) return { error: punishment } as const;
         if (this.getLifecycleToken() !== token || this.isRestarting)
-          return { error: "The announced game changed. Please register again." } as const;
-        if (this.getPlayers().some((p) => p.discordSnowflake === discordSnowflake ||
-            p.primaryMinecraftAccount?.toLowerCase() === uuid.toLowerCase())) {
+          return {
+            error: "The announced game changed. Please register again.",
+          } as const;
+        if (
+          this.getPlayers().some(
+            (p) =>
+              p.discordSnowflake === discordSnowflake ||
+              p.primaryMinecraftAccount?.toLowerCase() === uuid.toLowerCase()
+          )
+        ) {
           return { error: "This player is already registered." } as const;
         }
         this.teams["UNDECIDED"].push(player);
         if (
-          duringTeamPicking || this.teamsDecidedBy ||
-          this.gameStartStatus !== "idle" || this.isFinished
+          duringTeamPicking ||
+          this.teamsDecidedBy ||
+          this.gameStartStatus !== "idle" ||
+          this.isFinished
         ) {
           this.addLateSignup(discordSnowflake);
         }
@@ -619,15 +744,22 @@ export class GameInstance {
     });
     if (committed.error !== false) return committed;
     if (this.getLifecycleToken() !== token || this.isRestarting)
-      return { error: "The announced game changed. Please register again." } as const;
+      return {
+        error: "The announced game changed. Please register again.",
+      } as const;
     let scenarioWarning = false;
     try {
       await this.scenarios.onRegistrationChanged(discordSnowflake, true);
     } catch (error) {
       scenarioWarning = true;
-      console.error(`Scenario registration sync failed member=${discordSnowflake}`, error);
+      console.error(
+        `Scenario registration sync failed member=${discordSnowflake}`,
+        error
+      );
       if (this.getLifecycleToken() === token)
-        this.scenarios.needsReview("Scenario registration update failed; organiser review required.");
+        this.scenarios.needsReview(
+          "Scenario registration update failed; organiser review required."
+        );
     }
 
     return {
@@ -669,13 +801,19 @@ export class GameInstance {
     void NeedCommand.instance?.expireAll();
     this.scenarios.invalidateTeams();
     const combined = new Map(
-      [...this.teams["UNDECIDED"], ...this.teams["RED"], ...this.teams["BLUE"]]
-        .map((player) => [player.discordSnowflake, player])
+      [
+        ...this.teams["UNDECIDED"],
+        ...this.teams["RED"],
+        ...this.teams["BLUE"],
+      ].map((player) => [player.discordSnowflake, player])
     );
     // Reset the picks, not the organiser's existing valid captain selections.
     const redCaptain = this.getCaptainOfTeam("RED");
     const blueCaptain = this.getCaptainOfTeam("BLUE");
-    const retained = new Set([redCaptain?.discordSnowflake, blueCaptain?.discordSnowflake]);
+    const retained = new Set([
+      redCaptain?.discordSnowflake,
+      blueCaptain?.discordSnowflake,
+    ]);
     this.teams["UNDECIDED"] = Array.from(combined.values()).filter((player) => {
       if (retained.has(player.discordSnowflake)) return false;
       player.captain = false;
@@ -712,15 +850,23 @@ export class GameInstance {
   public simulateShuffledTeams(): Record<Team, PlayerInstance[]> {
     // Regenerate from the whole active roster; previously assigned players
     // must not disappear from a new random preview.
-    const registeredPlayers = [...new Map(
-      this.getPlayers().map((player) => [player.discordSnowflake, player])
-    ).values()];
+    const registeredPlayers = [
+      ...new Map(
+        this.getPlayers().map((player) => [player.discordSnowflake, player])
+      ).values(),
+    ];
     const captains = registeredPlayers.filter((player) => player.captain);
     if (captains.length > 2) {
-      throw new Error("Random generation requires at most two selected captains.");
+      throw new Error(
+        "Random generation requires at most two selected captains."
+      );
     }
-    const blue = captains.filter((player) => this.teams.BLUE.includes(player)).slice(0, 1);
-    const red = captains.filter((player) => this.teams.RED.includes(player)).slice(0, 1);
+    const blue = captains
+      .filter((player) => this.teams.BLUE.includes(player))
+      .slice(0, 1);
+    const red = captains
+      .filter((player) => this.teams.RED.includes(player))
+      .slice(0, 1);
     // Older or repaired rosters may have captains without distinct sides.
     // Retain their identities, filling unoccupied captain slots.
     for (const captain of captains) {
@@ -742,9 +888,11 @@ export class GameInstance {
   }
 
   public simulateEloTeams(): Record<Team, PlayerInstance[]> {
-    const players = [...new Map(
-      this.getPlayers().map((player) => [player.discordSnowflake, player])
-    ).values()];
+    const players = [
+      ...new Map(
+        this.getPlayers().map((player) => [player.discordSnowflake, player])
+      ).values(),
+    ];
 
     players.forEach((p) => {
       p.captain = false;
@@ -771,9 +919,11 @@ export class GameInstance {
   }
 
   public simulateBalancedTeams(): Record<Team, PlayerInstance[]> {
-    const players = [...new Map(
-      this.getPlayers().map((player) => [player.discordSnowflake, player])
-    ).values()];
+    const players = [
+      ...new Map(
+        this.getPlayers().map((player) => [player.discordSnowflake, player])
+      ).values(),
+    ];
 
     players.forEach((p) => {
       p.captain = false;
@@ -865,7 +1015,9 @@ export class GameInstance {
     }
 
     if (this.getCaptainOfTeam("RED") && this.getCaptainOfTeam("BLUE"))
-      queueMicrotask(() => { void this.scenarios.activateType("on_captains_ready"); });
+      queueMicrotask(() => {
+        void this.scenarios.activateType("on_captains_ready");
+      });
 
     return {
       oldCaptain: oldTeamCaptain?.discordSnowflake,
@@ -979,8 +1131,11 @@ export class GameInstance {
 
   /** Allow edits before and during play; abort across resets or lifecycle transitions. */
   private canCompleteRosterMutation(token: string): boolean {
-    return token === this.getLifecycleToken() &&
-      this.getGameStartStatus() !== "starting" && !this.isRestarting;
+    return (
+      token === this.getLifecycleToken() &&
+      this.getGameStartStatus() !== "starting" &&
+      !this.isRestarting
+    );
   }
 
   public async addPlayerByNameOrDiscord(
@@ -990,8 +1145,12 @@ export class GameInstance {
   ): Promise<boolean> {
     const token = this.getLifecycleToken();
     const player = await this.findPlayerByNameOrDiscord(identifier);
-    if (!this.canCompleteRosterMutation(token) ||
-        !player || !this.isPlayerInUndecided(player)) return false;
+    if (
+      !this.canCompleteRosterMutation(token) ||
+      !player ||
+      !this.isPlayerInUndecided(player)
+    )
+      return false;
 
     if (!guild) {
       console.error(`Guild not found for ID: ${player.discordSnowflake}`);
@@ -999,10 +1158,15 @@ export class GameInstance {
     }
     const member = await fetchGuildMember(guild, player.discordSnowflake);
     if (!member) {
-      console.warn(`Cannot add departed member ${player.discordSnowflake} to a team`);
+      console.warn(
+        `Cannot add departed member ${player.discordSnowflake} to a team`
+      );
       return false;
     }
-    if (!this.canCompleteRosterMutation(token) || !this.isPlayerInUndecided(player)) {
+    if (
+      !this.canCompleteRosterMutation(token) ||
+      !this.isPlayerInUndecided(player)
+    ) {
       return false;
     }
 
@@ -1022,10 +1186,15 @@ export class GameInstance {
       await DiscordUtil.assignRole(member, redTeamRoleId);
     }
 
-    if (!this.canCompleteRosterMutation(token) || !this.isPlayerInUndecided(player)) return false;
+    if (
+      !this.canCompleteRosterMutation(token) ||
+      !this.isPlayerInUndecided(player)
+    )
+      return false;
     this.removePlayerFromAllTeams(player);
     this.teams[team].push(player);
-    if (this.announced && this.getGameStartStatus() === "idle") this.scenarios.invalidateTeams();
+    if (this.announced && this.getGameStartStatus() === "idle")
+      this.scenarios.invalidateTeams();
     return true;
   }
 
@@ -1125,9 +1294,12 @@ export class GameInstance {
       );
       return false;
     }
-    if (!this.canCompleteRosterMutation(token) ||
-        this.getPlayersTeam(oldPlayer) !== oldPlayerTeam ||
-        !this.isPlayerInUndecided(newPlayer)) return false;
+    if (
+      !this.canCompleteRosterMutation(token) ||
+      this.getPlayersTeam(oldPlayer) !== oldPlayerTeam ||
+      !this.isPlayerInUndecided(newPlayer)
+    )
+      return false;
 
     const config = ConfigManager.getConfig();
     const blueTeamRoleId = config.roles.blueTeamRole;
@@ -1153,9 +1325,12 @@ export class GameInstance {
       await DiscordUtil.assignRole(newMember, redTeamRoleId);
     }
 
-    if (!this.canCompleteRosterMutation(token) ||
-        this.getPlayersTeam(oldPlayer) !== oldPlayerTeam ||
-        !this.isPlayerInUndecided(newPlayer)) return false;
+    if (
+      !this.canCompleteRosterMutation(token) ||
+      this.getPlayersTeam(oldPlayer) !== oldPlayerTeam ||
+      !this.isPlayerInUndecided(newPlayer)
+    )
+      return false;
     this.removePlayerFromAllTeams(oldPlayer);
     this.removePlayerFromAllTeams(newPlayer);
     this.teams[oldPlayerTeam].push(newPlayer);
@@ -1187,8 +1362,11 @@ export class GameInstance {
     }
 
     const player = await this.findPlayerByNameOrDiscord(playerName);
-    if (!this.canCompleteRosterMutation(token) ||
-        !player || this.getPlayersTeam(player) !== fromTeam) {
+    if (
+      !this.canCompleteRosterMutation(token) ||
+      !player ||
+      this.getPlayersTeam(player) !== fromTeam
+    ) {
       console.error("Player lookup failed or team mismatch:", {
         playerName,
         fromTeam,
@@ -1205,13 +1383,14 @@ export class GameInstance {
 
     const member = await fetchGuildMember(guild, player.discordSnowflake);
     if (!member) {
-      console.warn(
-        `Cannot move departed member: ${player.discordSnowflake}`
-      );
+      console.warn(`Cannot move departed member: ${player.discordSnowflake}`);
       return false;
     }
-    if (!this.canCompleteRosterMutation(token) ||
-        this.getPlayersTeam(player) !== fromTeam) return false;
+    if (
+      !this.canCompleteRosterMutation(token) ||
+      this.getPlayersTeam(player) !== fromTeam
+    )
+      return false;
 
     const config = ConfigManager.getConfig();
     const blueTeamRoleId = config.roles.blueTeamRole;
@@ -1239,11 +1418,15 @@ export class GameInstance {
       await DiscordUtil.assignRole(member, redTeamRoleId);
     }
 
-    if (!this.canCompleteRosterMutation(token) ||
-        this.getPlayersTeam(player) !== fromTeam) return false;
+    if (
+      !this.canCompleteRosterMutation(token) ||
+      this.getPlayersTeam(player) !== fromTeam
+    )
+      return false;
     this.removePlayerFromAllTeams(player);
     this.teams[toTeam].push(player);
-    if (this.scenarios.hasRuntime) await this.scenarios.onRegistrationChanged(player.discordSnowflake, true);
+    if (this.scenarios.hasRuntime)
+      await this.scenarios.onRegistrationChanged(player.discordSnowflake, true);
     console.info(
       `Player ${playerName} successfully moved from ${JSON.stringify(fromTeam)} to ${JSON.stringify(toTeam)}.`
     );
@@ -1258,7 +1441,9 @@ export class GameInstance {
 
   public voteMvp(voterId: string, targetId: string): { error?: string } {
     if (this.isRestarting || MatchRecoveryGate.getBlockReason()) {
-      return { error: "MVP voting is closed while shutdown or recovery is pending." };
+      return {
+        error: "MVP voting is closed while shutdown or recovery is pending.",
+      };
     }
     if (!this.isFinished) {
       return { error: "The game is not finished yet." };
@@ -1366,10 +1551,12 @@ export class GameInstance {
       console.log(
         `Randomly selected ${selectedPlayerId} as the MVP in case of a tie.`
       );
-      await bestEffortPresentation("mvp.tie.announce", () => DiscordUtil.sendMessage(
-        "gameFeed",
-        `💥 There has been a tie for the MVP of ${team} team! There can only be one, one of them will be randomly selected.`
-      ));
+      await bestEffortPresentation("mvp.tie.announce", () =>
+        DiscordUtil.sendMessage(
+          "gameFeed",
+          `💥 There has been a tie for the MVP of ${team} team! There can only be one, one of them will be randomly selected.`
+        )
+      );
     } else {
       selectedPlayerId = tiedPlayers[0];
     }
@@ -1416,7 +1603,8 @@ export class GameInstance {
 
   /** Only safe before bans are announced; preserves organiser bans. */
   public resetCaptainBans(): void {
-    if (this.classBansAnnounced) throw new Error("Class bans were already announced.");
+    if (this.classBansAnnounced)
+      throw new Error("Class bans were already announced.");
     this.settings.sharedCaptainBannedClasses = [];
     this.settings.nonSharedCaptainBannedClasses = { RED: [], BLUE: [] };
     this.captainBanCounts.clear();

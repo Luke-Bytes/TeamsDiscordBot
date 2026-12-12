@@ -111,20 +111,24 @@ test("concurrent first punishment additions preserve both history entries", asyn
   const originalRole = PermissionsUtil.hasRole;
   const originalFind = PrismaUtils.findPlayer;
   const db = prismaClient.playerPunishment as any;
-  const original = { findFirst: db.findFirst, create: db.create, update: db.update };
+  const original = {
+    findFirst: db.findFirst,
+    create: db.create,
+    update: db.update,
+  };
   let row: any = null;
   let creates = 0;
   try {
     (PermissionsUtil as any).hasRole = () => true;
     (PrismaUtils as any).findPlayer = async () => ({ id: "P1" });
     db.findFirst = async () => row;
-    db.create = async ({data}: any) => {
+    db.create = async ({ data }: any) => {
       creates++;
-      await new Promise<void>(resolve => setImmediate(resolve));
-      row = {id: "pp1", ...data};
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      row = { id: "pp1", ...data };
       return row;
     };
-    db.update = async ({data}: any) => {
+    db.update = async ({ data }: any) => {
       assert(data.strikeCount.increment === 1, "atomic strike increment");
       row.reasons.push(data.reasons.push);
       row.punishmentDates.push(data.punishmentDates.push);
@@ -136,8 +140,14 @@ test("concurrent first punishment additions preserve both history entries", asyn
       new PunishCommand().execute(makePunishAddInteraction("1d")),
       new PunishCommand().execute(makePunishAddInteraction("2d")),
     ]);
-    assert(creates === 1 && row.strikeCount === 2, "one record with two strikes");
-    assert(row.reasons.length === 2 && row.punishmentDates.length === 2, "both history entries preserved");
+    assert(
+      creates === 1 && row.strikeCount === 2,
+      "one record with two strikes"
+    );
+    assert(
+      row.reasons.length === 2 && row.punishmentDates.length === 2,
+      "both history entries preserved"
+    );
   } finally {
     PermissionsUtil.hasRole = originalRole;
     PrismaUtils.findPlayer = originalFind;
@@ -151,33 +161,63 @@ test("expunge rejects stale menu and conditional write conflict", async () => {
   const db = prismaClient.playerPunishment as any;
   const original = { findFirst: db.findFirst, update: db.update };
   const dates = [new Date(100), new Date(200)];
-  const row = { id: "pp1", reasons: ["Late", "AFK"], punishmentDates: dates, strikeCount: 2, punishmentExpiry: null };
+  const row = {
+    id: "pp1",
+    reasons: ["Late", "AFK"],
+    punishmentDates: dates,
+    strikeCount: 2,
+    punishmentExpiry: null,
+  };
   let writes = 0;
   let response = "";
   const interaction: any = {
-    customId: "punish-expunge-select", user: { id: "ORG" }, member: {},
-    guildId: "guild", message: { id: "expunge-msg" }, values: ["idx:0"],
-    reply: async (payload: any) => { response = payload.content; },
+    customId: "punish-expunge-select",
+    user: { id: "ORG" },
+    member: {},
+    guildId: "guild",
+    message: { id: "expunge-msg" },
+    values: ["idx:0"],
+    reply: async (payload: any) => {
+      response = payload.content;
+    },
   };
-  const open = (reasons: string[]) => (cmd as any).expungeSessions.set("ORG", {
-    playerId: "P1", userId: "ORG", createdAt: Date.now(), messageId: "expunge-msg",
-    recordId: "pp1", reasons, punishmentDates: dates,
-  });
+  const open = (reasons: string[]) =>
+    (cmd as any).expungeSessions.set("ORG", {
+      playerId: "P1",
+      userId: "ORG",
+      createdAt: Date.now(),
+      messageId: "expunge-msg",
+      recordId: "pp1",
+      reasons,
+      punishmentDates: dates,
+    });
   try {
     (PermissionsUtil as any).hasRole = () => true;
     db.findFirst = async () => row;
-    db.update = async ({where}: any) => {
+    db.update = async ({ where }: any) => {
       writes++;
-      assert(where.reasons.equals.length === 2 && where.strikeCount === 2, "history CAS");
-      assert(where.OR.some((part: any) => part.punishmentExpiry?.isSet === false), "legacy missing expiry supported");
-      throw Object.assign(new Error("concurrent extension"), {code: "P2025"});
+      assert(
+        where.reasons.equals.length === 2 && where.strikeCount === 2,
+        "history CAS"
+      );
+      assert(
+        where.OR.some((part: any) => part.punishmentExpiry?.isSet === false),
+        "legacy missing expiry supported"
+      );
+      throw Object.assign(new Error("concurrent extension"), { code: "P2025" });
     };
     open(["Different", "AFK"]);
     await cmd.handleSelectMenu(interaction);
-    assert(writes === 0 && response.includes("history changed"), "stale selection rejected");
+    assert(
+      writes === 0 && response.includes("history changed"),
+      "stale selection rejected"
+    );
     open(["Late", "AFK"]);
     await cmd.handleSelectMenu(interaction);
-    assert(writes === 1 && response.includes("expiry changed"), "concurrent write conflict rejected");
+    assert(
+      writes === 1 && response.includes("expiry changed"),
+      "concurrent write conflict rejected"
+    );
   } finally {
     PermissionsUtil.hasRole = originalRole;
     Object.assign(db, original);
@@ -244,7 +284,9 @@ test("/punish expunge removes selected entry", async () => {
     const selectInteraction: any = {
       customId: "punish-expunge-select",
       user: { id: "ORG" },
-      member: {}, guildId: "guild", message: { id: "expunge-msg" },
+      member: {},
+      guildId: "guild",
+      message: { id: "expunge-msg" },
       values: ["idx:0"],
       update: async (payload: any) => {
         selectInteraction.payload = payload;
@@ -359,7 +401,9 @@ test("/punish expunge cancel leaves record unchanged", async () => {
     const selectInteraction: any = {
       customId: "punish-expunge-select",
       user: { id: "ORG" },
-      member: {}, guildId: "guild", message: { id: "expunge-msg" },
+      member: {},
+      guildId: "guild",
+      message: { id: "expunge-msg" },
       values: ["cancel"],
       update: async (payload: any) => {
         selectInteraction.payload = payload;
@@ -399,7 +443,9 @@ test("/punish expunge removes latest clears expiry", async () => {
   const interaction: any = {
     customId: "punish-expunge-select",
     user: { id: "ORG" },
-    member: {}, guildId: "guild", message: { id: "expunge-msg" },
+    member: {},
+    guildId: "guild",
+    message: { id: "expunge-msg" },
     values: ["idx:1"],
     update: async (_payload: any) => {},
     reply: async (_payload: any) => {},
@@ -448,7 +494,9 @@ test("/punish expunge removes last entry deletes record", async () => {
   const interaction: any = {
     customId: "punish-expunge-select",
     user: { id: "ORG" },
-    member: {}, guildId: "guild", message: { id: "expunge-msg" },
+    member: {},
+    guildId: "guild",
+    message: { id: "expunge-msg" },
     values: ["idx:0"],
     update: async (_payload: any) => {},
     reply: async (_payload: any) => {},

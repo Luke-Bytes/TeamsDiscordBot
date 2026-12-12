@@ -87,7 +87,9 @@ export default class RegisterCommand implements Command {
     const token = interaction.customId.slice(REGISTER_BUTTON.length);
     if (!(await this.checkRegistrationContext(interaction, token))) return;
     const game = CurrentGameManager.getCurrentGame();
-    if (game.getPlayers().some((p) => p.discordSnowflake === interaction.user.id)) {
+    if (
+      game.getPlayers().some((p) => p.discordSnowflake === interaction.user.id)
+    ) {
       await interaction.reply({
         content: "You have already registered for the announced game!",
         flags: MessageFlags.Ephemeral,
@@ -104,7 +106,8 @@ export default class RegisterCommand implements Command {
       );
     } catch {
       await interaction.reply({
-        content: "Unable to check your saved Minecraft account right now. Please try again or use /register.",
+        content:
+          "Unable to check your saved Minecraft account right now. Please try again or use /register.",
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -145,7 +148,12 @@ export default class RegisterCommand implements Command {
     interaction: RegistrationInteraction,
     expectedToken?: string
   ): Promise<boolean> {
-    if (!PermissionsUtil.isChannel({ channelId: interaction.channelId ?? undefined }, "registration")) {
+    if (
+      !PermissionsUtil.isChannel(
+        { channelId: interaction.channelId ?? undefined },
+        "registration"
+      )
+    ) {
       await interaction.reply({
         content: "You can only register in the registration channel.",
         flags: MessageFlags.Ephemeral,
@@ -159,7 +167,8 @@ export default class RegisterCommand implements Command {
       game.getLifecycleToken() !== expectedToken
     ) {
       await interaction.reply({
-        content: "This announcement is no longer active. Please use the latest announcement or /register.",
+        content:
+          "This announcement is no longer active. Please use the latest announcement or /register.",
         flags: MessageFlags.Ephemeral,
       });
       return false;
@@ -202,36 +211,52 @@ export default class RegisterCommand implements Command {
     }
 
     if (!interaction.guild) {
-      await interaction.editReply({ content: "Registration requires a Discord server." });
+      await interaction.editReply({
+        content: "Registration requires a Discord server.",
+      });
       return;
     }
     try {
       if (!(await fetchGuildMember(interaction.guild, discordUserId))) {
-        await interaction.editReply({ content: "That user is no longer a member of this server." });
+        await interaction.editReply({
+          content: "That user is no longer a member of this server.",
+        });
         return;
       }
     } catch (error) {
-      console.error(`Registration membership check failed member=${discordUserId}`, error);
-      await interaction.editReply({ content: "Cannot verify Discord membership right now. Please retry." });
+      console.error(
+        `Registration membership check failed member=${discordUserId}`,
+        error
+      );
+      await interaction.editReply({
+        content: "Cannot verify Discord membership right now. Please retry.",
+      });
       return;
     }
 
     if (!game.announced || game.getLifecycleToken() !== gameToken) {
-      await interaction.editReply({ content: "The announced game changed. Please check the roster before registering again." });
+      await interaction.editReply({
+        content:
+          "The announced game changed. Please check the roster before registering again.",
+      });
       return;
     }
     await PrismaUtils.updatePunishmentsForExpiry();
     const player = await prismaClient.player.byDiscordSnowflake(discordUserId);
 
     if (player) {
-      const punishment = await PrismaUtils.registrationPunishmentError(player.id);
+      const punishment = await PrismaUtils.registrationPunishmentError(
+        player.id
+      );
       if (punishment) {
         await interaction.editReply({ content: punishment });
         return;
       }
     }
     if (game.getPlayers().some((p) => p.discordSnowflake === discordUserId)) {
-      await interaction.editReply({ content: "You have already registered for the announced game!" });
+      await interaction.editReply({
+        content: "You have already registered for the announced game!",
+      });
       return;
     }
 
@@ -247,7 +272,10 @@ export default class RegisterCommand implements Command {
     // Prepare UUID evidence before entering the roster lock; the current name
     // is resolved at commit, after membership verification.
     const prepared = await RegistrationIdentity.prepare(
-      discordUserId, gameToken, player, inGameNameOption ?? ""
+      discordUserId,
+      gameToken,
+      player,
+      inGameNameOption ?? ""
     );
     if ("error" in prepared) {
       await interaction.editReply({ content: prepared.error });
@@ -258,14 +286,19 @@ export default class RegisterCommand implements Command {
 
     // Check if this user/UUID is already registered for the announced game
     if (!game.announced || game.getLifecycleToken() !== gameToken) {
-      await interaction.editReply({ content: "The announced game changed. Please check the roster before registering again." });
+      await interaction.editReply({
+        content:
+          "The announced game changed. Please check the roster before registering again.",
+      });
       return;
     }
-    const isAlreadyRegistered = game.getPlayers()
+    const isAlreadyRegistered = game
+      .getPlayers()
       .some(
         (existingPlayer) =>
           existingPlayer.discordSnowflake === discordUserId ||
-          existingPlayer.primaryMinecraftAccount?.toLowerCase() === identity.uuid.toLowerCase()
+          existingPlayer.primaryMinecraftAccount?.toLowerCase() ===
+            identity.uuid.toLowerCase()
       );
 
     if (isAlreadyRegistered) {
@@ -282,14 +315,22 @@ export default class RegisterCommand implements Command {
       result = await this.teamCommand.runRosterOperation(async () => {
         // I/O or game shutdown may have replaced the announcement while waiting.
         if (!game.announced || game.getLifecycleToken() !== gameToken) {
-          return { error: "The announced game changed. Please check the roster before registering again." } as const;
+          return {
+            error:
+              "The announced game changed. Please check the roster before registering again.",
+          } as const;
         }
         // Recheck immediately before committing after Mojang/DB I/O.
         if (!(await fetchGuildMember(interaction.guild!, discordUserId))) {
-          return { error: "That user left the server before registration completed." } as const;
+          return {
+            error: "That user left the server before registration completed.",
+          } as const;
         }
         if (!game.announced || game.getLifecycleToken() !== gameToken) {
-          return { error: "The announced game changed. Please check the roster before registering again." } as const;
+          return {
+            error:
+              "The announced game changed. Please check the roster before registering again.",
+          } as const;
         }
         const added = await game.addPlayerByDiscordId(
           discordUserId,
@@ -302,16 +343,26 @@ export default class RegisterCommand implements Command {
           registrationCommitted = true;
           registeredAt = Date.now();
         }
-        if (added.error === false && game.getLifecycleToken() === gameToken && session instanceof DraftTeamPickingSession && !session.latePickingStarted) {
+        if (
+          added.error === false &&
+          game.getLifecycleToken() === gameToken &&
+          session instanceof DraftTeamPickingSession &&
+          !session.latePickingStarted
+        ) {
           await session.registerLateSignup(added.playerInstance);
         }
         return added;
       });
     } catch (error) {
-      console.error(`Registration workflow failed member=${discordUserId} committed=${registrationCommitted}`, error);
-      await interaction.editReply({ content: registrationCommitted
-        ? "Registration succeeded, but the draft display could not be updated. Ask an organiser to check the team-picking session."
-        : "Unable to verify membership or save registration right now. Check current registrations before retrying." });
+      console.error(
+        `Registration workflow failed member=${discordUserId} committed=${registrationCommitted}`,
+        error
+      );
+      await interaction.editReply({
+        content: registrationCommitted
+          ? "Registration succeeded, but the draft display could not be updated. Ask an organiser to check the team-picking session."
+          : "Unable to verify membership or save registration right now. Check current registrations before retrying.",
+      });
       return;
     }
 
@@ -323,7 +374,10 @@ export default class RegisterCommand implements Command {
     }
 
     if (game.getLifecycleToken() !== gameToken || !game.announced) {
-      await interaction.editReply({ content: "The game changed while you were registering. Please check the current announcement." });
+      await interaction.editReply({
+        content:
+          "The game changed while you were registering. Please check the current announcement.",
+      });
       return;
     }
 
@@ -337,7 +391,10 @@ export default class RegisterCommand implements Command {
       result.playerInstance.playerId
     );
     if (game.getLifecycleToken() !== gameToken || !game.announced) {
-      await interaction.editReply({ content: "The game changed while you were registering. Please check the current announcement." });
+      await interaction.editReply({
+        content:
+          "The game changed while you were registering. Please check the current announcement.",
+      });
       return;
     }
     const nicknameNote =
@@ -365,7 +422,10 @@ export default class RegisterCommand implements Command {
         !game.isRelaxedSeason
       );
       if (game.getLifecycleToken() !== gameToken || !game.announced) {
-        await interaction.editReply({ content: "The game changed while you were registering. Please check the current announcement." });
+        await interaction.editReply({
+          content:
+            "The game changed while you were registering. Please check the current announcement.",
+        });
         return;
       }
       if (milestones.length) easterEgg += "\n" + milestones.join("\n");
@@ -381,7 +441,12 @@ export default class RegisterCommand implements Command {
           content: `${safeDiscordUserName} has been successfully registered as \`${resolvedUsername}\`, but it's a late sign-up during team picking.${nicknameNote}`,
         });
       }
-      await deliverScenarioRegistrationPrompt(interaction, game, discordUserId, gameToken);
+      await deliverScenarioRegistrationPrompt(
+        interaction,
+        game,
+        discordUserId,
+        gameToken
+      );
       return;
     }
 
@@ -395,15 +460,22 @@ export default class RegisterCommand implements Command {
           content: `${safeDiscordUserName} has been successfully registered as \`${resolvedUsername}\`, but it's a late sign-up post team picking.${nicknameNote}`,
         });
       }
-      await deliverScenarioRegistrationPrompt(interaction, game, discordUserId, gameToken);
+      await deliverScenarioRegistrationPrompt(
+        interaction,
+        game,
+        discordUserId,
+        gameToken
+      );
       return;
     }
 
-    const electionNote = game.scenarios.selectedId === "peoples-captains"
-      ? game.scenarios.phase === "collecting" && !game.scenarios.snapshot()?.data.slate
-        ? " Everyone who registers can be elected captain. Look out for your private ballot!"
-        : " The captain election has already reached its voting or review stage; late registrations may require organiser review."
-      : "";
+    const electionNote =
+      game.scenarios.selectedId === "peoples-captains"
+        ? game.scenarios.phase === "collecting" &&
+          !game.scenarios.snapshot()?.data.slate
+          ? " Everyone who registers can be elected captain. Look out for your private ballot!"
+          : " The captain election has already reached its voting or review stage; late registrations may require organiser review."
+        : "";
     // success messages
     if (interaction.user.id === targetUser.id) {
       await interaction.editReply({
@@ -414,6 +486,11 @@ export default class RegisterCommand implements Command {
         content: `${safeDiscordUserName} has been successfully registered as \`${resolvedUsername}\`!${nicknameNote}${electionNote}`,
       });
     }
-    await deliverScenarioRegistrationPrompt(interaction, game, discordUserId, gameToken);
+    await deliverScenarioRegistrationPrompt(
+      interaction,
+      game,
+      discordUserId,
+      gameToken
+    );
   }
 }

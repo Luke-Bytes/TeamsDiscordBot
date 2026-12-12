@@ -158,9 +158,18 @@ test("bulk command builder exposes required options and registered button prefix
   );
   assert(command.buttonIds.includes("event_bulk:"), "button routed");
   const assign = group.options.find((o: any) => o.name === "assign");
-  assertEqual(assign.options.map((o: any) => o.name).join(","), "team,participant,event", "normal assign syntax unchanged");
+  assertEqual(
+    assign.options.map((o: any) => o.name).join(","),
+    "team,participant,event",
+    "normal assign syntax unchanged"
+  );
   const participant = assign.options[1];
-  assert(participant.required && participant.autocomplete && participant.max_length === 2000, "normal assign accepts long lists and existing autocomplete");
+  assert(
+    participant.required &&
+      participant.autocomplete &&
+      participant.max_length === 2000,
+    "normal assign accepts long lists and existing autocomplete"
+  );
 });
 
 function fixture() {
@@ -278,11 +287,18 @@ test("normal assign accepts space-separated IGNs and autocomplete signup IDs wit
   const f = fixture();
   const uuid = "9d745026-0f59-4a4c-98b1-b88294df0720";
   f.state().roster.push({ ...row(8, "NewPlayer"), id: uuid });
-  const result = await f.service.assign({ ...input, players: "Captain  ONE " + uuid + " one" });
+  const result = await f.service.assign({
+    ...input,
+    players: "Captain  ONE " + uuid + " one",
+  });
   assertEqual(result.assigned, 2, "two new assignments");
   assertEqual(result.skipped, 1, "existing captain skipped");
   assertEqual(result.transferred, 0, "no transfers");
-  assertEqual(f.state().queued.join(","), "2," + uuid, "only new players queued");
+  assertEqual(
+    f.state().queued.join(","),
+    "2," + uuid,
+    "only new players queued"
+  );
   const again = await f.service.assign({ ...input, players: "One NewPlayer" });
   assertEqual(again.assigned, 0, "idempotent retry");
   assertEqual(again.skipped, 2, "both already assigned");
@@ -290,12 +306,22 @@ test("normal assign accepts space-separated IGNs and autocomplete signup IDs wit
 
 test("normal assign rejects entire invalid batch and never transfers members", async () => {
   const f = fixture();
-  await rejects(() => f.service.assign({ ...input, players: "One Missing Two" }), /No players assigned/);
+  await rejects(
+    () => f.service.assign({ ...input, players: "One Missing Two" }),
+    /No players assigned/
+  );
   assertEqual(f.state().members.length, 4, "no partial assignment");
   assertEqual(f.state().queued.length, 0, "no role changes queued");
-  assertEqual(f.state().members.find(m => m.signupId === "3").teamId, "b", "no implicit transfer");
+  assertEqual(
+    f.state().members.find((m) => m.signupId === "3").teamId,
+    "b",
+    "no implicit transfer"
+  );
   f.fail();
-  await rejects(() => f.service.assign({ ...input, players: "One" }), /queue failed/);
+  await rejects(
+    () => f.service.assign({ ...input, players: "One" }),
+    /queue failed/
+  );
   assertEqual(f.state().members.length, 4, "rollback on queue failure");
 });
 

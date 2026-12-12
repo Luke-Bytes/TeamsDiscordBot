@@ -73,9 +73,11 @@ async function withSyncFixture(run: (f: any) => Promise<void>) {
       Object.assign(row, data, {
         updatedAt: f.sameTimestamp ? row.updatedAt : new Date(++stamp),
         ...(data.roleSyncPending === true && !data.roleSyncToken
-          ? { roleSyncToken: randomUUID() } : {}),
+          ? { roleSyncToken: randomUUID() }
+          : {}),
         ...(data.promotionPending === true && !data.promotionToken
-          ? { promotionToken: randomUUID() } : {}),
+          ? { promotionToken: randomUUID() }
+          : {}),
       });
     },
   };
@@ -109,7 +111,10 @@ async function withSyncFixture(run: (f: any) => Promise<void>) {
     },
     findMany: async ({ where, select }: any) => {
       assert(!select.answers, "sync must not retrieve application answers");
-      assert(!where.promotionPending, "sync must not query legacy notification work");
+      assert(
+        !where.promotionPending,
+        "sync must not query legacy notification work"
+      );
       return rows
         .filter(
           (row) =>
@@ -141,7 +146,13 @@ async function withSyncFixture(run: (f: any) => Promise<void>) {
         f.guildFetches++;
         return {
           members: {
-            fetch: async ({ user: userId, force }: { user: string; force: boolean }) => {
+            fetch: async ({
+              user: userId,
+              force,
+            }: {
+              user: string;
+              force: boolean;
+            }) => {
               assert(force, "member fetch must bypass stale membership cache");
               f.fetches.push([guildId, userId]);
               if (f.missing) throw { code: 10007 };
@@ -296,7 +307,10 @@ test("same-timestamp role changes survive grouped acknowledgement, including leg
       f.change(f.rows[2], { status: "WITHDRAWN", roleSyncPending: true });
     };
     await syncEventDiscord(f.client, "guild");
-    assert(!f.rows[0].roleSyncPending && !f.rows[1].roleSyncPending, "legacy rows acknowledged");
+    assert(
+      !f.rows[0].roleSyncPending && !f.rows[1].roleSyncPending,
+      "legacy rows acknowledged"
+    );
     assert(f.rows[2].roleSyncPending, "same-timestamp withdrawal survives");
     f.onRole = undefined;
     await syncEventDiscord(f.client, "guild");
@@ -312,10 +326,16 @@ test("same-timestamp returning member is not acknowledged by earlier work", asyn
       await syncReturningEventMember(f.client, "guild", "a");
     };
     await syncEventDiscord(f.client, "guild");
-    assert(f.rows.slice(0, 3).every((row: any) => row.roleSyncPending), "rejoin replaces every captured token");
+    assert(
+      f.rows.slice(0, 3).every((row: any) => row.roleSyncPending),
+      "rejoin replaces every captured token"
+    );
     f.onRole = undefined;
     await syncEventDiscord(f.client, "guild");
-    assert(f.rows.slice(0, 3).every((row: any) => !row.roleSyncPending), "fresh role work acknowledged on retry");
+    assert(
+      f.rows.slice(0, 3).every((row: any) => !row.roleSyncPending),
+      "fresh role work acknowledged on retry"
+    );
     assertEqual(f.operations.length, 2, "one grouped operation per pass");
   });
 });
@@ -326,7 +346,11 @@ test("legacy pending promotion notifications never fetch users or send DMs", asy
     f.change(row, { promotionPending: true });
     await syncEventDiscord(f.client, "guild");
     await syncEventDiscord(f.client, "guild");
-    assertEqual(f.userFetches, 0, "no Discord user fetch for legacy notifications");
+    assertEqual(
+      f.userFetches,
+      0,
+      "no Discord user fetch for legacy notifications"
+    );
     assertEqual(f.notifications, 0, "no notification delivery");
     assertEqual(row.status, "CONFIRMED", "promotion remains confirmed");
     assert(!row.roleSyncPending, "participant role still reconciled");
@@ -374,9 +398,14 @@ test("a stalled guild does not block another guild on the next maintenance tick"
     const previous = global.setInterval;
     let tick: () => void = () => {};
     let release!: () => void;
-    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     const visited: string[] = [];
-    f.client.guilds.cache = new Map([["slow", {}], ["other", {}]]);
+    f.client.guilds.cache = new Map([
+      ["slow", {}],
+      ["other", {}],
+    ]);
     eventService.reconcile = async (id: string) => {
       visited.push(id);
       if (id === "slow") await gate;
@@ -389,7 +418,11 @@ test("a stalled guild does not block another guild on the next maintenance tick"
       startEventDiscordSync(f.client);
       tick();
       await new Promise<void>((resolve) => setImmediate(resolve));
-      assertEqual(visited.join(","), "slow,other", "healthy guild processed while slow guild is blocked");
+      assertEqual(
+        visited.join(","),
+        "slow,other",
+        "healthy guild processed while slow guild is blocked"
+      );
     } finally {
       release();
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -477,17 +510,39 @@ test("event team scheduler and rejoin run without a participant role", async () 
     };
     eventTeamDiscordSync.sync = async (_client, guildId) => {
       guilds.push(guildId);
-      return { databaseConfirmed: null, complete: true, teams: [], pendingMemberships: 0, failures: [], uncertainOperations: [] };
+      return {
+        databaseConfirmed: null,
+        complete: true,
+        teams: [],
+        pendingMemberships: 0,
+        failures: [],
+        uncertainOperations: [],
+      };
     };
     try {
       await syncEventDiscord(f.client, "guild");
       await syncReturningEventMember(f.client, "guild", "a");
-      assertEqual(guilds.join(","), "guild,guild", "both paths reach team reconciliation");
+      assertEqual(
+        guilds.join(","),
+        "guild,guild",
+        "both paths reach team reconciliation"
+      );
       assertEqual(queued.length, 1, "only team rejoin queued");
-      assert(!!queued[0].data.teamRoleSyncToken && !queued[0].data.roleSyncPending, "team token independent");
-      assertEqual(queued[0].where.event.guildId, "guild", "rejoin guild scoped");
+      assert(
+        !!queued[0].data.teamRoleSyncToken && !queued[0].data.roleSyncPending,
+        "team token independent"
+      );
+      assertEqual(
+        queued[0].where.event.guildId,
+        "guild",
+        "rejoin guild scoped"
+      );
       assertEqual(queued[0].where.discordUserId, "a", "rejoin user scoped");
-      assertEqual(f.operations.length, 0, "no general participant-role mutations");
+      assertEqual(
+        f.operations.length,
+        0,
+        "no general participant-role mutations"
+      );
     } finally {
       db.eventSignup.updateMany = originalUpdate;
       eventTeamDiscordSync.sync = originalSync;

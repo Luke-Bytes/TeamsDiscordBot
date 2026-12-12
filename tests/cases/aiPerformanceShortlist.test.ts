@@ -35,7 +35,8 @@ test("Draft questions preload diverse metrics; explicit wins questions remain wi
     "Top players by wins",
   ]) {
     assert(
-      autoReadsForAsk(question)[0]?.name === "get_statistical_ranking" && JSON.parse(autoReadsForAsk(question)[0].arguments).metric === "wins",
+      autoReadsForAsk(question)[0]?.name === "get_statistical_ranking" &&
+        JSON.parse(autoReadsForAsk(question)[0].arguments).metric === "wins",
       "Explicit wins queries retain their meaning: " + question
     );
   }

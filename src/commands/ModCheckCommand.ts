@@ -24,7 +24,8 @@ import {
 
 export default class ModCheckCommand implements Command {
   name = "modcheck";
-  description = "Review a player's moderation and account history (organisers only)";
+  description =
+    "Review a player's moderation and account history (organisers only)";
   buttonIds: string[] = [];
 
   data = new SlashCommandBuilder()
@@ -66,9 +67,10 @@ export default class ModCheckCommand implements Command {
     try {
       const player = await PrismaUtils.findPlayer(identifier);
       if (!player) {
-        await interaction.editReply(
-          { content: `No registered player found for \`${escapeText(input)}\`.`, allowedMentions: { parse: [] } }
-        );
+        await interaction.editReply({
+          content: `No registered player found for \`${escapeText(input)}\`.`,
+          allowedMentions: { parse: [] },
+        });
         return;
       }
 
@@ -158,7 +160,11 @@ export default class ModCheckCommand implements Command {
             }))
           : Promise.resolve(undefined),
         primaryUUID
-          ? Promise.resolve().then(() => MinecraftNameHistoryAPI.lookupByUUID(primaryUUID, { guildId })).catch(() => undefined)
+          ? Promise.resolve()
+              .then(() =>
+                MinecraftNameHistoryAPI.lookupByUUID(primaryUUID, { guildId })
+              )
+              .catch(() => undefined)
           : Promise.resolve(undefined),
       ]);
       const activeEventIds = new Set(
@@ -193,44 +199,67 @@ export default class ModCheckCommand implements Command {
       const verification: string[][] = [];
       // Bound external requests, and reuse the current IGN's consistency lookup.
       for (let i = 0; i < selected.length; i += 3) {
-        verification.push(...await Promise.all(selected.slice(i, i + 3).map(async (name) => {
-          try {
-            return await verifyIGN(
-              name,
-              interaction.guild,
-              false,
-              [],
-              name.toLowerCase() === player.latestIGN?.toLowerCase() ? liveLookup : undefined,
-              primaryUUID
-            );
-          } catch {
-            return [`⚠️ **${escapeText(name)}** – Verification unavailable`];
-          }
-        })));
+        verification.push(
+          ...(await Promise.all(
+            selected.slice(i, i + 3).map(async (name) => {
+              try {
+                return await verifyIGN(
+                  name,
+                  interaction.guild,
+                  false,
+                  [],
+                  name.toLowerCase() === player.latestIGN?.toLowerCase()
+                    ? liveLookup
+                    : undefined,
+                  primaryUUID
+                );
+              } catch {
+                return [
+                  `⚠️ **${escapeText(name)}** – Verification unavailable`,
+                ];
+              }
+            })
+          ))
+        );
       }
       const verificationField = "IGN verification (recorded names)";
-      const verificationBudget = Math.min(1024, 6000 - embed.length - verificationField.length - 100);
+      const verificationBudget = Math.min(
+        1024,
+        6000 - embed.length - verificationField.length - 100
+      );
       if (verificationBudget > 100) {
         const lines: string[] = [];
         let shown = 0;
         for (const group of verification) {
-          if ([...lines, ...group].join("\n").length > verificationBudget - 90) break;
+          if ([...lines, ...group].join("\n").length > verificationBudget - 90)
+            break;
           lines.push(...group);
           shown++;
         }
         if (shown < names.length) {
-          lines.push(`…${names.length - shown} more names; use /verify igns for details.`);
+          lines.push(
+            `…${names.length - shown} more names; use /verify igns for details.`
+          );
         }
         embed.addFields({
           name: verificationField,
           value: lines.join("\n") || "No recorded IGNs to verify.",
         });
       }
-      const external = combinedHistorySummary(externalHistory, player.latestIGN);
+      const external = combinedHistorySummary(
+        externalHistory,
+        player.latestIGN
+      );
       const fieldName = "Name history (linked account)";
       const available = Math.min(1024, 6000 - embed.length - fieldName.length);
       if (available > 100) {
-        embed.addFields({ name: fieldName, value: external.length <= available ? external : external.slice(0, available - 1) + "…" });
+        embed.addFields({
+          name: fieldName,
+          value:
+            external.length <= available
+              ? external
+              : external.slice(0, available - 1) + "…",
+        });
       }
       await interaction.editReply({
         embeds: [embed],

@@ -470,9 +470,10 @@ export function formatGameChannelPreflight(
   const warnings = report.issues.filter(
     (issue) => issue.severity === "warning"
   );
-  const heading = report.issues.length === 0
-    ? `✅ Pre-flight passed: ${report.checked} game channels checked.`
-    : `⚠️ Pre-flight found ${errors.length} permission/setup issue(s) and ${warnings.length} warning(s) across ${report.checked} checked channels. Review and fix these; the audit does not block announcements.`;
+  const heading =
+    report.issues.length === 0
+      ? `✅ Pre-flight passed: ${report.checked} game channels checked.`
+      : `⚠️ Pre-flight found ${errors.length} permission/setup issue(s) and ${warnings.length} warning(s) across ${report.checked} checked channels. Review and fix these; the audit does not block announcements.`;
   const formatIssue = (issue: PreflightIssue) => {
     const location = issue.location.toLowerCase();
     const emoji = location.startsWith("red team ")

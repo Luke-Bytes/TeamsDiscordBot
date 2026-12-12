@@ -33,9 +33,17 @@ export function isolatedProcessGroup(lanes: readonly (readonly Test[])[]) {
 export async function runAll() {
   let passed = 0;
   let stopped = false;
-  const total = registry.reduce((count, entry) =>
-    count + ("lanes" in entry ? entry.lanes.reduce((n, lane) => n + lane.length, 0) : 1), 0);
+  const total = registry.reduce(
+    (count, entry) =>
+      count +
+      ("lanes" in entry
+        ? entry.lanes.reduce((n, lane) => n + lane.length, 0)
+        : 1),
+    0
+  );
   const suiteStart = performance.now();
+  // Direct/legacy entry points retain their previous verbose behaviour.
+  const verbose = process.env.TEAMS_TEST_VERBOSE !== "0";
   const timings: { name: string; ms: number }[] = [];
 
   async function runTest(t: Test) {
@@ -55,7 +63,7 @@ export async function runAll() {
         }),
       ]);
       if (current.failure) throw current.failure;
-      console.log(`✓ ${t.name}`);
+      if (verbose) console.log(`✓ ${t.name}`);
       passed++;
     } catch (e) {
       console.error(`✗ ${t.name}`);
@@ -91,7 +99,9 @@ export async function runAll() {
         }
       }
       // Bound child-process pressure; the race scenario itself spawns two.
-      await Promise.all(Array.from({ length: Math.min(3, entry.lanes.length) }, runLane));
+      await Promise.all(
+        Array.from({ length: Math.min(3, entry.lanes.length) }, runLane)
+      );
     } else await runTest(entry);
   }
 
@@ -101,7 +111,9 @@ export async function runAll() {
   } else {
     console.log(`Finished: ${passed}/${total} passed.`);
   }
-  console.log(`Test execution: ${(performance.now() - suiteStart).toFixed(0)}ms`);
+  console.log(
+    `Test execution: ${(performance.now() - suiteStart).toFixed(0)}ms`
+  );
   const slowest = timings
     .filter((t) => t.ms >= 100)
     .sort((a, b) => b.ms - a.ms)

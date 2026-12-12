@@ -7,6 +7,7 @@ import type {
 import { prismaClient } from "../database/prismaClient";
 import { EventRequestError } from "./EventRequestError";
 import { escapeText } from "../util/Utils";
+import { gameRooms, roomAuditAction } from "./EventGameRoomState";
 import {
   eventTransaction,
   lockEvent,
@@ -55,6 +56,14 @@ export async function assertEventGamesReadyToFinish(
     throw new EventRequestError(
       "Resolve all scheduled/in-progress event games and close or cancel their availability before finishing."
     );
+  const games = await tx.eventGame.findMany({
+    where: { eventId, audit: { some: { action: roomAuditAction } } },
+    select: { audit: true },
+  });
+  if (games.some((game) => gameRooms(game).length))
+    throw new EventRequestError(
+      "Clear remaining temporary game rooms with /event-game rooms before finishing."
+    );
 }
 export function audit(
   action: string,
@@ -95,11 +104,17 @@ export class EventGameService {
   }
   async current(guildId: string, eventId: string) {
     const game = await this.db.eventGame.findFirst({
-      where: { eventId, event: { guildId }, status: { in: activeGameStatuses } },
+      where: {
+        eventId,
+        event: { guildId },
+        status: { in: activeGameStatuses },
+      },
       orderBy: { number: "desc" },
     });
     if (!game)
-      throw new EventRequestError("No current event game. Announce a game first or specify its game number.");
+      throw new EventRequestError(
+        "No current event game. Announce a game first or specify its game number."
+      );
     return game;
   }
   async list(
@@ -178,12 +193,18 @@ export class EventGameService {
           return existing;
         }
         const teams = await tx.eventTeam.findMany({ where: { eventId } });
-        const sides = input.sides.trim() ? parseGameSides(input.sides, teams) : [];
+        const sides = input.sides.trim()
+          ? parseGameSides(input.sides, teams)
+          : [];
         const invitedTeams = sides.length
           ? sides.flatMap((s) => s.teams)
-          : teams.filter((t) => !t.deletedAt).map((t) => ({ teamId: t.id, name: t.name }));
+          : teams
+              .filter((t) => !t.deletedAt)
+              .map((t) => ({ teamId: t.id, name: t.name }));
         if (invitedTeams.length < 2)
-          throw new EventRequestError("At least two active event teams are required.");
+          throw new EventRequestError(
+            "At least two active event teams are required."
+          );
         const displayLength =
           escapeText(input.title).length +
           escapeText(input.map).length +
@@ -255,19 +276,41 @@ export class EventGameService {
   ) {
     return this.mutate(guildId, eventId, number, async (tx, g) => {
       if (g.status !== "SCHEDULED" || g.result)
-        throw new EventRequestError("Sides can only be selected before the game starts.");
-      if (g.availabilityStatus === "CLOSING" || g.deliveries.some((d) => d.status === "SENDING"))
-        throw new EventRequestError("Finish closing availability or resolve uncertain delivery first.");
+        throw new EventRequestError(
+          "Sides can only be selected before the game starts."
+        );
+      if (
+        g.availabilityStatus === "CLOSING" ||
+        g.deliveries.some((d) => d.status === "SENDING")
+      )
+        throw new EventRequestError(
+          "Finish closing availability or resolve uncertain delivery first."
+        );
       const invited = new Set(invitedGameTeams(g).map((t) => t.teamId));
       const teams = await tx.eventTeam.findMany({ where: { eventId } });
-      const sides = parseGameSides(input, teams.filter((t) => invited.has(t.id)));
+      const sides = parseGameSides(
+        input,
+        teams.filter((t) => invited.has(t.id))
+      );
       const teamIds = sides.flatMap((s) => s.teams.map((t) => t.teamId));
       if (JSON.stringify(sides) === JSON.stringify(g.sides)) return g;
-      const sideByTeam = new Map(sides.flatMap((s) => s.teams.map((t) => [t.teamId, s.id] as const)));
+      if (gameRooms(g).length)
+        throw new EventRequestError(
+          "Clear the current temporary rooms with /event-game rooms clear:true before changing sides."
+        );
+      const sideByTeam = new Map(
+        sides.flatMap((s) => s.teams.map((t) => [t.teamId, s.id] as const))
+      );
       const availability = g.availability.map((row) => ({
         ...row,
-        eligible: row.eligible.map((p) => ({ ...p, sideId: sideByTeam.get(p.teamId) ?? "" })),
-        available: row.available.map((p) => ({ ...p, sideId: sideByTeam.get(p.teamId) ?? "" })),
+        eligible: row.eligible.map((p) => ({
+          ...p,
+          sideId: sideByTeam.get(p.teamId) ?? "",
+        })),
+        available: row.available.map((p) => ({
+          ...p,
+          sideId: sideByTeam.get(p.teamId) ?? "",
+        })),
       }));
       return tx.eventGame.update({
         where: { id: g.id },
@@ -293,7 +336,9 @@ export class EventGameService {
       if (g.status !== "SCHEDULED")
         throw new EventRequestError("Only scheduled games can be started.");
       if (g.sides.length < 2)
-        throw new EventRequestError("Select playing sides with /event-game sides before starting.");
+        throw new EventRequestError(
+          "Select playing sides with /event-game sides before starting."
+        );
       if (!Number.isFinite(at.getTime()) || at > new Date())
         throw new EventRequestError(
           "Actual start must be a valid past or current time."
@@ -351,8 +396,13 @@ export class EventGameService {
     }
   ) {
     return this.mutate(guildId, eventId, number, async (tx, g) => {
-      if (g.sides.length < 2 && ["WIN", "DRAW", "FORFEIT"].includes(input.outcome))
-        throw new EventRequestError("Select playing sides with /event-game sides before recording a competitive result.");
+      if (
+        g.sides.length < 2 &&
+        ["WIN", "DRAW", "FORFEIT"].includes(input.outcome)
+      )
+        throw new EventRequestError(
+          "Select playing sides with /event-game sides before recording a competitive result."
+        );
       const parsed = parseGameResult(g.sides, input);
       const actualStartAt =
           input.start === undefined ? g.actualStartAt : input.start,
@@ -406,6 +456,7 @@ export class EventGameService {
         throw new EventRequestError(
           "Resolve uncertain announcement delivery first."
         );
+
       const result = { ...parsed, recordedBy: actor, recordedAt: now };
       return tx.eventGame.update({
         where: { id: g.id },

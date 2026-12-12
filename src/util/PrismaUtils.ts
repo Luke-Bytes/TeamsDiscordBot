@@ -5,13 +5,21 @@ import { escapeText } from "./Utils";
 import { PrismaSafeExtractor } from "./PrismaSafeExtractor";
 
 export class PrismaUtils {
-  private static readonly punishmentOperations = new Map<string, Promise<void>>();
+  private static readonly punishmentOperations = new Map<
+    string,
+    Promise<void>
+  >();
 
   /** Order local ban additions and the final roster admission for one player. */
-  static async withPunishmentAdmission<T>(playerId: string, work: () => Promise<T>): Promise<T> {
+  static async withPunishmentAdmission<T>(
+    playerId: string,
+    work: () => Promise<T>
+  ): Promise<T> {
     const previous = this.punishmentOperations.get(playerId);
     let release!: () => void;
-    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     this.punishmentOperations.set(playerId, pending);
     try {
       await previous;
@@ -57,7 +65,9 @@ export class PrismaUtils {
     });
   }
 
-  static async registrationPunishmentError(playerId: string): Promise<string | undefined> {
+  static async registrationPunishmentError(
+    playerId: string
+  ): Promise<string | undefined> {
     const punishment = await prismaClient.playerPunishment.findFirst({
       where: {
         playerId,
@@ -70,7 +80,10 @@ export class PrismaUtils {
     if (!punishment) return;
     const expiryDate = punishment.punishmentExpiry
       ? new Intl.DateTimeFormat("en-US", {
-          weekday: "long", day: "numeric", month: "long", year: "numeric",
+          weekday: "long",
+          day: "numeric",
+          month: "long",
+          year: "numeric",
         }).format(punishment.punishmentExpiry)
       : "unknown";
     return `You cannot register because you are currently banned from friendly wars. Your punishment will expire on **${expiryDate}**.`;

@@ -234,24 +234,24 @@ and delivery errors. A tool read or retrieved guide is not proof of factual use.
 For periodic manual quality evaluation, use controlled fixtures rather than
 hard-coded live player totals. Representative prompts and acceptance criteria:
 
-| Question | Expected evidence and response |
-| --- | --- |
-| SmallSpoon / backmobe / alyX0x | Unique current IGN, career overview; no invented identity or figures. |
-| Cutebutevil stats / stats for CuteButEvil | Same case-insensitive career overview; no default double-Elo count. |
-| who has the lowest captain winrate? | Complete career captain population, actual zero-rate captains eligible, ties and samples visible. |
-| top 5 winrates with at least 30 games | Exact career ranking with stated minimum; no rounded-ratio ties. |
-| where do I rank for MVPs / where does SmallSpoon rank by winrate | Verified identity, full population position even outside top ten. |
-| compare my captain record to Deshigh | Both positions in the same eligible population; contextualise game counts. |
-| who has the most MVPs this season | Current season only; finished-match awards. |
-| is my win rate above the community average | Distinguish player mean and participation-weighted rate. |
-| how many MVP does SmallSpoon have | Career MVP count first; no unrelated full overview. |
-| biggest losing streak for xNolva | Longest within-season streak across the career, not a cross-season streak. |
-| where am i on the leaderboard considering winrate | Linked caller, full eligible season population, unofficial rank and sample size, not Elo. |
-| is @SmallSpoon good player? | Verified mentioned identity, proportionate assessment from actual results, no invented individual skills. |
-| whats the % odds of the current teams winning? | Current game stage and available balance evidence; no fabricated probability. |
-| how do i end the announcement poll for maps | Approved map-vote workflow; no invented close command. |
-| Give me a controversial take | Annihilation-grounded opinion, no unnecessary statistical lookup. |
-| interpret this screenshot (attachment) | Honest text-only limitation, no invented image contents. |
+| Question                                                         | Expected evidence and response                                                                            |
+| ---------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| SmallSpoon / backmobe / alyX0x                                   | Unique current IGN, career overview; no invented identity or figures.                                     |
+| Cutebutevil stats / stats for CuteButEvil                        | Same case-insensitive career overview; no default double-Elo count.                                       |
+| who has the lowest captain winrate?                              | Complete career captain population, actual zero-rate captains eligible, ties and samples visible.         |
+| top 5 winrates with at least 30 games                            | Exact career ranking with stated minimum; no rounded-ratio ties.                                          |
+| where do I rank for MVPs / where does SmallSpoon rank by winrate | Verified identity, full population position even outside top ten.                                         |
+| compare my captain record to Deshigh                             | Both positions in the same eligible population; contextualise game counts.                                |
+| who has the most MVPs this season                                | Current season only; finished-match awards.                                                               |
+| is my win rate above the community average                       | Distinguish player mean and participation-weighted rate.                                                  |
+| how many MVP does SmallSpoon have                                | Career MVP count first; no unrelated full overview.                                                       |
+| biggest losing streak for xNolva                                 | Longest within-season streak across the career, not a cross-season streak.                                |
+| where am i on the leaderboard considering winrate                | Linked caller, full eligible season population, unofficial rank and sample size, not Elo.                 |
+| is @SmallSpoon good player?                                      | Verified mentioned identity, proportionate assessment from actual results, no invented individual skills. |
+| whats the % odds of the current teams winning?                   | Current game stage and available balance evidence; no fabricated probability.                             |
+| how do i end the announcement poll for maps                      | Approved map-vote workflow; no invented close command.                                                    |
+| Give me a controversial take                                     | Annihilation-grounded opinion, no unnecessary statistical lookup.                                         |
+| interpret this screenshot (attachment)                           | Honest text-only limitation, no invented image contents.                                                  |
 
 Compare meaning, scope, evidence and tone, not exact wording. Mocked provider
 tests establish routing and handling, not hosted-model quality. Obtain

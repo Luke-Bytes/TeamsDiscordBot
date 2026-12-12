@@ -162,8 +162,11 @@ test("DM /ask uses its configured guild even in dev mode and logs metadata only"
     );
     const event = JSON.parse(logs[0].slice(logs[0].indexOf("{")));
     assert(
-      event.privacy === "metadata_only" && event.delivery === "delivered" &&
-        event.provider_calls === 1 && !("reply" in event) && !("question" in event),
+      event.privacy === "metadata_only" &&
+        event.delivery === "delivered" &&
+        event.provider_calls === 1 &&
+        !("reply" in event) &&
+        !("question" in event),
       "DM text never enters the outcome log"
     );
     assert(

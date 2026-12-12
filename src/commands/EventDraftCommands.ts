@@ -20,6 +20,7 @@ import {
   syncEventTeams,
 } from "../logic/EventTeamDiscordSync";
 import { eventQuestions } from "../logic/EventService";
+import { eventStatusLabel } from "../util/DiscordPresentation";
 import { eventTeamService } from "../logic/EventTeamService";
 import { PermissionsUtil } from "../util/PermissionsUtil";
 import {
@@ -160,7 +161,8 @@ export async function executeEventDraft(
     eventId = event.id,
     action = i.options.getSubcommand();
   if (action === "start") {
-    if (!start) throw new EventRequestError("Draft acquisition is unavailable.");
+    if (!start)
+      throw new EventRequestError("Draft acquisition is unavailable.");
     const channel = Channels.teamPicking;
     if (
       !channel ||
@@ -202,7 +204,9 @@ export async function executeEventDraft(
       .fetch({ user: i.user.id, force: true })
       .catch(() => undefined);
     if (!PermissionsUtil.hasRole(organiser, "organiserRole"))
-      throw new EventRequestError("Organiser permission could not be verified.");
+      throw new EventRequestError(
+        "Organiser permission could not be verified."
+      );
     await start({
       guildId,
       eventId,
@@ -239,7 +243,8 @@ export async function executeEventDraft(
     }
     return `Draft cancelled; draft-created picks removed.${display}\n${teamSyncText(await syncEventTeams(i.client, guildId, eventId))}`;
   }
-  if (action !== "status") throw new EventRequestError("Unknown draft operation.");
+  if (action !== "status")
+    throw new EventRequestError("Unknown draft operation.");
   let display = "";
   try {
     await refreshEventDraft(i.client, guildId, eventId);
@@ -250,7 +255,7 @@ export async function executeEventDraft(
     view.draft.status === "INVALIDATED" ||
     (["ACTIVE", "AWAITING_CONFIRMATION"].includes(view.draft.status) &&
       !!(view.configurationIssue || view.draft.invalidationReason));
-  return `Draft: ${view.draft.status}; ${view.draft.pickCount} picks, ${view.eligiblePlayers.length} available.${invalid ? " Cancel and restart to resolve invalid configuration." : ""}${display}`;
+  return `Draft: ${eventStatusLabel(view.draft.status)}; ${view.draft.pickCount} picks, ${view.eligiblePlayers.length} available.${invalid ? " Cancel and restart to resolve invalid configuration." : ""}${display}`;
 }
 
 export function registerEventDraftMessageAdapter() {
@@ -354,7 +359,9 @@ export async function handleEventDraftButton(i: ButtonInteraction) {
       owner.draft.revision !== revision ||
       owner.draft.pickingChannelId !== i.channelId
     )
-      throw new EventRequestError("Stale draft control. Use /event draft status.");
+      throw new EventRequestError(
+        "Stale draft control. Use /event draft status."
+      );
     const eventId = owner.draft.eventId;
     if (action === "confirm") {
       if (i.message.id !== owner.draft.displayMessageIds[0])
@@ -370,7 +377,8 @@ export async function handleEventDraftButton(i: ButtonInteraction) {
         await i.followUp({ content, allowedMentions: { parse: [] } });
     } else {
       const n = Number(page);
-      if (!Number.isSafeInteger(n) || n < 0) throw new EventRequestError("Invalid page.");
+      if (!Number.isSafeInteger(n) || n < 0)
+        throw new EventRequestError("Invalid page.");
       await refreshEventDraft(i.client, i.guildId, eventId, {
         runId,
         revision,

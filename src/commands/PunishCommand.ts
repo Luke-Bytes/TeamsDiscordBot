@@ -79,7 +79,10 @@ export default class PunishCommand implements Command {
   selectMenuIds = ["punish-expunge-select"];
   private readonly expungeSessions = new Map<string, ExpungeSession>();
   private async addPunishment(
-    playerId: string, reason: string, currentDate: Date, expiryDate: Date
+    playerId: string,
+    reason: string,
+    currentDate: Date,
+    expiryDate: Date
   ) {
     // Use the same per-player queue as final roster admission, without
     // holding a roster lock or delaying unrelated players.
@@ -148,7 +151,12 @@ export default class PunishCommand implements Command {
         return;
       }
 
-      const result = await this.addPunishment(player.id, reason, currentDate, expiryDate);
+      const result = await this.addPunishment(
+        player.id,
+        reason,
+        currentDate,
+        expiryDate
+      );
       if (result.added) {
         await interaction.editReply(
           `New punishment added for **${playerInput}**. Reason: "${reason}".` +
@@ -248,8 +256,11 @@ export default class PunishCommand implements Command {
   ): Promise<void> {
     if (interaction.customId !== "punish-expunge-select") return;
     const session = this.expungeSessions.get(interaction.user.id);
-    if (!session || session.userId !== interaction.user.id ||
-        session.messageId !== interaction.message?.id) {
+    if (
+      !session ||
+      session.userId !== interaction.user.id ||
+      session.messageId !== interaction.message?.id
+    ) {
       await interaction.reply({
         content: "This expunge session has expired.",
         flags: MessageFlags.Ephemeral,
@@ -257,8 +268,17 @@ export default class PunishCommand implements Command {
       return;
     }
 
-    if (!PermissionsUtil.hasRole(interaction.member as GuildMember, "organiserRole") || !interaction.guildId) {
-      await interaction.reply({ content: "Only an authorised organiser may expunge punishments.", flags: MessageFlags.Ephemeral });
+    if (
+      !PermissionsUtil.hasRole(
+        interaction.member as GuildMember,
+        "organiserRole"
+      ) ||
+      !interaction.guildId
+    ) {
+      await interaction.reply({
+        content: "Only an authorised organiser may expunge punishments.",
+        flags: MessageFlags.Ephemeral,
+      });
       return;
     }
 
@@ -312,8 +332,9 @@ export default class PunishCommand implements Command {
         existing.reasons.length !== session.reasons.length ||
         existing.reasons.some((reason, i) => reason !== session.reasons[i]) ||
         existing.punishmentDates.length !== session.punishmentDates.length ||
-        existing.punishmentDates.some((date, i) =>
-          date.getTime() !== session.punishmentDates[i].getTime())
+        existing.punishmentDates.some(
+          (date, i) => date.getTime() !== session.punishmentDates[i].getTime()
+        )
       ) {
         await interaction.reply({
           content: "Punishment history changed. Open a new expunge menu.",
@@ -329,7 +350,12 @@ export default class PunishCommand implements Command {
         punishmentDates: { equals: existing.punishmentDates },
         strikeCount: existing.strikeCount,
         ...(existing.punishmentExpiry == null
-          ? { OR: [{ punishmentExpiry: null }, { punishmentExpiry: { isSet: false } }] }
+          ? {
+              OR: [
+                { punishmentExpiry: null },
+                { punishmentExpiry: { isSet: false } },
+              ],
+            }
           : { punishmentExpiry: existing.punishmentExpiry }),
       };
 
@@ -360,14 +386,18 @@ export default class PunishCommand implements Command {
     } catch (error) {
       if ((error as { code?: string })?.code === "P2025") {
         await interaction.reply({
-          content: "Punishment history or expiry changed. Open a new expunge menu.",
+          content:
+            "Punishment history or expiry changed. Open a new expunge menu.",
           flags: MessageFlags.Ephemeral,
         });
         return;
       }
-      console.error(`event=punish.expunge outcome=failed error_type=${error instanceof Error ? error.name : "unknown"}`);
+      console.error(
+        `event=punish.expunge outcome=failed error_type=${error instanceof Error ? error.name : "unknown"}`
+      );
       await interaction.reply({
-        content: "Expunge status is uncertain. Inspect the punishment record before submitting another request.",
+        content:
+          "Expunge status is uncertain. Inspect the punishment record before submitting another request.",
         flags: MessageFlags.Ephemeral,
       });
     }

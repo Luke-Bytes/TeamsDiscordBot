@@ -15,7 +15,9 @@ export function validCloudflareAccountId(id: string | undefined): id is string {
 }
 
 /** Workers AI's traditional tool-call format, as in HiveOps' direct /ai/run adapter. */
-function cloudflareHistory(messages: AiMessage[]): { role: string; content: string }[] {
+function cloudflareHistory(
+  messages: AiMessage[]
+): { role: string; content: string }[] {
   const pending = new Map<string, string>();
   return messages.map((message) => {
     if (message.role === "assistant") {
@@ -26,12 +28,16 @@ function cloudflareHistory(messages: AiMessage[]): { role: string; content: stri
         content: [
           message.content ?? "",
           message.tool_calls?.length
-            ? JSON.stringify(message.tool_calls.map((call) => ({
-                name: call.function.name,
-                arguments: JSON.parse(call.function.arguments),
-              })))
+            ? JSON.stringify(
+                message.tool_calls.map((call) => ({
+                  name: call.function.name,
+                  arguments: JSON.parse(call.function.arguments),
+                }))
+              )
             : "",
-        ].filter(Boolean).join("\n"),
+        ]
+          .filter(Boolean)
+          .join("\n"),
       };
     }
     if (message.role === "tool") {
@@ -50,7 +56,11 @@ function cloudflareHistory(messages: AiMessage[]): { role: string; content: stri
   });
 }
 
-function parseCloudflareReply(value: unknown, offered: Set<string>, turnIndex: number) {
+function parseCloudflareReply(
+  value: unknown,
+  offered: Set<string>,
+  turnIndex: number
+) {
   const envelope = value as {
     success?: unknown;
     result?: {
@@ -62,8 +72,11 @@ function parseCloudflareReply(value: unknown, offered: Set<string>, turnIndex: n
       }>;
     };
   };
-  if (envelope?.success !== true || !envelope.result ||
-    typeof envelope.result !== "object")
+  if (
+    envelope?.success !== true ||
+    !envelope.result ||
+    typeof envelope.result !== "object"
+  )
     throw new AiTransportError("invalid");
   const result = envelope.result;
   let content: unknown;
@@ -78,16 +91,24 @@ function parseCloudflareReply(value: unknown, offered: Set<string>, turnIndex: n
         choice.finish_reason !== "stop" &&
         choice.finish_reason !== "tool_calls") ||
       choice.message?.role !== "assistant"
-    ) throw new AiTransportError("invalid");
+    )
+      throw new AiTransportError("invalid");
     content = choice.message.content ?? "";
     rawCalls = choice.message.tool_calls;
-    if (choice.finish_reason === "tool_calls" && (!Array.isArray(rawCalls) || !rawCalls.length))
+    if (
+      choice.finish_reason === "tool_calls" &&
+      (!Array.isArray(rawCalls) || !rawCalls.length)
+    )
       throw new AiTransportError("invalid");
   } else {
     content = result.response;
     rawCalls = result.tool_calls;
   }
-  if (typeof content === "object" && content !== null && !Array.isArray(content))
+  if (
+    typeof content === "object" &&
+    content !== null &&
+    !Array.isArray(content)
+  )
     content = JSON.stringify(content);
   if (typeof content !== "string" || content.length > 8000)
     throw new AiTransportError("invalid");
@@ -102,7 +123,8 @@ function parseCloudflareReply(value: unknown, offered: Set<string>, turnIndex: n
         typeof func.name !== "string" ||
         !offered.has(func.name) ||
         (raw?.type !== undefined && raw.type !== "function")
-      ) throw new AiTransportError("invalid");
+      )
+        throw new AiTransportError("invalid");
       const id =
         typeof raw.id === "string" && /^[a-zA-Z0-9_-]{1,100}$/.test(raw.id)
           ? raw.id
@@ -122,11 +144,13 @@ function parseCloudflareReply(value: unknown, offered: Set<string>, turnIndex: n
   return { content, calls };
 }
 
-export function createCloudflareInference(options: {
-  model: string;
-  accountId: string;
-  credential: () => string;
-} & AiHttpOptions): AiInference {
+export function createCloudflareInference(
+  options: {
+    model: string;
+    accountId: string;
+    credential: () => string;
+  } & AiHttpOptions
+): AiInference {
   if (!validCloudflareAccountId(options.accountId))
     throw new AiTransportError("unavailable");
   return async (messages, tools, signal) => {

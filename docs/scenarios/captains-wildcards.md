@@ -64,11 +64,11 @@ The UI must present only legally usable controls. A captain whose credit is spen
 
 ## Compatibility
 
-| Draft mode | Veto | Switcheroo | Scout Report |
-| --- | --- | --- | --- |
-| Ordinary draft / snake | Yes | Yes | Not useful |
-| Masked Draft | Yes, card IDs | Yes, card IDs | Future only |
-| Draft Roulette | Yes, filtered offers | Yes | Not useful |
+| Draft mode             | Veto                 | Switcheroo    | Scout Report |
+| ---------------------- | -------------------- | ------------- | ------------ |
+| Ordinary draft / snake | Yes                  | Yes           | Not useful   |
+| Masked Draft           | Yes, card IDs        | Yes, card IDs | Future only  |
+| Draft Roulette         | Yes, filtered offers | Yes           | Not useful   |
 
 For v1, implement **Veto and Switcheroo** only on one draft mode first, then adapt to Masked and Roulette. This avoids building a large reusable power engine before there's evidence that players enjoy the mechanic.
 

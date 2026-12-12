@@ -34,15 +34,20 @@ export default class CaptainNominateCommand implements Command {
       return;
     }
     if (game.getGameStartStatus() !== "idle" || game.isFinished) {
-      await interaction.reply({ content: "Captain nominations are closed after the game starts." });
+      await interaction.reply({
+        content: "Captain nominations are closed after the game starts.",
+      });
       return;
     }
 
     const user = interaction.user;
-    const nominatedPlayer = game.getPlayers().find((p) => p.discordSnowflake === user.id);
+    const nominatedPlayer = game
+      .getPlayers()
+      .find((p) => p.discordSnowflake === user.id);
     if (!nominatedPlayer) {
       await interaction.reply({
-        content: "You must be registered for the current game to nominate yourself.",
+        content:
+          "You must be registered for the current game to nominate yourself.",
       });
       return;
     }
@@ -70,7 +75,9 @@ export default class CaptainNominateCommand implements Command {
       );
       if (game.getLifecycleToken() !== token || !game.announced) {
         game.captainNominations.delete(user.id);
-        await interaction.editReply("This nomination expired because the game changed.");
+        await interaction.editReply(
+          "This nomination expired because the game changed."
+        );
         return;
       }
 
@@ -78,21 +85,35 @@ export default class CaptainNominateCommand implements Command {
         content: `${displayName} has nominated themselves to be a captain!`,
         components: [row],
       });
-      await interaction.editReply("You have nominated yourself to be a captain!");
+      await interaction.editReply(
+        "You have nominated yourself to be a captain!"
+      );
     } catch (error) {
-      if (game.getLifecycleToken() === token) game.captainNominations.delete(user.id);
+      if (game.getLifecycleToken() === token)
+        game.captainNominations.delete(user.id);
       console.error("Captain nomination announcement failed", error);
-      await interaction.editReply("Could not publish the nomination. Please retry.");
+      await interaction.editReply(
+        "Could not publish the nomination. Please retry."
+      );
     }
   }
 
   async handleButtonPress(interaction: ButtonInteraction): Promise<void> {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const game = CurrentGameManager.getCurrentGame();
-    const match = /^captainnominate-set:([a-f0-9-]{36}):(\d+)$/.exec(interaction.customId);
-    if (!match || match[1] !== game.getLifecycleToken() ||
-        !game.announced || game.isFinished || game.getGameStartStatus() !== "idle") {
-      await interaction.editReply("This captain nomination belongs to an expired game.");
+    const match = /^captainnominate-set:([a-f0-9-]{36}):(\d+)$/.exec(
+      interaction.customId
+    );
+    if (
+      !match ||
+      match[1] !== game.getLifecycleToken() ||
+      !game.announced ||
+      game.isFinished ||
+      game.getGameStartStatus() !== "idle"
+    ) {
+      await interaction.editReply(
+        "This captain nomination belongs to an expired game."
+      );
       return;
     }
     const nominatedId = match[2];
@@ -105,18 +126,26 @@ export default class CaptainNominateCommand implements Command {
     try {
       const member = await fetchGuildMember(guild, interaction.user.id);
       if (!PermissionsUtil.hasRole(member ?? undefined, "organiserRole")) {
-        await interaction.editReply("Only an organiser can select a nominated captain.");
+        await interaction.editReply(
+          "Only an organiser can select a nominated captain."
+        );
         return;
       }
     } catch (error) {
       console.error("Unable to verify nomination organiser membership", error);
-      await interaction.editReply("Cannot verify organiser permissions with Discord right now.");
+      await interaction.editReply(
+        "Cannot verify organiser permissions with Discord right now."
+      );
       return;
     }
 
     const perform = async (): Promise<string> => {
-      if (match[1] !== game.getLifecycleToken() ||
-          !game.announced || game.isFinished || game.getGameStartStatus() !== "idle") {
+      if (
+        match[1] !== game.getLifecycleToken() ||
+        !game.announced ||
+        game.isFinished ||
+        game.getGameStartStatus() !== "idle"
+      ) {
         return "This captain nomination belongs to an expired game.";
       }
       if (TeamCommand.instance?.isTeamPickingSessionActive()) {
@@ -126,7 +155,9 @@ export default class CaptainNominateCommand implements Command {
         return "This player no longer has an active captain nomination.";
       }
 
-      const player = game.getPlayers().find((p) => p.discordSnowflake === nominatedId);
+      const player = game
+        .getPlayers()
+        .find((p) => p.discordSnowflake === nominatedId);
       if (!player) return "The nominated player is not registered in the game.";
 
       const redCaptain = game.getCaptainOfTeam("RED");
@@ -141,11 +172,17 @@ export default class CaptainNominateCommand implements Command {
       else if (!blueCaptain) teamToSet = "BLUE";
       if (!teamToSet) return "Unable to determine which team to set.";
 
-      const newCaptainMember = await fetchGuildMember(guild, player.discordSnowflake);
-      if (!newCaptainMember) return "The nominated player is no longer in the server.";
+      const newCaptainMember = await fetchGuildMember(
+        guild,
+        player.discordSnowflake
+      );
+      if (!newCaptainMember)
+        return "The nominated player is no longer in the server.";
       const roles = PermissionsUtil.config.roles;
-      if (game.getLifecycleToken() !== match[1] ||
-          game.getGameStartStatus() !== "idle") {
+      if (
+        game.getLifecycleToken() !== match[1] ||
+        game.getGameStartStatus() !== "idle"
+      ) {
         return "The game changed during captain validation; no captain was selected.";
       }
 
@@ -157,8 +194,10 @@ export default class CaptainNominateCommand implements Command {
       await newCaptainMember.roles.remove(
         teamToSet === "RED" ? roles.blueTeamRole : roles.redTeamRole
       );
-      if (game.getLifecycleToken() !== match[1] ||
-          game.getGameStartStatus() !== "idle") {
+      if (
+        game.getLifecycleToken() !== match[1] ||
+        game.getGameStartStatus() !== "idle"
+      ) {
         return "The game changed during Discord role updates. Captain state was not committed; inspect partial roles.";
       }
       game.setTeamCaptain(teamToSet, player);

@@ -94,8 +94,12 @@ export function parseGameSides(
   });
 }
 
-export function invitedGameTeams(game: Pick<EventGame, "invitedTeams" | "sides">) {
-  return game.invitedTeams?.length ? game.invitedTeams : game.sides.flatMap((s) => s.teams);
+export function invitedGameTeams(
+  game: Pick<EventGame, "invitedTeams" | "sides">
+) {
+  return game.invitedTeams?.length
+    ? game.invitedTeams
+    : game.sides.flatMap((s) => s.teams);
 }
 
 export function matchFormat(sides: EventGameSide[]) {
@@ -231,7 +235,9 @@ export function eligiblePlayers(
   return memberships.flatMap((m) => {
     const row = bySignup.get(m.signupId),
       side = teamSides.get(m.teamId);
-    return row && (side !== undefined || invitedTeamIds.includes(m.teamId)) && m.kind !== "NON_PLAYING_CAPTAIN"
+    return row &&
+      (side !== undefined || invitedTeamIds.includes(m.teamId)) &&
+      m.kind !== "NON_PLAYING_CAPTAIN"
       ? [snapshotPlayer(row, m.teamId, side ?? "")]
       : [];
   });

@@ -122,7 +122,9 @@ async function requireOwnership(
     owner.activeDraftRunId !== draft.runId ||
     owner.activeDraftChannelId !== draft.pickingChannelId
   )
-    throw new EventRequestError("This draft does not own the guild picking channel.");
+    throw new EventRequestError(
+      "This draft does not own the guild picking channel."
+    );
   return owner;
 }
 
@@ -268,15 +270,27 @@ export class EventDraftService {
     return eventTransaction(this.db, async (tx) => {
       const event = await lockEvent(tx, guildId, eventId);
       activeEvent(event);
-      if (input.expectedFormRevision !== undefined && event.formRevision !== input.expectedFormRevision)
-        throw new EventRequestError("The event form changed during draft setup. Review the questions and retry.");
-      if (input.expectedEventRevision !== undefined && event.revision !== input.expectedEventRevision)
-        throw new EventRequestError("The event changed during draft setup. Review teams and participants and retry.");
+      if (
+        input.expectedFormRevision !== undefined &&
+        event.formRevision !== input.expectedFormRevision
+      )
+        throw new EventRequestError(
+          "The event form changed during draft setup. Review the questions and retry."
+        );
+      if (
+        input.expectedEventRevision !== undefined &&
+        event.revision !== input.expectedEventRevision
+      )
+        throw new EventRequestError(
+          "The event changed during draft setup. Review teams and participants and retry."
+        );
       if (event.teamsConfirmedAt)
         throw new EventRequestError("Teams have already been confirmed.");
       const previous = await tx.eventDraft.findUnique({ where: { eventId } });
       if (isUnfinishedEventDraft(previous?.status))
-        throw new EventRequestError("Finish or cancel the existing draft first.");
+        throw new EventRequestError(
+          "Finish or cancel the existing draft first."
+        );
       const owner = await tx.eventGuildState.findUnique({ where: { guildId } });
       if (!owner || owner.currentEventId !== eventId)
         throw new EventRequestError("This is no longer the current event.");
@@ -285,7 +299,9 @@ export class EventDraftService {
         owner.activeDraftRunId ||
         owner.activeDraftChannelId
       )
-        throw new EventRequestError("This server already owns an unfinished event draft.");
+        throw new EventRequestError(
+          "This server already owns an unfinished event draft."
+        );
       const context = await loadContext(tx, eventId);
       validateDraftOrder(
         context.teams.map((t) => t.id),
@@ -369,7 +385,8 @@ export class EventDraftService {
       const event = await tx.standaloneEvent.findFirst({
         where: { guildId, id: eventId },
       });
-      if (!event) throw new EventRequestError("Event not found in this server.");
+      if (!event)
+        throw new EventRequestError("Event not found in this server.");
       const draft = await tx.eventDraft.findUnique({ where: { eventId } });
       return draft
         ? projection(draft, await loadContext(tx, eventId), event)
@@ -381,18 +398,35 @@ export class EventDraftService {
    * presentation adapter receives a consistent snapshot of eligible rows. */
   getDraftDisplay(guildId: string, eventId: string) {
     return eventTransaction(this.db, async (tx) => {
-      const event = await tx.standaloneEvent.findFirst({ where: { guildId, id: eventId } });
-      if (!event) throw new EventRequestError("Event not found in this server.");
+      const event = await tx.standaloneEvent.findFirst({
+        where: { guildId, id: eventId },
+      });
+      if (!event)
+        throw new EventRequestError("Event not found in this server.");
       const draft = await tx.eventDraft.findUnique({ where: { eventId } });
       if (!draft) return null;
-      if (isUnfinishedEventDraft(draft.status)) await requireOwnership(tx, guildId, draft);
+      if (isUnfinishedEventDraft(draft.status))
+        await requireOwnership(tx, guildId, draft);
       const view = projection(draft, await loadContext(tx, eventId), event);
-      const roster = draft.status === "ACTIVE" && !view.configurationIssue && draft.selectedQuestionIds.length && view.eligiblePlayers.length
-        ? await tx.eventSignup.findMany({
-            where: { eventId, id: { in: view.eligiblePlayers.map((row) => row.id) } },
-            select: { id: true, status: true, answers: true, acceptedFormRevision: true, draftDisclosureVersion: true },
-          })
-        : [];
+      const roster =
+        draft.status === "ACTIVE" &&
+        !view.configurationIssue &&
+        draft.selectedQuestionIds.length &&
+        view.eligiblePlayers.length
+          ? await tx.eventSignup.findMany({
+              where: {
+                eventId,
+                id: { in: view.eligiblePlayers.map((row) => row.id) },
+              },
+              select: {
+                id: true,
+                status: true,
+                answers: true,
+                acceptedFormRevision: true,
+                draftDisclosureVersion: true,
+              },
+            })
+          : [];
       return { event, view, roster };
     });
   }
@@ -405,9 +439,14 @@ export class EventDraftService {
         where: { guildId: control.guildId, id: control.eventId },
         select: { id: true },
       });
-      if (!event) throw new EventRequestError("Event not found in this server.");
+      if (!event)
+        throw new EventRequestError("Event not found in this server.");
       const updated = await tx.eventDraft.updateMany({
-        where: { eventId: event.id, runId: control.runId, revision: control.expectedRevision },
+        where: {
+          eventId: event.id,
+          runId: control.runId,
+          revision: control.expectedRevision,
+        },
         data: { displayMessageIds: ids },
       });
       return updated.count === 1;

@@ -232,7 +232,9 @@ export default class CaptainPlanDMManager {
       if (sent && (await this.safeSend(user, { content: template }))) return;
     }
 
-    console.warn(`event=captain.plan_dm outcome=failed captain=${captainId} team=${team}`);
+    console.warn(
+      `event=captain.plan_dm outcome=failed captain=${captainId} team=${team}`
+    );
     const channelKey = team === "RED" ? "redTeamChat" : "blueTeamChat";
     await DiscordUtil.sendMessage(
       channelKey,
@@ -330,7 +332,8 @@ export default class CaptainPlanDMManager {
       }
 
       session.stage = "sending";
-      if (!interaction.deferred) await interaction.deferUpdate().catch(() => {});
+      if (!interaction.deferred)
+        await interaction.deferUpdate().catch(() => {});
 
       const { failed, sentCount } = await this.sendPlanToMembers({
         captainId,
@@ -384,7 +387,8 @@ export default class CaptainPlanDMManager {
       }
 
       session.stage = "sending";
-      if (!interaction.deferred) await interaction.deferUpdate().catch(() => {});
+      if (!interaction.deferred)
+        await interaction.deferUpdate().catch(() => {});
 
       const targetIds = id.startsWith("plan-confirm-new:")
         ? session.members
@@ -435,12 +439,19 @@ export default class CaptainPlanDMManager {
     if (id.startsWith("plan-resend:")) {
       const captainId = id.split(":")[1];
       const session = this.sessions.get(captainId);
-      if (!session || (session.stage !== "awaitConfirm" && session.stage !== "awaitLateConfirm")) {
+      if (
+        !session ||
+        (session.stage !== "awaitConfirm" &&
+          session.stage !== "awaitLateConfirm")
+      ) {
         await interaction.deferUpdate().catch(() => {});
         return;
       }
 
-      session.stage = session.stage === "awaitLateConfirm" ? "awaitLateMessage" : "awaitMessage";
+      session.stage =
+        session.stage === "awaitLateConfirm"
+          ? "awaitLateMessage"
+          : "awaitMessage";
       session.lastContent = undefined;
       this.removeButtonsFor(captainId);
 
@@ -501,7 +512,8 @@ export default class CaptainPlanDMManager {
     }
     if (this.sessions.get(captainId) !== session) return;
     // A replacement captain may already be preparing an initial plan.
-    if (session.stage === "awaitMessage" || session.stage === "awaitConfirm") return;
+    if (session.stage === "awaitMessage" || session.stage === "awaitConfirm")
+      return;
 
     const user = await client.users
       .fetch(captainId)

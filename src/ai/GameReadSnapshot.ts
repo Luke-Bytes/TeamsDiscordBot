@@ -229,7 +229,8 @@ export function getCurrentGameStateSnapshot(audience: GameStateAudience) {
     },
     timers: {
       classWarningHandlePresent: Boolean(
-        CurrentGameManager.classBanWarningTimeout ?? CurrentGameManager.classBanFinalWarningTimeout
+        CurrentGameManager.classBanWarningTimeout ??
+          CurrentGameManager.classBanFinalWarningTimeout
       ),
       classDeadlineHandlePresent: Boolean(
         CurrentGameManager.classBanDeadlineTimeout

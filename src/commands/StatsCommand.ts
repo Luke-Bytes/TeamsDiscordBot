@@ -330,7 +330,10 @@ export default class StatsCommand implements Command {
         ? { files: [new AttachmentBuilder(head, { name: HEAD_FILENAME })] }
         : {}),
     });
-    if (!isBotDirectMessage(interaction) && interaction.channelId !== botCommandsChannelId) {
+    if (
+      !isBotDirectMessage(interaction) &&
+      interaction.channelId !== botCommandsChannelId
+    ) {
       setTimeout(() => msg.delete().catch(() => {}), 120_000);
     }
   }

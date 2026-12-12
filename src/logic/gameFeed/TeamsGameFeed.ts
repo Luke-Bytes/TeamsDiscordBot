@@ -46,6 +46,14 @@ const createTeamsGameFeed = async (): Promise<EmbedBuilder> => {
   ]);
 };
 
-export const addTeamsGameFeed = async (channel: TextChannel): Promise<void> => {
-  gameFeed.addFeedMessage(channel, "teamsGameFeed", createTeamsGameFeed);
+export const addTeamsGameFeed = async (
+  channel: TextChannel,
+  messageId?: string
+): Promise<void> => {
+  gameFeed.addFeedMessage(
+    channel,
+    "teamsGameFeed",
+    createTeamsGameFeed,
+    messageId
+  );
 };

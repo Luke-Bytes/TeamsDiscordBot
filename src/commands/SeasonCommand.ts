@@ -15,7 +15,10 @@ import { Command } from "./CommandInterface";
 import { isBotDirectMessage } from "./CommandContexts";
 import { prismaClient } from "../database/prismaClient";
 import { SeasonService } from "../database/SeasonService";
-import { SeasonActivation, SeasonActivationError } from "../database/SeasonActivation";
+import {
+  SeasonActivation,
+  SeasonActivationError,
+} from "../database/SeasonActivation";
 import { PermissionsUtil } from "../util/PermissionsUtil";
 import { DiscordUtil } from "../util/DiscordUtil";
 import { Channels } from "../Channels";
@@ -36,7 +39,9 @@ function parseRolloverDate(raw: string | null): Date | null | undefined {
   const value = raw.trim();
   if (value.toLowerCase() === "off") return null;
   if (
-    !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2}))?$/.test(value)
+    !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2}))?$/.test(
+      value
+    )
   ) {
     throw new Error(
       "Use YYYY-MM-DD (midnight UTC), an ISO timestamp with a timezone, or off."
@@ -142,7 +147,9 @@ export default class SeasonCommand implements Command {
       .addSubcommand((sub) =>
         sub
           .setName("activate")
-          .setDescription("Restore the previous season if the current season is unused")
+          .setDescription(
+            "Restore the previous season if the current season is unused"
+          )
           .addIntegerOption((option) =>
             option
               .setName("number")
@@ -188,7 +195,9 @@ export default class SeasonCommand implements Command {
           firstRolloverAt: parseRolloverDate(
             interaction.options.getString("start")
           ),
-          scheduledEndAt: parseRolloverDate(interaction.options.getString("end")),
+          scheduledEndAt: parseRolloverDate(
+            interaction.options.getString("end")
+          ),
           gameLimit: gameLimit === null ? undefined : gameLimit || null,
           monthLimit: monthLimit === null ? undefined : monthLimit || null,
           currentType: currentType ?? undefined,
@@ -286,7 +295,9 @@ export default class SeasonCommand implements Command {
     if (oldId) this.pendingByMessage.delete(oldId);
     this.pendingByUser.delete(interaction.user.id);
     if (!message?.id) {
-      console.warn("event=season.confirm outcome=skipped reason=missing_message_id");
+      console.warn(
+        "event=season.confirm outcome=skipped reason=missing_message_id"
+      );
       return; // Fail closed: a confirmation without a message ID cannot be claimed safely.
     }
     pending.messageId = message.id;
@@ -297,7 +308,9 @@ export default class SeasonCommand implements Command {
 
   async handleButtonPress(interaction: ButtonInteraction): Promise<void> {
     const messageId = interaction.message?.id;
-    const pending = messageId ? this.pendingByMessage.get(messageId) : undefined;
+    const pending = messageId
+      ? this.pendingByMessage.get(messageId)
+      : undefined;
     if (!pending) {
       await interaction.reply({
         content: "This confirmation expired.",
@@ -305,18 +318,30 @@ export default class SeasonCommand implements Command {
       });
       return;
     }
-    if (pending.userId !== interaction.user.id ||
-        !PermissionsUtil.hasRole(interaction.member as GuildMember, "organiserRole") || !interaction.guildId) {
+    if (
+      pending.userId !== interaction.user.id ||
+      !PermissionsUtil.hasRole(
+        interaction.member as GuildMember,
+        "organiserRole"
+      ) ||
+      !interaction.guildId
+    ) {
       await interaction.reply({
         content: "Only the organiser who requested this may confirm.",
         flags: MessageFlags.Ephemeral,
       });
       return;
     }
-    if (pending.expiresAt! < Date.now() || pending.messageId !== interaction.message.id ||
-        this.pendingByUser.get(interaction.user.id) !== interaction.message.id) {
+    if (
+      pending.expiresAt! < Date.now() ||
+      pending.messageId !== interaction.message.id ||
+      this.pendingByUser.get(interaction.user.id) !== interaction.message.id
+    ) {
       this.pendingByMessage.delete(interaction.message.id);
-      await interaction.reply({ content: "This confirmation has expired or was replaced.", flags: MessageFlags.Ephemeral });
+      await interaction.reply({
+        content: "This confirmation has expired or was replaced.",
+        flags: MessageFlags.Ephemeral,
+      });
       return;
     }
     // Claim synchronously, before acknowledging or making external changes.
@@ -346,16 +371,21 @@ export default class SeasonCommand implements Command {
           : pending.kind === "activate"
             ? await SeasonService.activate(pending.request)
             : await SeasonService.bootstrap(pending.type, pending.number);
-      console.info(`event=season.operation outcome=succeeded kind=${pending.kind} season=${season.number}`);
+      console.info(
+        `event=season.operation outcome=succeeded kind=${pending.kind} season=${season.number}`
+      );
       await interaction.editReply({
         content: `Season ${season.number} is active (${(season.type ?? SeasonType.RANKED).toLowerCase()}).${pending.kind === "activate" ? " Automatic rollovers are disabled. Review previous Discord announcements and any premature titles manually." : ""}`,
       });
     } catch (error) {
-      console.error(`event=season.operation outcome=failed kind=${pending.kind} error_type=${error instanceof Error ? error.name : "unknown"}`);
+      console.error(
+        `event=season.operation outcome=failed kind=${pending.kind} error_type=${error instanceof Error ? error.name : "unknown"}`
+      );
       await interaction.editReply({
-        content: error instanceof SeasonActivationError
-          ? error.message
-          : "Season operation failed; it may have partially completed. Check /season status before making a new request.",
+        content:
+          error instanceof SeasonActivationError
+            ? error.message
+            : "Season operation failed; it may have partially completed. Check /season status before making a new request.",
       });
     }
   }
@@ -367,7 +397,8 @@ export default class SeasonCommand implements Command {
     try {
       const { season, finishedGames, pendingAnnouncements } =
         await SeasonService.getStatus();
-      const effectiveDeadline = season.firstRolloverAt ?? season.rolloverDeadline;
+      const effectiveDeadline =
+        season.firstRolloverAt ?? season.rolloverDeadline;
       const deadline = effectiveDeadline
         ? `<t:${Math.floor(effectiveDeadline.getTime() / 1000)}:F> (<t:${Math.floor(effectiveDeadline.getTime() / 1000)}:R>)`
         : "Disabled";
@@ -495,7 +526,10 @@ export default class SeasonCommand implements Command {
       .setFooter({ text: `Requested by ${interaction.user.tag}` })
       .setTimestamp();
     const message = await interaction.editReply({ embeds: [embed] });
-    if (!isBotDirectMessage(interaction) && interaction.channelId !== Channels.botCommands?.id) {
+    if (
+      !isBotDirectMessage(interaction) &&
+      interaction.channelId !== Channels.botCommands?.id
+    ) {
       setTimeout(() => message.delete().catch(() => undefined), 120_000);
     }
   }

@@ -5,6 +5,7 @@ import {
   type SlashCommandSubcommandBuilder,
 } from "discord.js";
 import type {
+  EventGame,
   EventGameOutcome,
   EventGameStatus,
   Prisma,
@@ -12,7 +13,11 @@ import type {
 } from "@prisma/client";
 import { eventGameService } from "../logic/EventGameService";
 import { EventRequestError } from "../logic/EventRequestError";
-import { parseAnnouncementTime, parseAnnouncementClasses } from "../util/AnnouncementOptions";
+import { syncEventGameRooms } from "../logic/EventGameRooms";
+import {
+  parseAnnouncementTime,
+  parseAnnouncementClasses,
+} from "../util/AnnouncementOptions";
 import {
   gameType,
   invitedGameTeams,
@@ -36,10 +41,13 @@ import {
   gameCsv,
   gameHeadline,
   gameHistorySummary,
+  gameSummary,
   gameView,
   statsText,
 } from "../logic/EventGameReports";
 import { eventTeamService } from "../logic/EventTeamService";
+import { eventGameAnnouncementSummary } from "../logic/EventGameAnnouncementSummary";
+import { summaryEmbeds } from "../util/DiscordPresentation";
 
 function gameOption(s: SlashCommandSubcommandBuilder) {
   return s.addIntegerOption((o) =>
@@ -98,7 +106,8 @@ function filters(s: SlashCommandSubcommandBuilder) {
     .addStringOption((o) =>
       o
         .setName("map")
-        .setDescription("Map name (exact, case insensitive)").setAutocomplete(true)
+        .setDescription("Map name (exact, case insensitive)")
+        .setAutocomplete(true)
         .setMaxLength(100)
     )
     .addStringOption((o) =>
@@ -126,9 +135,7 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
   const sub = (
     name: string,
     description: string,
-    options: (
-      s: SlashCommandSubcommandBuilder
-    ) => SlashCommandSubcommandBuilder
+    options: (s: SlashCommandSubcommandBuilder) => SlashCommandSubcommandBuilder
   ) => {
     data.addSubcommand((s) =>
       options(s.setName(name).setDescription(description)).addStringOption(
@@ -151,15 +158,24 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
       .addStringOption((o) =>
         o
           .setName("map")
-          .setDescription("Map name (select or type)").setAutocomplete(true)
+          .setDescription("Map name (select or type)")
+          .setAutocomplete(true)
           .setMaxLength(100)
           .setRequired(true)
       )
       .addStringOption((o) =>
-        o.setName("title").setDescription("Optional title, e.g. Quarter final").setMaxLength(150)
+        o
+          .setName("title")
+          .setDescription("Optional title, e.g. Quarter final")
+          .setMaxLength(150)
       )
       .addStringOption((o) =>
-        o.setName("sides").setDescription("Optional: + allies, | opponents; omit to invite all teams").setMaxLength(1800)
+        o
+          .setName("sides")
+          .setDescription(
+            "Optional: + allies, | opponents; omit to invite all teams"
+          )
+          .setMaxLength(1800)
       )
       .addStringOption((o) =>
         o
@@ -168,14 +184,21 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
           .setMaxLength(1200)
       )
       .addStringOption((o) =>
-        o.setName("banned_classes").setDescription("Comma-separated banned classes, or none").setAutocomplete(true).setMaxLength(400)
+        o
+          .setName("banned_classes")
+          .setDescription("Comma-separated banned classes, or none")
+          .setAutocomplete(true)
+          .setMaxLength(400)
       )
       .addStringOption((o) =>
-        o.setName("phase_5_type").setDescription("Phase 5 damage rule").addChoices(
-          { name: "Bleed", value: "Bleed" },
-          { name: "Double damage", value: "Double" },
-          { name: "Nothing", value: "Nothing" }
-        )
+        o
+          .setName("phase_5_type")
+          .setDescription("Phase 5 damage rule")
+          .addChoices(
+            { name: "Bleed", value: "Bleed" },
+            { name: "Double damage", value: "Double" },
+            { name: "Nothing", value: "Nothing" }
+          )
       )
       .addIntegerOption((o) =>
         o
@@ -194,8 +217,24 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
   );
   sub("sides", "Select playing sides after checking availability", (s) =>
     gameOption(s).addStringOption((o) =>
-      o.setName("sides").setDescription("Use + for allies and | for opponents, e.g. red=eggs|blue=wized").setMaxLength(1800).setRequired(true)
+      o
+        .setName("sides")
+        .setDescription(
+          "Use + for allies and | for opponents, e.g. red=eggs|blue=wized"
+        )
+        .setMaxLength(1800)
+        .setRequired(true)
     )
+  );
+  sub(
+    "rooms",
+    "Retry temporary side rooms or clear them before changing sides",
+    (s) =>
+      gameOption(s).addBooleanOption((o) =>
+        o
+          .setName("clear")
+          .setDescription("Delete temporary rooms and their text history")
+      )
   );
   sub(
     "publish",
@@ -204,20 +243,16 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
   );
   sub(
     "recover",
-    "Recover an uncertain delivery using its exact bot message ID",
+    "Refresh saved announcements or recover an uncertain delivery",
     (s) =>
       gameOption(s)
         .addStringOption((o) =>
-          o
-            .setName("team")
-            .setDescription("Team name or ID")
-            .setRequired(true)
+          o.setName("team").setDescription("Team for an uncertain delivery")
         )
         .addStringOption((o) =>
           o
             .setName("message")
-            .setDescription("Exact Discord message ID")
-            .setRequired(true)
+            .setDescription("Exact message ID for an uncertain delivery")
         )
   );
   sub(
@@ -255,7 +290,10 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
   );
   sub("registered", "Show registered players for the current event game", (s) =>
     s.addIntegerOption((o) =>
-      o.setName("game").setDescription("Game number (defaults to latest active game)").setMinValue(1)
+      o
+        .setName("game")
+        .setDescription("Game number (defaults to latest active game)")
+        .setMinValue(1)
     )
   );
   sub("close", "Freeze availability; retries only unverified teams", (s) =>
@@ -287,18 +325,11 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
       .addStringOption((o) =>
         o
           .setName("outcome")
-          .setDescription(
-            "Default WIN; choose another outcome if appropriate"
-          )
+          .setDescription("Default WIN; choose another outcome if appropriate")
           .addChoices(
-            ...[
-              "WIN",
-              "DRAW",
-              "FORFEIT",
-              "VOID",
-              "ABANDONED",
-              "CANCELLED",
-            ].map((value) => ({ name: value, value }))
+            ...["WIN", "DRAW", "FORFEIT", "VOID", "ABANDONED", "CANCELLED"].map(
+              (value) => ({ name: value, value })
+            )
           )
       )
       .addStringOption((o) =>
@@ -314,9 +345,7 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
           )
       )
       .addStringOption((o) =>
-        o
-          .setName("forfeits")
-          .setDescription("Forfeiting sides separated by |")
+        o.setName("forfeits").setDescription("Forfeiting sides separated by |")
       )
       .addStringOption((o) =>
         o
@@ -351,10 +380,7 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
     "classify",
     "Correct a game's practice/official classification with audit history",
     (s) =>
-      reasonOption(
-        revisionOption(typeOption(gameOption(s), true), true),
-        true
-      )
+      reasonOption(revisionOption(typeOption(gameOption(s), true), true), true)
   );
   sub(
     "participants",
@@ -492,20 +518,38 @@ export async function executeEventGame(
     actor = i.user.id;
   if (!guild)
     throw new EventRequestError("Use event games in the event server.");
+  const announcementReply = async (game: EventGame, error?: string) => {
+    await i.editReply({
+      embeds: [eventGameAnnouncementSummary(game, error)],
+      allowedMentions: { parse: [] },
+    });
+    return null;
+  };
   if (action === "announce") {
     const scheduledAt = parseAnnouncementTime(o.getString("time", true));
-    if (!scheduledAt) throw new EventRequestError("Could not understand the game time. Try 9 pm, tomorrow 7pm, or 9pm GMT.");
+    if (!scheduledAt)
+      throw new EventRequestError(
+        "Could not understand the game time. Try 9 pm, tomorrow 7pm, or 9pm GMT."
+      );
     const bansInput = o.getString("banned_classes");
-    const bans = bansInput == null ? undefined : parseAnnouncementClasses(bansInput);
-    if (bans === null) throw new EventRequestError("Unrecognised banned class. Select classes from autocomplete, separate them with commas, or use none.");
+    const bans =
+      bansInput == null ? undefined : parseAnnouncementClasses(bansInput);
+    if (bans === null)
+      throw new EventRequestError(
+        "Unrecognised banned class. Select classes from autocomplete, separate them with commas, or use none."
+      );
     const phase5 = o.getString("phase_5_type");
     if (phase5 != null && !["Bleed", "Double", "Nothing"].includes(phase5))
       throw new EventRequestError("Select a valid Phase 5 damage rule.");
     const settings = [
       ...(bans ? ["Banned classes: " + (bans.join(", ") || "None")] : []),
-      ...(phase5 ? ["Phase 5: " + (phase5 === "Double" ? "Double damage" : phase5)] : []),
+      ...(phase5
+        ? ["Phase 5: " + (phase5 === "Double" ? "Double damage" : phase5)]
+        : []),
       o.getString("settings") ?? "",
-    ].filter(Boolean).join("\n");
+    ]
+      .filter(Boolean)
+      .join("\n");
     const g = await eventGameService.schedule(guildId, id, actor, {
       requestId: i.id,
       title: o.getString("title") ?? "",
@@ -517,20 +561,15 @@ export async function executeEventGame(
       playersNeeded: o.getInteger("players_needed"),
       sidePlayersNeeded: o.getInteger("side_players_needed"),
     });
+    let published: EventGame;
     try {
-      return gameView(await publishEventGame(guild, g));
+      published = await publishEventGame(guild, g);
     } catch (error) {
       if (error instanceof EventRequestError)
-        return (
-          gameHeadline(g) +
-          " saved. " +
-          error.message +
-          " Use /event-game publish game:" +
-          g.number +
-          " after repair."
-        );
+        return announcementReply(g, error.message);
       throw error;
     }
+    return announcementReply(published);
   }
   if (["history", "stats", "export"].includes(action)) {
     const games = await filteredGames(i, event, action);
@@ -560,9 +599,10 @@ export async function executeEventGame(
   }
   if (action === "registered" || action === "availability") {
     const requested = o.getInteger("game");
-    const game = requested == null
-      ? await eventGameService.current(guildId, id)
-      : await eventGameService.get(guildId, id, requested);
+    const game =
+      requested == null
+        ? await eventGameService.current(guildId, id)
+        : await eventGameService.get(guildId, id, requested);
     return registeredGameReport(game, await liveAvailability(guild, game));
   }
   const number = o.getInteger("game", true);
@@ -575,31 +615,87 @@ export async function executeEventGame(
   const refresh = async (updated: typeof g, text?: string) => {
     const failures = await refreshEventGameMessages(guild, updated);
     return (
-      (text ?? gameView(updated)) +
+      (text ?? gameSummary(updated)) +
       (failures.length
-        ? "\nSaved in the database; " +
+        ? "\n\n**Game saved, but not all announcements were updated.**\n" +
           failures.length +
           " announcement(s) could not be refreshed."
         : "")
     );
   };
+  const updateRooms = async (updated: EventGame, clear = false) => {
+    let message: string;
+    try {
+      message = await syncEventGameRooms(guild, updated, actor, clear);
+    } catch (error) {
+      message =
+        "**Game saved, but room setup or cleanup needs attention.**\n" +
+        (error instanceof EventRequestError
+          ? error.message
+          : "Check the bot’s channel permissions and retry /event-game rooms.");
+    }
+    const current = await eventGameService.get(guildId, id, number);
+    return refresh(current, gameSummary(current) + "\n\n" + message);
+  };
   switch (action) {
+    case "rooms":
+      return updateRooms(g, o.getBoolean("clear") ?? false);
     case "sides":
-      return refresh(await eventGameService.setSides(guildId, id, number, actor, o.getString("sides", true)));
-    case "publish":
-      return gameView(await publishEventGame(guild, g));
-    case "recover":
-      return gameView(
-        await recoverEventGameDelivery(
-          guild,
-          g,
-          teamId(o.getString("team", true)),
-          o.getString("message", true),
-          actor
+      return updateRooms(
+        await eventGameService.setSides(
+          guildId,
+          id,
+          number,
+          actor,
+          o.getString("sides", true)
         )
       );
+    case "publish":
+      return announcementReply(await publishEventGame(guild, g));
+    case "recover": {
+      const team = o.getString("team");
+      const message = o.getString("message");
+      if (!!team !== !!message)
+        throw new EventRequestError(
+          "Supply both team and message to recover an uncertain delivery, or omit both to refresh saved announcements."
+        );
+      const selected = team && message ? teamId(team) : undefined;
+      const current =
+        selected && message
+          ? await recoverEventGameDelivery(guild, g, selected, message, actor)
+          : g;
+      const known = current.deliveries.filter(
+        (d) =>
+          (!selected || d.teamId === selected) &&
+          ["READY", "SENT"].includes(d.status)
+      );
+      const failures = await refreshEventGameMessages(guild, current, selected);
+      const pending = current.deliveries.filter(
+        (d) => d.status === "PENDING" || d.status === "SENT"
+      ).length;
+      const uncertain = current.deliveries.filter(
+        (d) => d.status === "SENDING"
+      ).length;
+      return [
+        gameHeadline(current),
+        `Refreshed ${known.length - failures.length} of ${known.length} saved announcements. Existing reactions were preserved; no new announcements were sent.`,
+        failures.length
+          ? `${failures.length} announcement(s) could not be refreshed. Check the original messages and channel permissions. Deleted messages and their reactions cannot be restored.`
+          : "",
+        pending &&
+        current.availabilityStatus === "OPEN" &&
+        ["SCHEDULED", "IN_PROGRESS"].includes(current.status)
+          ? `Use /event-game publish game:${number} to retry unsent announcements or missing registration reactions.`
+          : "",
+        uncertain
+          ? `${uncertain} delivery attempt(s) still need verification. Use /event-game view game:${number}, then recover with the exact team and message ID.`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+    }
     case "resolve-delivery":
-      return gameView(
+      return gameSummary(
         await resolveUncertainDelivery(
           guild,
           g,
@@ -642,7 +738,7 @@ export async function executeEventGame(
         )
       );
     case "result":
-      return refresh(
+      return updateRooms(
         await eventGameService.result(guildId, id, number, actor, {
           outcome: (o.getString("outcome") ?? "WIN") as EventGameOutcome,
           winner: o.getString("winner"),
@@ -668,7 +764,7 @@ export async function executeEventGame(
         )
       );
     case "participants":
-      return gameView(
+      return gameSummary(
         await eventGameService.participants(
           guildId,
           id,
@@ -681,8 +777,26 @@ export async function executeEventGame(
           o.getString("reason")
         )
       );
-    case "view":
-      return gameView(g, await liveAvailability(guild, g));
+    case "view": {
+      const rows = await liveAvailability(guild, g);
+      const pages = summaryEmbeds(
+        "Event game details",
+        gameSummary(g) + "\n\n" + availabilityReport(g, rows)
+      );
+      // Explicit organiser view retains revision, attempts, audit and all evidence.
+      await i.editReply({
+        embeds: [pages[0]],
+        files: [
+          new AttachmentBuilder(Buffer.from(gameView(g, rows)), {
+            name: `game-${g.number}-diagnostics.txt`,
+          }),
+        ],
+        allowedMentions: { parse: [] },
+      });
+      for (const embed of pages.slice(1))
+        await i.followUp({ embeds: [embed], allowedMentions: { parse: [] } });
+      return null;
+    }
     default:
       throw new EventRequestError("Unknown event game command.");
   }

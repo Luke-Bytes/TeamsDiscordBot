@@ -343,8 +343,10 @@ The order of the classes discussed will roughly follow how game operation flows.
 
 ### /recover-game (emergency, organiser-only)
 
-Use `/recover-game` only when a match is still in progress but the bot lost
-its in-memory state after an unexpected process failure. Planned `/restart`
+Use `/recover-game` only for a normal Friendly War when the bot lost its
+in-memory state after an unexpected process failure. Event games are stored in
+the database; use `/event-game recover game:<number>` to refresh their saved
+announcements (see [standalone events](docs/events.md)). Planned `/restart`
 recovery uses a separate snapshot mechanism and should take priority.
 
 1. Set **phase** to `announced`, `teams` (teams picked, not started), or
@@ -369,8 +371,11 @@ Safety: recovery refuses to overwrite an active game, bypass an unresolved
 snapshot/DB cleanup, recover an already persisted game at the same scheduled
 time, or restore a period with game-end/MVP voting evidence. Confirmation
 rechecks Discord evidence, player stats and DB safety before installing state.
-The recovery does **not** resend announcements, alter Discord roles/VCs, restart
-timers/polls/drafts/feeds or reconstruct MVP votes and historical draft slots.
+Recovery resumes registered-player and current-team feed updates for the latest
+verified announcement, editing the original messages or recreating missing feeds.
+If the game-feed period cannot be verified, the feeds stay paused. Recovery does
+**not** resend announcements, alter Discord roles/VCs, restart timers/polls/drafts
+or reconstruct historical draft slots.
 Review `/team list` and `/game diagnostics` after recovery. A second
 unexpected crash will still lose this manually reconstructed in-memory state.
 

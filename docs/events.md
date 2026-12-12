@@ -8,7 +8,10 @@ Create a text channel such as `tournament-sign-ups` and a participant role. Add 
 
 ```json
 {
-  "channels": { "eventSignUps": "SIGN_UP_CHANNEL_ID", "eventCategory": "EVENT_CATEGORY_ID" },
+  "channels": {
+    "eventSignUps": "SIGN_UP_CHANNEL_ID",
+    "eventCategory": "EVENT_CATEGORY_ID"
+  },
   "roles": { "eventParticipantRole": "PARTICIPANT_ROLE_ID" }
 }
 ```
@@ -53,24 +56,24 @@ The team domain supports up to 16 teams per event. It is independent of Friendly
 
 ### Commands
 
-| Command | Options and purpose |
-| --- | --- |
-| `/event team create` | `name`, optional `capacity` (playing slots; 0 = unlimited) |
-| `/event team edit` | `team`, optional `name` and/or `capacity` |
-| `/event team captain` | `team`, `participant`, `playing:true` or `false` |
-| `/event team assign` | `team`, `participant` (one player or up to 50 space-separated IGNs, mentions or IDs) |
-| `/event team bulk-assign` | `team`, `players` (up to 50 IGNs, Discord mentions or IDs), optional `transfer` |
-| `/event team transfer` | destination `team`, `participant` |
-| `/event team remove` | `participant` |
-| `/event team delete` | `team` (must be empty) |
-| `/event team list` | Team memberships, captains, capacity and IDs, including historical events |
-| `/event team confirm` | Confirm manual teams or a draft awaiting confirmation |
-| `/event team sync` | Retry reconciliation; optional repair arguments below |
-| `/event draft start` | `format:Standard` or `Snake`, `order`, optional `questions` and `publish` |
-| `/event draft status` | Inspect saved progress and recover missing displays |
-| `/event draft cancel` | Cancel an unfinished draft, preserving teams and valid captains |
-| `/event vc start` | Move confirmed assigned players from team-picking VC to their own team VCs |
-| `/event vc end` | Move confirmed assigned players from their own team VCs back to team-picking VC |
+| Command                   | Options and purpose                                                                  |
+| ------------------------- | ------------------------------------------------------------------------------------ |
+| `/event team create`      | `name`, optional `capacity` (playing slots; 0 = unlimited)                           |
+| `/event team edit`        | `team`, optional `name` and/or `capacity`                                            |
+| `/event team captain`     | `team`, `participant`, `playing:true` or `false`                                     |
+| `/event team assign`      | `team`, `participant` (one player or up to 50 space-separated IGNs, mentions or IDs) |
+| `/event team bulk-assign` | `team`, `players` (up to 50 IGNs, Discord mentions or IDs), optional `transfer`      |
+| `/event team transfer`    | destination `team`, `participant`                                                    |
+| `/event team remove`      | `participant`                                                                        |
+| `/event team delete`      | `team` (must be empty)                                                               |
+| `/event team list`        | Team memberships, captains, capacity and IDs, including historical events            |
+| `/event team confirm`     | Confirm manual teams or a draft awaiting confirmation                                |
+| `/event team sync`        | Retry reconciliation; optional repair arguments below                                |
+| `/event draft start`      | `format:Standard` or `Snake`, `order`, optional `questions` and `publish`            |
+| `/event draft status`     | Inspect saved progress and recover missing displays                                  |
+| `/event draft cancel`     | Cancel an unfinished draft, preserving teams and valid captains                      |
+| `/event vc start`         | Move confirmed assigned players from team-picking VC to their own team VCs           |
+| `/event vc end`           | Move confirmed assigned players from their own team VCs back to team-picking VC      |
 
 ### Manual roster import
 
@@ -113,23 +116,24 @@ Example (use the actual scheduled date/time):
 - Optional colours use `red=`, `blue=`, `green=`, or `yellow=` before a side. Each explicit colour and each team may occur once. Use exact team IDs for ambiguous names or names containing `+`, `|` or `=`. Side IDs A–D are allocated from the supplied order; team-count formats are derived from the side composition (e.g. 2v2 means two event teams on each of two opposing sides, not four individual players). Team names and IDs are snapshotted; alliances never merge permanent rosters.
 - The bot sends one message per participating team's private text channel, mentioning only that team's role and seeding ✅. The bot needs Embed Links, Add Reactions, Read Message History and permission to mention the non-mentionable team roles (Mention Everyone); the existing ownership and exact private-channel permission checks must also pass. The bot never pings @everyone.
 - Players react with ✅ to indicate they can play, and remove their reaction if unavailable. Only confirmed signups with a playing membership in the receiving team count; non-playing captains, reserves, outsiders and bots do not. Players can react after a snapshot is closed, but this cannot change the recorded snapshot.
-- `/event-game registered` shows only players who registered by reacting with ✅, grouped by invited team, for the latest scheduled or in-progress game in the selected event. Specify `game:1` to inspect a particular game. Discord retrieval failures are explicitly unknown, not zero; closed registrations show the saved snapshot. Use `/event-game view game:1` for detailed eligibility and readiness information. Optional `players_needed` applies to every team; `side_players_needed` applies to combined allied-side availability. If both are provided, both conditions must hold.
+- `/event-game registered` shows only players who registered by reacting with ✅, as copyable Minecraft names (one per line), grouped by configured side or by invited team if sides are not yet set. Unselected teams remain separate. It defaults to the latest scheduled or in-progress game in the selected event. Specify `game:1` to inspect a particular game. Discord retrieval failures are explicitly unknown, not zero; closed registrations show the saved snapshot. Use `/event-game view game:1` for detailed eligibility and readiness information. Optional `players_needed` applies to every team; `side_players_needed` applies to combined allied-side availability. If both are provided, both conditions must hold.
+- `/event-game sides game:1 sides:red=eggs+meramii|blue=wized+banting` selects the sides and creates a private voice and text channel per side in the event category. Allied team roles, organisers and the bot have access (server administrators bypass Discord overwrites). Each team announcement links its own rooms. No players are moved automatically. Repeating the same command reuses saved rooms; `/event-game rooms game:1` retries setup or cleanup after a restart. Before changing sides, use `/event-game rooms game:1 clear:true` to delete the old rooms, including text history, then select the new sides. Recording a result deletes the temporary rooms; retry cleanup if it fails before finishing the event. Ambiguous creates require exact bot audit-log evidence (View Audit Log permission); they are never blindly repeated.
 - `/event-game close game:1` freezes eligibility and retrieves the reaction users. Verified teams remain frozen across retries; failed reads leave the state CLOSING. Retry close to fetch unverified teams, or use `accept_unknown:true` to explicitly finalise missing data. Finish publishing first unless accepting unknown results. Snapshot capture is a sequence of Discord reads, not a simultaneous server-wide reaction transaction. The database records the finalisation time separately.
-- If publication is partial, use `/event-game view game:1` to see PENDING (not sent), SENDING (uncertain POST), SENT (message saved, reaction pending), READY, or SKIPPED. `/event-game publish game:1` retries unsent posts and checkmark seeding without reposting saved messages. For SENDING, find the exact bot-authored announcement in the stored team channel and use `/event-game recover game:1 team:<ID> message:<message-ID>`; the message footer and author must match the game/team. If no exact message can be recovered, investigate the attempt token, then use `/event-game resolve-delivery game:1 team:<ID> attempt:<token> decision:retry|skip reason:<investigation>`. Retry only after verifying no message exists; a manual retry of an ambiguous POST always carries residual duplicate risk. The bot never automatically resends an uncertain POST. A skipped delivery is unknown for availability. Delivery is operator-recoverable after restart; it is not an automatic background job. If a stored role or channel ID has been replaced, an existing delivery will not silently target a new resource.
+- If publication is partial, use `/event-game view game:1` to see PENDING (not sent), SENDING (uncertain POST), SENT (message saved, reaction pending), READY, or SKIPPED. `/event-game publish game:1` retries unsent posts and checkmark seeding without reposting saved messages. For SENDING, find the exact bot-authored announcement in the stored team channel and use `/event-game recover game:1 team:<ID> message:<message-ID>`; the message ownership marker (URL or legacy footer) and author must match the game/team. If no exact message can be recovered, investigate the attempt token, then use `/event-game resolve-delivery game:1 team:<ID> attempt:<token> decision:retry|skip reason:<investigation>`. Retry only after verifying no message exists; a manual retry of an ambiguous POST always carries residual duplicate risk. The bot never automatically resends an uncertain POST. A skipped delivery is unknown for availability. Delivery is operator-recoverable after restart; it is not an automatic background job. Saved event games and their announcement message IDs survive restart, so live registration reads continue without `/recover-game`. Use `/event-game recover game:1` (omit team and message) to refresh existing saved announcements from the database without reposting or changing reactions. Deleted messages and their reactions cannot be reconstructed; failed refreshes are reported. Normal `/recover-game` is exclusively for Friendly Wars. If a stored role or channel ID has been replaced, an existing delivery will not silently target a new resource.
 
 ### Record a match
 
-| Command | Purpose |
-| --- | --- |
-| `/event-game start game:1` | Record actual start now (optional `actual_start` ISO time); no normal game or voice side effects. |
-| `/event-game result game:1 winner:red` | Record winning side; a start command is not required. |
-| `/event-game result game:2 placements:green\|red\|yellow\|blue` | Record known placements, with the first side winning. Use `+` for ties, e.g. `outcome:DRAW placements:red+blue\|green`. Explicit sparse ranks use `1=red\|3=green`. |
-| `/event-game result game:3 outcome:FORFEIT winner:red forfeits:blue` | Record forfeit, specifying forfeiting side(s) separated by `|`. |
-| `/event-game result game:4 outcome:CANCELLED` | Resolve a cancelled match; ABANDONED and VOID are also available. |
-| `/event-game cancel-availability game:4 reason:Game cancelled` | Cancel outstanding availability for a cancelled, abandoned or voided match. Previously closed snapshots remain intact. |
-| `/event-game classify game:1 type:PRACTICE revision:<current> reason:<reason>` | Correct classification before the event finishes. |
-| `/event-game result game:1 winner:blue revision:<current> reason:<reason>` | Explicit result correction. Read the current revision from view; stale competing changes are rejected. |
-| `/event-game participants game:1 team:eggs players:IGN1 IGN2 revision:<current>` | Record actual players for a particular playing team. See participation policy below. |
+| Command                                                                          | Purpose                                                                                                                                                             |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --- |
+| `/event-game start game:1`                                                       | Record actual start now (optional `actual_start` ISO time); no normal game or voice side effects.                                                                   |
+| `/event-game result game:1 winner:red`                                           | Record winning side; a start command is not required.                                                                                                               |
+| `/event-game result game:2 placements:green\|red\|yellow\|blue`                  | Record known placements, with the first side winning. Use `+` for ties, e.g. `outcome:DRAW placements:red+blue\|green`. Explicit sparse ranks use `1=red\|3=green`. |
+| `/event-game result game:3 outcome:FORFEIT winner:red forfeits:blue`             | Record forfeit, specifying forfeiting side(s) separated by `                                                                                                        | `.  |
+| `/event-game result game:4 outcome:CANCELLED`                                    | Resolve a cancelled match; ABANDONED and VOID are also available.                                                                                                   |
+| `/event-game cancel-availability game:4 reason:Game cancelled`                   | Cancel outstanding availability for a cancelled, abandoned or voided match. Previously closed snapshots remain intact.                                              |
+| `/event-game classify game:1 type:PRACTICE revision:<current> reason:<reason>`   | Correct classification before the event finishes.                                                                                                                   |
+| `/event-game result game:1 winner:blue revision:<current> reason:<reason>`       | Explicit result correction. Read the current revision from view; stale competing changes are rejected.                                                              |
+| `/event-game participants game:1 team:eggs players:IGN1 IGN2 revision:<current>` | Record actual players for a particular playing team. See participation policy below.                                                                                |
 
 Use `notes`, `actual_start` and `actual_end` on result when known. To correct an erroneously recorded actual time, set it to `unknown`. A result without actual timing never invents start/end from scheduled time or submission time. Winner-only results do not fabricate unknown placements; tied ranks use competition ranking. A result completes the match, not availability. A classification or result correction has previous/new data, actor, reason and timestamp in the saved audit log. Repeating the same result is idempotent. The bot attempts to refresh existing announcement embeds without another ping; the database remains authoritative if Discord edits fail.
 
@@ -141,7 +145,7 @@ Participation is UNRECORDED, PARTIAL (some teams recorded), or COMPLETE (every p
 
 ### Match history, analysis and completion
 
-`/event-game view game:1` shows the full match, sides, settings, delivery, availability, result, actual players and revision. `/event-game history` shows recent records; use the displayed `before:<number>` cursor for stable pagination. `/event-game stats` defaults to official completed competitive games; specify `type:PRACTICE` or `type:BOTH`. History and export default to both classifications. All three support optional `team` (stable historical ID or unambiguous historical/current name), `map`, `format` and `status` filters. Team filters select matches involving the team, retaining all their opposing teams.
+`/event-game view game:1` shows a readable match summary and availability. Its diagnostics attachment contains the full delivery records, actual players, revision and audit evidence needed for recovery and corrections. `/event-game history` shows recent records; use the displayed `before:<number>` cursor for stable pagination. `/event-game stats` defaults to official completed competitive games; specify `type:PRACTICE` or `type:BOTH`. History and export default to both classifications. All three support optional `team` (stable historical ID or unambiguous historical/current name), `map`, `format` and `status` filters. Team filters select matches involving the team, retaining all their opposing teams.
 
 One match counts once, even with several teams on a side. Each constituent winning team receives one win appearance. A forfeit is a competitive win for the winning side and loss for the other sides. A draw with no placements counts all sides as drawn; when placements are provided, only tied-first sides are drawn, known lower sides lose, and unknown lower-side outcomes are not fabricated. Win rates use known wins/losses/draws; average placement uses only explicitly recorded ranks. Cancelled, abandoned and voided matches are excluded from ordinary competitive statistics. Actual durations require both actual timestamps. Player statistics include only complete actual participant records and show coverage. No Elo, automatic tournament points, brackets or tie-break rules are introduced.
 

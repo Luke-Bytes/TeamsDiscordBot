@@ -1,5 +1,8 @@
 import "dotenv/config";
-import { startEventDiscordSync, syncReturningEventMember } from "./logic/EventDiscordSync";
+import {
+  startEventDiscordSync,
+  syncReturningEventMember,
+} from "./logic/EventDiscordSync";
 import { Client, GatewayIntentBits, Partials } from "discord.js";
 import { CommandHandler } from "./commands/CommandHandler";
 import { MessageHandler } from "./interactions/MessageHandler";
@@ -17,12 +20,20 @@ import { prismaClient } from "./database/prismaClient";
 import { MatchCleanupState } from "@prisma/client";
 import { MatchRecoveryGate } from "./logic/MatchRecoveryGate";
 import { GameInstance } from "./database/GameInstance";
-import { GameRecoveryCoordinator, GameSnapshotStore, recoverPendingGame, GameSnapshot } from "./logic/ActiveGameRecovery";
+import {
+  GameRecoveryCoordinator,
+  GameSnapshotStore,
+  recoverPendingGame,
+  GameSnapshot,
+} from "./logic/ActiveGameRecovery";
 import { DiscordUtil } from "./util/DiscordUtil";
 import { Message, TextChannel } from "discord.js";
 import { discordErrorCode } from "./util/DiscordFailures";
 import { attachDiscordRateLimitLogging } from "./util/DiscordRateLimitLog";
-import { getEventPickingOwnership, isEventDraftMessage } from "./logic/EventPickingOwnership";
+import {
+  getEventPickingOwnership,
+  isEventDraftMessage,
+} from "./logic/EventPickingOwnership";
 import { registerEventDraftMessageAdapter } from "./commands/EventDraftCommands";
 import { recoverEventDraftDisplay } from "./commands/EventDraftPresentation";
 
@@ -117,25 +128,40 @@ export class TeamsBot {
     let timeout: NodeJS.Timeout | undefined;
     try {
       const operation = async () => {
-        const channel = await this.client.channels.fetch(ref.channelId, { force: true });
-        if (!channel || !("messages" in channel)) throw new Error("Original message channel unavailable");
-        return (channel as TextChannel).messages.fetch({ message: ref.id, force: true }) as Promise<Message<boolean>>;
+        const channel = await this.client.channels.fetch(ref.channelId, {
+          force: true,
+        });
+        if (!channel || !("messages" in channel))
+          throw new Error("Original message channel unavailable");
+        return (channel as TextChannel).messages.fetch({
+          message: ref.id,
+          force: true,
+        }) as Promise<Message<boolean>>;
       };
       const message = await Promise.race([
         operation(),
         new Promise<never>((_, reject) => {
-          timeout = setTimeout(() => reject(new Error("Discord message fetch timed out")), timeoutMs);
+          timeout = setTimeout(
+            () => reject(new Error("Discord message fetch timed out")),
+            timeoutMs
+          );
         }),
       ]);
-      if (!message || isEventDraftMessage(message)) throw new Error("Original normal-game message could not be verified");
+      if (!message || isEventDraftMessage(message))
+        throw new Error("Original normal-game message could not be verified");
       return { status: "found", message };
     } catch (error) {
       const code = discordErrorCode(error);
       if (code === 10008 || code === 10003) {
-        console.info(`[game-recovery] Original Discord resource missing channel=${ref.channelId} id=${ref.id} code=${code}`);
+        console.info(
+          `[game-recovery] Original Discord resource missing channel=${ref.channelId} id=${ref.id} code=${code}`
+        );
         return { status: "missing" };
       }
-      console.warn(`[game-recovery] Original Discord message not verified channel=${ref.channelId} id=${ref.id}`, error);
+      console.warn(
+        `[game-recovery] Original Discord message not verified channel=${ref.channelId} id=${ref.id}`,
+        error
+      );
       return { status: "unverified" };
     } finally {
       if (timeout) clearTimeout(timeout);
@@ -156,28 +182,55 @@ export class TeamsBot {
       // Re-fetch only; these requests must not recreate announcements, pings or roles.
       const refs = snapshot.workflows;
       const game = GameInstance.getInstance();
-      const restoreReference = async (label: string, ref: { id: string; channelId: string } | null) => {
+      const restoreReference = async (
+        label: string,
+        ref: { id: string; channelId: string } | null
+      ) => {
         const result = await this.fetchRecoveryMessage(ref);
         if (result.status === "found") return result.message;
         if (result.status === "unverified" && ref) {
-          game.recoveryPausedWorkflows.push(`${label} could not be verified; organiser review required (message ${ref.id} in channel ${ref.channelId})`);
+          game.recoveryPausedWorkflows.push(
+            `${label} could not be verified; organiser review required (message ${ref.id} in channel ${ref.channelId})`
+          );
         }
         return undefined;
       };
-      const announcement = await restoreReference("Announcement", refs.announcementMessage);
-      if (announcement) this.commandHandler.announcementCommand.attachRecoveredAnnouncementMessage(announcement);
-      game.announcementPingMessage = await restoreReference("Announcement ping", refs.announcementPingMessage);
-      game.announcementPreviewMessage = await restoreReference("Announcement preview", refs.announcementPreviewMessage);
+      const announcement = await restoreReference(
+        "Announcement",
+        refs.announcementMessage
+      );
+      if (announcement)
+        this.commandHandler.announcementCommand.attachRecoveredAnnouncementMessage(
+          announcement
+        );
+      game.announcementPingMessage = await restoreReference(
+        "Announcement ping",
+        refs.announcementPingMessage
+      );
+      game.announcementPreviewMessage = await restoreReference(
+        "Announcement preview",
+        refs.announcementPreviewMessage
+      );
       const total = game.getRegisteredPlayerCount();
-      console.info(`[game-recovery] Restored game=${snapshot.gameId} players=${total}; paused=${game.recoveryPausedWorkflows.join("; ")}`);
+      console.info(
+        `[game-recovery] Restored game=${snapshot.gameId} players=${total}; paused=${game.recoveryPausedWorkflows.join("; ")}`
+      );
       GameRecoveryCoordinator.finishStartup(null);
-      await DiscordUtil.sendMessage("gameFeed",
+      await DiscordUtil.sendMessage(
+        "gameFeed",
         `Active game recovered after restart: ${total} registered players, original time and teams retained. Automatic timers, votes and unfinished sessions are paused for organiser review. Use /team list to inspect.`
-      ).catch((error) => console.warn("[game-recovery] Could not send recovery notice", error));
+      ).catch((error) =>
+        console.warn("[game-recovery] Could not send recovery notice", error)
+      );
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
-      GameRecoveryCoordinator.finishStartup(`Active-game recovery requires operator intervention: ${reason}`);
-      console.error("[game-recovery] Startup blocked; pending snapshot retained", reason);
+      GameRecoveryCoordinator.finishStartup(
+        `Active-game recovery requires operator intervention: ${reason}`
+      );
+      console.error(
+        "[game-recovery] Startup blocked; pending snapshot retained",
+        reason
+      );
     }
   }
 
@@ -206,18 +259,32 @@ export class TeamsBot {
         // Validate the durable claim before releasing the normal startup gate.
         // Failure is not a global game blockade: picking itself rechecks and fails closed.
         try {
-          const owner = await getEventPickingOwnership(Channels.teamPicking.guild.id);
+          const owner = await getEventPickingOwnership(
+            Channels.teamPicking.guild.id
+          );
           if (owner) {
-            console.info(`[events] Restored persisted event draft run=${owner.draft.runId} status=${owner.draft.status}`);
-            await recoverEventDraftDisplay(this.client, Channels.teamPicking.guild.id);
+            console.info(
+              `[events] Restored persisted event draft run=${owner.draft.runId} status=${owner.draft.status}`
+            );
+            await recoverEventDraftDisplay(
+              this.client,
+              Channels.teamPicking.guild.id
+            );
           }
         } catch {
-          console.warn("[events] Event draft ownership could not be verified; picking will require a successful database check.");
+          console.warn(
+            "[events] Event draft ownership could not be verified; picking will require a successful database check."
+          );
         }
         await this.restorePendingActiveGame();
       } catch (error) {
-        console.error("[game-recovery] Cannot initialise configured Discord channels", error);
-        GameRecoveryCoordinator.finishStartup("Discord channel initialisation failed; active game recovery is blocked");
+        console.error(
+          "[game-recovery] Cannot initialise configured Discord channels",
+          error
+        );
+        GameRecoveryCoordinator.finishStartup(
+          "Discord channel initialisation failed; active game recovery is blocked"
+        );
       }
       this.commandHandler.loadCommands();
       await this.commandHandler.registerCommands();
@@ -255,15 +322,23 @@ export class TeamsBot {
       try {
         await syncReturningEventMember(this.client, member.guild.id, member.id);
       } catch {
-        console.warn(`[events] Returning-member role sync pending guild=${member.guild.id}`);
+        console.warn(
+          `[events] Returning-member role sync pending guild=${member.guild.id}`
+        );
       }
     });
 
     this.client.on("guildMemberRemove", async (member) => {
       try {
-        await this.commandHandler.teamCommand.handleGuildDeparture(member.id, member.guild.id);
+        await this.commandHandler.teamCommand.handleGuildDeparture(
+          member.id,
+          member.guild.id
+        );
       } catch (error) {
-        console.error(`Guild departure handling failed guild=${member.guild.id} member=${member.id}`, error);
+        console.error(
+          `Guild departure handling failed guild=${member.guild.id} member=${member.id}`,
+          error
+        );
       }
     });
 
@@ -277,60 +352,67 @@ export class TeamsBot {
       const done = GameRecoveryCoordinator.enterOperation();
       if (!done) return;
       try {
-      if (!msg.guild) {
-        const awaitingCaptainPlan =
-          this.commandHandler.gameCommand.isAwaitingCaptainPlan(msg.author.id);
-        if (awaitingCaptainPlan) {
-          try {
-            const handled = await this.commandHandler.gameCommand.handleDM(msg);
-            if (handled) {
-              return;
+        if (!msg.guild) {
+          const awaitingCaptainPlan =
+            this.commandHandler.gameCommand.isAwaitingCaptainPlan(
+              msg.author.id
+            );
+          if (awaitingCaptainPlan) {
+            try {
+              const handled =
+                await this.commandHandler.gameCommand.handleDM(msg);
+              if (handled) {
+                return;
+              }
+            } catch (e) {
+              console.log(`Failed to create message: ${e}`);
             }
-          } catch (e) {
-            console.log(`Failed to create message: ${e}`);
+          }
+          return;
+        }
+
+        if (
+          PermissionsUtil.isDebugEnabled() &&
+          msg.guild?.id !== PermissionsUtil.config.dev.guildId
+        ) {
+          return;
+        }
+        // Event-owned shared-channel messages bypass all normal message handlers.
+        try {
+          if (
+            await this.commandHandler.teamCommand.routeEventPickingMessage(msg)
+          )
+            return;
+        } catch (error) {
+          console.error("Event picking message handling failed", error);
+          return;
+        }
+        // Consume explicit Navi mentions before community votes or draft picks.
+        // The outer recovery operation remains held until the AI reply settles.
+        try {
+          if (await this.mentionHandler.handle(msg)) return;
+        } catch {
+          // No question text or provider error details in logs, and never feed a
+          // failed Navi invocation into a game-input workflow.
+          console.warn("ai.mention outcome=handler_failed");
+          return;
+        }
+        if (msg.content.length > 1900) return;
+        const handledTierListMessage =
+          this.commandHandler.tierListCommand.handleMessage(msg);
+        if (handledTierListMessage) {
+          return;
+        }
+        if (this.commandHandler.teamCommand.teamPickingSession) {
+          try {
+            await this.commandHandler.teamCommand.handleTeamPickingMessage(
+              msg,
+              true
+            );
+          } catch (error) {
+            console.error("Team picking message handling failed: ", error);
           }
         }
-        return;
-      }
-
-      if (
-        PermissionsUtil.isDebugEnabled() &&
-        msg.guild?.id !== PermissionsUtil.config.dev.guildId
-      ) {
-        return;
-      }
-      // Event-owned shared-channel messages bypass all normal message handlers.
-      try {
-        if (await this.commandHandler.teamCommand.routeEventPickingMessage(msg)) return;
-      } catch (error) {
-        console.error("Event picking message handling failed", error);
-        return;
-      }
-      // Consume explicit Navi mentions before community votes or draft picks.
-      // The outer recovery operation remains held until the AI reply settles.
-      try {
-        if (await this.mentionHandler.handle(msg)) return;
-      } catch {
-        // No question text or provider error details in logs, and never feed a
-        // failed Navi invocation into a game-input workflow.
-        console.warn("ai.mention outcome=handler_failed");
-        return;
-      }
-      if (msg.content.length > 1900) return;
-      const handledTierListMessage =
-        this.commandHandler.tierListCommand.handleMessage(msg);
-      if (handledTierListMessage) {
-        return;
-      }
-      if (this.commandHandler.teamCommand.teamPickingSession) {
-        try {
-          await this.commandHandler.teamCommand.handleTeamPickingMessage(
-            msg, true
-          );
-        } catch (error) {
-          console.error("Team picking message handling failed: ", error);
-        }
-      }
       } finally {
         done();
       }

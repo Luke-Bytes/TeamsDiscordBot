@@ -68,7 +68,10 @@ export function truncateString(str: string, maxLength: number): string {
 }
 
 /** Bound a Discord player list without splitting entries or hiding truncation. */
-export function formatBoundedPlayerList(entries: string[], limit = 1024): string {
+export function formatBoundedPlayerList(
+  entries: string[],
+  limit = 1024
+): string {
   const complete = entries.join("\n");
   if (complete.length <= limit) return complete;
 
@@ -78,7 +81,10 @@ export function formatBoundedPlayerList(entries: string[], limit = 1024): string
     if ([...visible, entry, marker].join("\n").length > limit) break;
     visible.push(entry);
   }
-  return [...visible, `... (${entries.length - visible.length} more players omitted)`].join("\n");
+  return [
+    ...visible,
+    `... (${entries.length - visible.length} more players omitted)`,
+  ].join("\n");
 }
 
 //export async function updateRoles(

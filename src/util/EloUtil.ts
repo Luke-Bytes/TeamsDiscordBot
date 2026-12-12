@@ -111,7 +111,8 @@ export const EloUtil = {
     isWin: boolean,
     winStreakOverride?: number
   ): number {
-    return this.getEloChangeBreakdown(game, player, isWin, winStreakOverride).finalChange;
+    return this.getEloChangeBreakdown(game, player, isWin, winStreakOverride)
+      .finalChange;
   },
 
   getEloChangeBreakdown(

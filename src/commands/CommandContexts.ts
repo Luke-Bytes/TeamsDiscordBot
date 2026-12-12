@@ -6,16 +6,50 @@ import type { Command } from "./CommandInterface";
 // membership, channel, role, or live-game boundaries; they are not permission grants.
 const GUILD_ONLY_COMMANDS = new Set([
   // Organiser and developer operations.
-  "announce", "captain", "cleanup", "debug-scenario", "event", "event-game", "fix-game",
-  "massregister", "modcheck", "performance", "player", "punish", "recover-game",
-  "restart", "role", "scripts", "season-recap", "test", "tierlist", "title",
-  "username", "verify", "winner",
+  "announce",
+  "captain",
+  "cleanup",
+  "debug-scenario",
+  "event",
+  "event-game",
+  "fix-game",
+  "massregister",
+  "modcheck",
+  "performance",
+  "player",
+  "punish",
+  "recover-game",
+  "restart",
+  "role",
+  "scripts",
+  "season-recap",
+  "test",
+  "tierlist",
+  "title",
+  "username",
+  "verify",
+  "winner",
   // Live game, event, channel, and role interactions.
-  "captainnominate", "class", "forfeit", "game", "missing", "mvp", "need",
-  "nickname", "plan", "register", "registered", "sign", "spectate", "team",
-  "teamless", "unregister", "vc",
+  "captainnominate",
+  "class",
+  "forfeit",
+  "game",
+  "missing",
+  "mvp",
+  "need",
+  "nickname",
+  "plan",
+  "register",
+  "registered",
+  "sign",
+  "spectate",
+  "team",
+  "teamless",
+  "unregister",
+  "vc",
   // Community-sensitive account associations and disciplinary records.
-  "igns", "punished",
+  "igns",
+  "punished",
 ]);
 
 export function isGuildOnlyCommand(name: string): boolean {
@@ -25,8 +59,10 @@ export function isGuildOnlyCommand(name: string): boolean {
 export function isBotDirectMessage(
   interaction: Pick<ChatInputCommandInteraction, "context" | "channel">
 ): boolean {
-  return interaction.context === InteractionContextType.BotDM ||
-    interaction.channel?.type === ChannelType.DM;
+  return (
+    interaction.context === InteractionContextType.BotDM ||
+    interaction.channel?.type === ChannelType.DM
+  );
 }
 
 export function serializeCommand(command: Command, guildScoped: boolean) {

@@ -163,9 +163,22 @@ test("MVP confirmations reflect effective rating without discarding votes", asyn
       await cmd.execute(interaction);
       const reply = interaction.replies.find((r) => r.type === "reply");
       const unrated = Object.values(flags).some(Boolean);
-      assert(String(reply?.payload?.content).endsWith(unrated ? "Thanks for voting 🙂" : "You'll receive +1 Elo for voting 🙂"), "Correct rating-aware confirmation");
-      assert(game.hasVotedMvp("V1") && game.mvpVotes.RED.T1 === 1, "Vote retained");
-      assert(!reply?.payload?.flags, "Confirmation remains public for recovery");
+      assert(
+        String(reply?.payload?.content).endsWith(
+          unrated
+            ? "Thanks for voting 🙂"
+            : "You'll receive +1 Elo for voting 🙂"
+        ),
+        "Correct rating-aware confirmation"
+      );
+      assert(
+        game.hasVotedMvp("V1") && game.mvpVotes.RED.T1 === 1,
+        "Vote retained"
+      );
+      assert(
+        !reply?.payload?.flags,
+        "Confirmation remains public for recovery"
+      );
     } finally {
       game.reset();
     }

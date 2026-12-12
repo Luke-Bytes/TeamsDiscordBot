@@ -76,12 +76,26 @@ export class CurrentGameManager {
     game.reset();
   }
 
-  public static async cancelCurrentGame(guild: Guild, token = this.getCurrentGame().getLifecycleToken(), automatic = false, expectedDeadline?: number): Promise<boolean> {
+  public static async cancelCurrentGame(
+    guild: Guild,
+    token = this.getCurrentGame().getLifecycleToken(),
+    automatic = false,
+    expectedDeadline?: number
+  ): Promise<boolean> {
     const cancel = async () => {
       const game = this.getCurrentGame();
-      if (game.getLifecycleToken() !== token || game.isFinished || game.getGameStartStatus() !== "idle" || game.isRestarting ||
-          (automatic && (!game.announced || !game.shouldAutoCancelForLowRegistration() ||
-            (expectedDeadline !== undefined && game.startTime?.getTime() !== expectedDeadline + 15 * 60_000)))) return false;
+      if (
+        game.getLifecycleToken() !== token ||
+        game.isFinished ||
+        game.getGameStartStatus() !== "idle" ||
+        game.isRestarting ||
+        (automatic &&
+          (!game.announced ||
+            !game.shouldAutoCancelForLowRegistration() ||
+            (expectedDeadline !== undefined &&
+              game.startTime?.getTime() !== expectedDeadline + 15 * 60_000)))
+      )
+        return false;
       const registered = game.getRegisteredPlayerCount();
       await this.cancelCurrentGameLocked(guild);
       if (automatic) {
@@ -91,7 +105,9 @@ export class CurrentGameManager {
       }
       return true;
     };
-    return TeamCommand.instance ? TeamCommand.instance.runRosterOperation(cancel) : cancel();
+    return TeamCommand.instance
+      ? TeamCommand.instance.runRosterOperation(cancel)
+      : cancel();
   }
 
   private static async cancelCurrentGameLocked(guild: Guild) {
@@ -112,7 +128,14 @@ export class CurrentGameManager {
     const chatChannelIds = [config.channels.gameFeed];
     gameFeed.removeAllFeedMessages();
     try {
-      await DiscordUtil.cleanUpAllChannelMessages(guild, await normalPickingCleanupChannels(guild.id, chatChannelIds, config.channels.teamPickingChat));
+      await DiscordUtil.cleanUpAllChannelMessages(
+        guild,
+        await normalPickingCleanupChannels(
+          guild.id,
+          chatChannelIds,
+          config.channels.teamPickingChat
+        )
+      );
     } catch (error) {
       console.error("Failed to clean up messages:", error);
     }
@@ -122,7 +145,14 @@ export class CurrentGameManager {
       game.announcementPreviewMessage,
     ]) {
       if (typeof message?.delete === "function") {
-        await message.delete().catch((error) => console.warn("Failed to delete cancelled announcement message:", error));
+        await message
+          .delete()
+          .catch((error) =>
+            console.warn(
+              "Failed to delete cancelled announcement message:",
+              error
+            )
+          );
       }
     }
     game.announcementPingMessage = undefined;
@@ -149,15 +179,26 @@ export class CurrentGameManager {
       const sendClassBanWarning = async () => {
         const done = GameRecoveryCoordinator.enterOperation();
         if (!done) {
-          GameRecoveryCoordinator.deferUntilCaptureAborts(() => { void sendClassBanWarning(); });
+          GameRecoveryCoordinator.deferUntilCaptureAborts(() => {
+            void sendClassBanWarning();
+          });
           return;
         }
         try {
-          if (game.getLifecycleToken() !== token || game.startTime?.getTime() !== deadline) return;
-          await this.sendClassBanReminders(game, seconds === 60 ? "60s" : "30s");
+          if (
+            game.getLifecycleToken() !== token ||
+            game.startTime?.getTime() !== deadline
+          )
+            return;
+          await this.sendClassBanReminders(
+            game,
+            seconds === 60 ? "60s" : "30s"
+          );
         } catch (e) {
           console.error("Error sending class ban reminders:", e);
-        } finally { done(); }
+        } finally {
+          done();
+        }
       };
       return setTimeout(sendClassBanWarning, delay);
     };
@@ -168,7 +209,9 @@ export class CurrentGameManager {
       const enforceClassBan = async () => {
         const done = GameRecoveryCoordinator.enterOperation();
         if (!done) {
-          GameRecoveryCoordinator.deferUntilCaptureAborts(() => { void enforceClassBan(); });
+          GameRecoveryCoordinator.deferUntilCaptureAborts(() => {
+            void enforceClassBan();
+          });
           return;
         }
         try {
@@ -176,9 +219,14 @@ export class CurrentGameManager {
           await CurrentGameManager.enforceClassBanDeadline(token);
         } catch (e) {
           console.error("Error enforcing class ban deadline:", e);
-        } finally { done(); }
+        } finally {
+          done();
+        }
       };
-      this.classBanDeadlineTimeout = setTimeout(enforceClassBan, game.startTime.getTime() - now);
+      this.classBanDeadlineTimeout = setTimeout(
+        enforceClassBan,
+        game.startTime.getTime() - now
+      );
     }
   }
 
@@ -205,13 +253,18 @@ export class CurrentGameManager {
       if (game.isCaptainBanLocked(id) || game.hasCaptainReachedBanLimit(id)) {
         continue;
       }
-      const remaining = game.getPerCaptainBanLimit() - game.getCaptainBanCount(id);
-      const action = remaining === 1 ? "your class ban" : `your ${remaining} remaining class bans`;
-      const prompt = phase === "draft"
-        ? `🚫 **Class bans are open!** <@${id}>, use \`/class ban <class>\` to choose ${action} during team picking. Don't leave it until the game starts!`
-        : phase === "30s"
-          ? `⏰ **30 seconds left to ban a class!** <@${id}>, use \`/class ban <class>\` to choose ${action} now.`
-          : `${phase === "60s" ? "⏳ **Last-minute reminder (1 minute left):**" : "🚫 **Class ban reminder:**"} <@${id}>, use \`/class ban <class>\` to choose ${action} before the game starts.`;
+      const remaining =
+        game.getPerCaptainBanLimit() - game.getCaptainBanCount(id);
+      const action =
+        remaining === 1
+          ? "your class ban"
+          : `your ${remaining} remaining class bans`;
+      const prompt =
+        phase === "draft"
+          ? `🚫 **Class bans are open!** <@${id}>, use \`/class ban <class>\` to choose ${action} during team picking. Don't leave it until the game starts!`
+          : phase === "30s"
+            ? `⏰ **30 seconds left to ban a class!** <@${id}>, use \`/class ban <class>\` to choose ${action} now.`
+            : `${phase === "60s" ? "⏳ **Last-minute reminder (1 minute left):**" : "🚫 **Class ban reminder:**"} <@${id}>, use \`/class ban <class>\` to choose ${action} before the game starts.`;
       await DiscordUtil.sendMessage(
         team === Team.RED ? "redTeamChat" : "blueTeamChat",
         {
@@ -237,9 +290,16 @@ export class CurrentGameManager {
     }
   }
 
-  public static async enforceClassBanDeadline(ownerToken?: string): Promise<void> {
+  public static async enforceClassBanDeadline(
+    ownerToken?: string
+  ): Promise<void> {
     const game = this.getCurrentGame();
-    if (ownerToken && (game.getLifecycleToken() !== ownerToken || GameRecoveryCoordinator.isFrozen())) return;
+    if (
+      ownerToken &&
+      (game.getLifecycleToken() !== ownerToken ||
+        GameRecoveryCoordinator.isFrozen())
+    )
+      return;
     const redCaptain = game.getCaptainOfTeam("RED");
     const blueCaptain = game.getCaptainOfTeam("BLUE");
     const perCapLimit = game.getPerCaptainBanLimit();
@@ -322,7 +382,11 @@ export class CurrentGameManager {
       await DiscordUtil.sendMessage("gameFeed", { embeds: [lockedEmbed] });
       await DiscordUtil.sendMessage("redTeamChat", { embeds: [lockedEmbed] });
       await DiscordUtil.sendMessage("blueTeamChat", { embeds: [lockedEmbed] });
-      if (!ownerToken || (game.getLifecycleToken() === ownerToken && !GameRecoveryCoordinator.isFrozen())) {
+      if (
+        !ownerToken ||
+        (game.getLifecycleToken() === ownerToken &&
+          !GameRecoveryCoordinator.isFrozen())
+      ) {
         game.markClassBansAnnounced();
       }
     }
@@ -343,58 +407,117 @@ export class CurrentGameManager {
       const remindCaptains = async () => {
         const done = GameRecoveryCoordinator.enterOperation();
         if (!done) {
-          GameRecoveryCoordinator.deferUntilCaptureAborts(() => { void remindCaptains(); });
+          GameRecoveryCoordinator.deferUntilCaptureAborts(() => {
+            void remindCaptains();
+          });
           return;
         }
         try {
-          if (game.getLifecycleToken() !== token || !game.announced ||
-              game.getGameStartStatus() !== "idle" || game.isFinished) return;
+          if (
+            game.getLifecycleToken() !== token ||
+            !game.announced ||
+            game.getGameStartStatus() !== "idle" ||
+            game.isFinished
+          )
+            return;
           const redCap = game.getCaptainOfTeam("RED");
           const blueCap = game.getCaptainOfTeam("BLUE");
           const haveBoth = !!redCap && !!blueCap;
-          if (haveBoth || game.scenarios.automationBlock("captains") || game.scenarios.automationBlock("draft")) return;
+          if (
+            haveBoth ||
+            game.scenarios.automationBlock("captains") ||
+            game.scenarios.automationBlock("draft")
+          )
+            return;
           await DiscordUtil.sendMessage(
             "gameFeed",
             "**Reminder**: Captains are still needed. If not set in time then two will be chosen at random."
           );
         } catch (e) {
           console.error("Error sending captain reminder:", e);
-        } finally { done(); }
+        } finally {
+          done();
+        }
       };
-      this.captainReminderTimeout = setTimeout(remindCaptains, reminderTime.getTime() - now);
+      this.captainReminderTimeout = setTimeout(
+        remindCaptains,
+        reminderTime.getTime() - now
+      );
     }
 
-    if (enforceTime.getTime() > now && !(this.lastAttendanceRun?.token === token && this.lastAttendanceRun.at === enforceTime.getTime())) {
+    if (
+      enforceTime.getTime() > now &&
+      !(
+        this.lastAttendanceRun?.token === token &&
+        this.lastAttendanceRun.at === enforceTime.getTime()
+      )
+    ) {
       this.attendanceDeadline = { token, at: enforceTime.getTime() };
       const autoSelectCaptains = async () => {
         const done = GameRecoveryCoordinator.enterOperation();
         if (!done) {
-          GameRecoveryCoordinator.deferUntilCaptureAborts(() => { void autoSelectCaptains(); });
+          GameRecoveryCoordinator.deferUntilCaptureAborts(() => {
+            void autoSelectCaptains();
+          });
           return;
         }
         try {
-          if (this.getCurrentGame() !== game || game.getLifecycleToken() !== token ||
-              !game.announced || game.getGameStartStatus() !== "idle" || game.isFinished) return;
-          if (this.attendanceDeadline?.token !== token || this.attendanceDeadline.at !== enforceTime.getTime()) return;
+          if (
+            this.getCurrentGame() !== game ||
+            game.getLifecycleToken() !== token ||
+            !game.announced ||
+            game.getGameStartStatus() !== "idle" ||
+            game.isFinished
+          )
+            return;
+          if (
+            this.attendanceDeadline?.token !== token ||
+            this.attendanceDeadline.at !== enforceTime.getTime()
+          )
+            return;
           this.lastAttendanceRun = { token, at: enforceTime.getTime() };
-          if (await this.cancelForLowRegistrationAtAutomaticStart(guild, token, enforceTime.getTime())) {
+          if (
+            await this.cancelForLowRegistrationAtAutomaticStart(
+              guild,
+              token,
+              enforceTime.getTime()
+            )
+          ) {
             return;
           }
 
-          if (game.getLifecycleToken() !== token || !game.announced ||
-              game.getGameStartStatus() !== "idle" || game.startTime?.getTime() !== enforceTime.getTime() + 15 * 60_000) return;
+          if (
+            game.getLifecycleToken() !== token ||
+            !game.announced ||
+            game.getGameStartStatus() !== "idle" ||
+            game.startTime?.getTime() !== enforceTime.getTime() + 15 * 60_000
+          )
+            return;
           const captainBlock = game.scenarios.automationBlock("captains");
           const draftBlock = game.scenarios.automationBlock("draft");
-          if (captainBlock || (draftBlock && game.scenarios.definition?.capabilities.teams)) {
+          if (
+            captainBlock ||
+            (draftBlock && game.scenarios.definition?.capabilities.teams)
+          ) {
             // Scenario-owned preparation is normal, not a failure. Its stage
             // reports unmet prerequisites itself.
-            if (game.scenarios.phase === "needs_review" || !game.scenarios.definition?.capabilities.teams)
-              await DiscordUtil.sendMessage("gameFeed", `⚠️ Automatic captain/draft preparation paused: ${captainBlock ?? draftBlock} Organisers should review the scenario.`);
+            if (
+              game.scenarios.phase === "needs_review" ||
+              !game.scenarios.definition?.capabilities.teams
+            )
+              await DiscordUtil.sendMessage(
+                "gameFeed",
+                `⚠️ Automatic captain/draft preparation paused: ${captainBlock ?? draftBlock} Organisers should review the scenario.`
+              );
             return;
           }
           // A scenario-owned draft may still use ordinary captain selection,
           // but must launch its own draft entry point instead of a snake draft.
-          if (draftBlock && game.getCaptainOfTeam("RED") && game.getCaptainOfTeam("BLUE")) {
+          if (
+            draftBlock &&
+            game.getCaptainOfTeam("RED") &&
+            game.getCaptainOfTeam("BLUE")
+          ) {
             await this.attemptAutoStartDraft(guild);
             return;
           }
@@ -409,8 +532,11 @@ export class CurrentGameManager {
           const teamCommand = TeamCommand.instance;
           const result = teamCommand
             ? await teamCommand.runRosterOperation(() =>
-                game.getLifecycleToken() === token && game.startTime?.getTime() === enforceTime.getTime() + 15 * 60_000
-                  ? AutoCaptainSelector.randomiseCaptains(guild, false) : Promise.resolve(undefined)
+                game.getLifecycleToken() === token &&
+                game.startTime?.getTime() ===
+                  enforceTime.getTime() + 15 * 60_000
+                  ? AutoCaptainSelector.randomiseCaptains(guild, false)
+                  : Promise.resolve(undefined)
               )
             : await AutoCaptainSelector.randomiseCaptains(guild, false);
           if (!result || game.getLifecycleToken() !== token) return;
@@ -422,25 +548,44 @@ export class CurrentGameManager {
             "gameFeed",
             `**Captains have been auto-selected:**\n🔵 Blue: **${escapeIgn(result.blue.ignUsed ?? "Unknown")}**\n🔴 Red: **${escapeIgn(result.red.ignUsed ?? "Unknown")}**`
           );
-          if (game.getLifecycleToken() === token) await this.attemptAutoStartDraft(guild);
+          if (game.getLifecycleToken() === token)
+            await this.attemptAutoStartDraft(guild);
         } catch (e) {
           console.error("Error enforcing auto-captain selection:", e);
-        } finally { done(); }
+        } finally {
+          done();
+        }
       };
-      this.captainEnforceTimeout = setTimeout(autoSelectCaptains, enforceTime.getTime() - now);
+      this.captainEnforceTimeout = setTimeout(
+        autoSelectCaptains,
+        enforceTime.getTime() - now
+      );
     }
     // Arm attendance enforcement before any scenario stage at the same deadline.
     game.scenarios.syncTriggerSchedule(now, guild);
   }
 
-  private static async cancelForLowRegistrationAtAutomaticStart(guild: Guild, token: string, at: number): Promise<boolean> {
+  private static async cancelForLowRegistrationAtAutomaticStart(
+    guild: Guild,
+    token: string,
+    at: number
+  ): Promise<boolean> {
     const game = this.getCurrentGame();
-    if (game.getLifecycleToken() !== token || !game.announced || !game.shouldAutoCancelForLowRegistration()) return false;
+    if (
+      game.getLifecycleToken() !== token ||
+      !game.announced ||
+      !game.shouldAutoCancelForLowRegistration()
+    )
+      return false;
     return this.cancelCurrentGame(guild, token, true, at);
   }
 
   /** The scenario timer may fire first; apply the same attendance decision before preparing teams. */
-  public static async attendanceAllowsScheduledScenario(guild: Guild, token: string, at: number): Promise<boolean> {
+  public static async attendanceAllowsScheduledScenario(
+    guild: Guild,
+    token: string,
+    at: number
+  ): Promise<boolean> {
     const deadline = this.attendanceDeadline;
     if (deadline?.token === token && deadline.at === at) {
       await this.cancelForLowRegistrationAtAutomaticStart(guild, token, at);
@@ -454,18 +599,32 @@ export class CurrentGameManager {
     const teamCommand = TeamCommand.instance;
     if (!teamCommand || teamCommand.isTeamPickingSessionActive()) return;
     if (game.scenarios.automationBlock("draft")) {
-      if (game.scenarios.definition?.triggers?.some((t) => t.type === "on_draft_start") &&
-          await teamCommand.runRosterOperation(() => teamCommand.allowAutomaticPicking(guild, token)))
+      if (
+        game.scenarios.definition?.triggers?.some(
+          (t) => t.type === "on_draft_start"
+        ) &&
+        (await teamCommand.runRosterOperation(() =>
+          teamCommand.allowAutomaticPicking(guild, token)
+        ))
+      )
         await game.scenarios.activateType("on_draft_start", guild);
       return;
     }
     if (game.teamsDecidedBy) {
-      if (game.scenarios.definition?.capabilities.runtime && game.hasFinalizedPlayableTeams())
+      if (
+        game.scenarios.definition?.capabilities.runtime &&
+        game.hasFinalizedPlayableTeams()
+      )
         await teamCommand.runRosterOperation(async () => {
-          if (game.getLifecycleToken() === token) game.scenarios.prepareRuntime(guild);
+          if (game.getLifecycleToken() === token)
+            game.scenarios.prepareRuntime(guild);
         });
-      if (game.scenarios.selectedId === "class-hex" && game.hasFinalizedPlayableTeams() &&
-          game.getCaptainOfTeam("RED") && game.getCaptainOfTeam("BLUE"))
+      if (
+        game.scenarios.selectedId === "class-hex" &&
+        game.hasFinalizedPlayableTeams() &&
+        game.getCaptainOfTeam("RED") &&
+        game.getCaptainOfTeam("BLUE")
+      )
         await game.scenarios.activateType("on_teams_finalized", guild);
       return;
     }
@@ -473,12 +632,23 @@ export class CurrentGameManager {
     const redCap = game.getCaptainOfTeam("RED");
     const blueCap = game.getCaptainOfTeam("BLUE");
     if (!redCap || !blueCap) return;
-    if (!(await teamCommand.runRosterOperation(() => teamCommand.allowAutomaticPicking(guild, token)))) return;
+    if (
+      !(await teamCommand.runRosterOperation(() =>
+        teamCommand.allowAutomaticPicking(guild, token)
+      ))
+    )
+      return;
 
     const startDraft = async () => {
       try {
-        if (this.getCurrentGame() !== game || game.getLifecycleToken() !== token ||
-            !game.announced || game.isFinished || game.getGameStartStatus() !== "idle") return;
+        if (
+          this.getCurrentGame() !== game ||
+          game.getLifecycleToken() !== token ||
+          !game.announced ||
+          game.isFinished ||
+          game.getGameStartStatus() !== "idle"
+        )
+          return;
         // Draft extensions initialise before the first automatic pick. Custom
         // drafts are dispatched above instead of starting a snake session.
         if (game.scenarios.definition?.capabilities.normalDraft) {
@@ -487,7 +657,9 @@ export class CurrentGameManager {
         }
         const started = await teamCommand.startAutomaticDraft(guild, token);
         if (!started) {
-          console.warn("Automatic draft not started; roster, captains or lifecycle changed.");
+          console.warn(
+            "Automatic draft not started; roster, captains or lifecycle changed."
+          );
         }
       } catch (error) {
         console.error("Failed to auto-start draft team picking:", error);
@@ -511,62 +683,80 @@ export class CurrentGameManager {
     const startDelayedDraft = async () => {
       const done = GameRecoveryCoordinator.enterOperation();
       if (!done) {
-        GameRecoveryCoordinator.deferUntilCaptureAborts(() => { void startDelayedDraft(); });
+        GameRecoveryCoordinator.deferUntilCaptureAborts(() => {
+          void startDelayedDraft();
+        });
         return;
       }
       try {
-      const currentGame = this.getCurrentGame();
-      if (currentGame !== game || game.getLifecycleToken() !== token ||
-          !game.announced || game.isFinished ||
-          game.getGameStartStatus() !== "idle") return;
-      if (teamCommand.isTeamPickingSessionActive()) return;
-      if (currentGame.scenarios.automationBlock("draft")) return;
-      if (currentGame.teamsDecidedBy) return;
+        const currentGame = this.getCurrentGame();
+        if (
+          currentGame !== game ||
+          game.getLifecycleToken() !== token ||
+          !game.announced ||
+          game.isFinished ||
+          game.getGameStartStatus() !== "idle"
+        )
+          return;
+        if (teamCommand.isTeamPickingSessionActive()) return;
+        if (currentGame.scenarios.automationBlock("draft")) return;
+        if (currentGame.teamsDecidedBy) return;
 
-      const red = currentGame.getCaptainOfTeam("RED");
-      const blue = currentGame.getCaptainOfTeam("BLUE");
-      if (!red || !blue) return;
+        const red = currentGame.getCaptainOfTeam("RED");
+        const blue = currentGame.getCaptainOfTeam("BLUE");
+        if (!red || !blue) return;
 
-      const undecided = currentGame.getPlayersOfTeam("UNDECIDED");
-      if (undecided.length % 2 === 0) {
-        await startDraft();
-        return;
-      }
+        const undecided = currentGame.getPlayersOfTeam("UNDECIDED");
+        if (undecided.length % 2 === 0) {
+          await startDraft();
+          return;
+        }
 
-      const removalId = this.getAutoBalanceRemovalId(currentGame);
-      if (!removalId) {
+        const removalId = this.getAutoBalanceRemovalId(currentGame);
+        if (!removalId) {
+          await DiscordUtil.sendMessage(
+            "registration",
+            "Unable to auto-balance teams to start picking. Please unregister a player manually."
+          );
+          return;
+        }
+
+        const removedPlayer = currentGame
+          .getPlayers()
+          .find((p) => p.discordSnowflake === removalId);
+        const removedName = escapeText(
+          removedPlayer?.ignUsed ?? "Unknown Player"
+        );
+
+        const removed = await teamCommand.runRosterOperation(async () => {
+          if (
+            this.getCurrentGame() !== game ||
+            game.getLifecycleToken() !== token ||
+            !game.announced ||
+            game.getGameStartStatus() !== "idle" ||
+            game.isFinished ||
+            teamCommand.isTeamPickingSessionActive() ||
+            game.scenarios.automationBlock("draft") ||
+            game.teamsDecidedBy ||
+            game.getPlayersOfTeam("UNDECIDED").length % 2 === 0 ||
+            !game.getPlayers().some((p) => p.discordSnowflake === removalId)
+          )
+            return false;
+          if (!(await teamCommand.allowAutomaticPicking(guild, token)))
+            return false;
+          await currentGame.removePlayerByDiscordId(removalId);
+          return true;
+        });
+        if (!removed) return;
         await DiscordUtil.sendMessage(
           "registration",
-          "Unable to auto-balance teams to start picking. Please unregister a player manually."
+          `Teams must be even to start picking. <@${removalId}> (${removedName}) was the last to register and has been removed. You may re-register if another player joins.`
         );
-        return;
+
+        await startDraft();
+      } finally {
+        done();
       }
-
-      const removedPlayer = currentGame
-        .getPlayers()
-        .find((p) => p.discordSnowflake === removalId);
-      const removedName = escapeText(
-        removedPlayer?.ignUsed ?? "Unknown Player"
-      );
-
-      const removed = await teamCommand.runRosterOperation(async () => {
-        if (this.getCurrentGame() !== game || game.getLifecycleToken() !== token ||
-            !game.announced || game.getGameStartStatus() !== "idle" || game.isFinished ||
-            teamCommand.isTeamPickingSessionActive() || game.scenarios.automationBlock("draft") || game.teamsDecidedBy ||
-            game.getPlayersOfTeam("UNDECIDED").length % 2 === 0 ||
-            !game.getPlayers().some((p) => p.discordSnowflake === removalId)) return false;
-        if (!(await teamCommand.allowAutomaticPicking(guild, token))) return false;
-        await currentGame.removePlayerByDiscordId(removalId);
-        return true;
-      });
-      if (!removed) return;
-      await DiscordUtil.sendMessage(
-        "registration",
-        `Teams must be even to start picking. <@${removalId}> (${removedName}) was the last to register and has been removed. You may re-register if another player joins.`
-      );
-
-      await startDraft();
-      } finally { done(); }
     };
     this.draftAutoStartTimeout = setTimeout(startDelayedDraft, 60_000);
   }

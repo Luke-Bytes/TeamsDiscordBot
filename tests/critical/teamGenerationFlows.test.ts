@@ -266,7 +266,10 @@ test("Confirm random teams, then cancel and generate balance", () =>
       blocked.inGuild = () => true;
       blocked.guild = guild;
       await teamCmd.execute(blocked);
-      assert(teamCmd.isTeamPickingSessionActive(), "New generation starts after finalization");
+      assert(
+        teamCmd.isTeamPickingSessionActive(),
+        "New generation starts after finalization"
+      );
       assertNoDuplicates(game);
       assertRosterMatches(game, ids);
 

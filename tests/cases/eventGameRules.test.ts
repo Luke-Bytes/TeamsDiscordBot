@@ -1,4 +1,10 @@
 import { test } from "../framework/test";
+import { PermissionFlagsBits as P } from "discord.js";
+import { createEventDiscordFixture } from "../framework/eventTeamDiscordFixture";
+import { syncEventGameRooms } from "../../src/logic/EventGameRooms";
+import { gameRooms } from "../../src/logic/EventGameRoomState";
+import { loadGuildResources } from "../../src/logic/EventTeamDiscordResources";
+import { ownedIds, validRole } from "../../src/logic/EventTeamDiscordPreflight";
 import { assert, assertEqual } from "../framework/assert";
 import type {
   EventGame,
@@ -17,17 +23,35 @@ import {
   resolveParticipants,
   competitive,
 } from "../../src/logic/EventGameRules";
-import { gameStatistics, gameCsv, availabilityReport, registeredGameReport } from "../../src/logic/EventGameReports";
+import {
+  gameStatistics,
+  gameCsv,
+  availabilityReport,
+  registeredGameReport,
+  gameSummary,
+  gameHistorySummary,
+  gameView,
+} from "../../src/logic/EventGameReports";
 import {
   gameAnnouncement,
   reactionUsers,
 } from "../../src/logic/EventGameDiscord";
+import { eventGameAnnouncementSummary } from "../../src/logic/EventGameAnnouncementSummary";
 import EventGameCommand from "../../src/commands/EventGameCommand";
 import { executeEventGame } from "../../src/commands/EventGameCommands";
-import { parseAnnouncementTime, announcementClassChoices, announcementMapChoices, parseAnnouncementClasses } from "../../src/util/AnnouncementOptions";
+import { respondToGameReport } from "../../src/commands/EventCommandSupport";
+import {
+  parseAnnouncementTime,
+  announcementClassChoices,
+  announcementMapChoices,
+  parseAnnouncementClasses,
+} from "../../src/util/AnnouncementOptions";
 import { CommandHandler } from "../../src/commands/CommandHandler";
 import { eventService } from "../../src/logic/EventService";
-import { EventGameService, eventGameService } from "../../src/logic/EventGameService";
+import {
+  EventGameService,
+  eventGameService,
+} from "../../src/logic/EventGameService";
 import { GameRecoveryCoordinator } from "../../src/logic/ActiveGameRecovery";
 import { ConfigManager } from "../../src/ConfigManager";
 import { createChatInputInteraction } from "../framework/mocks";
@@ -100,6 +124,229 @@ function fixture(overrides: Partial<EventGame> = {}): EventGame {
     ...overrides,
   };
 }
+test("event game side rooms are private, persisted, retryable and cleaned up without touching team resources", async () => {
+  const discord = createEventDiscordFixture("game-room-guild");
+  let game = fixture({
+    status: "SCHEDULED",
+    result: null,
+    availabilityStatus: "OPEN",
+    deliveries: teams.map((team) => ({
+      teamId: team.id,
+      channelId: "text-" + team.id,
+      roleId: "role-" + team.id,
+      status: "READY" as const,
+      messageId: "message-" + team.id,
+      attemptId: null,
+      attemptedAt: null,
+    })),
+  });
+  const rows = teams.map((team) => ({
+    ...team,
+    eventId: game.eventId,
+    discordRoleId: "role-" + team.id,
+    discordTextChannelId: "text-" + team.id,
+    discordVoiceChannelId: "voice-" + team.id,
+    resourceOperation: null,
+    event: {
+      id: game.eventId,
+      guildId: discord.guildId,
+      state: "OPEN",
+      teamsConfirmedAt: new Date(),
+      draft: null,
+    },
+  }));
+  const db = {
+    eventGame: { findMany: async () => [game] },
+    eventTeam: { findMany: async () => rows },
+  } as any;
+  const service = {
+    get: async () => game,
+    mutate: async (
+      _guild: string,
+      _event: string,
+      _number: number,
+      work: any
+    ) =>
+      work(
+        {
+          eventGame: {
+            update: async ({ data }: any) => {
+              game = {
+                ...game,
+                revision: game.revision + 1,
+                audit: [...game.audit, data.audit.push],
+              };
+              return game;
+            },
+          },
+        },
+        game
+      ),
+  };
+  const run = (clear = false) =>
+    syncEventGameRooms(discord.guild, game, "organiser", clear, {
+      db,
+      service,
+      create: discord.create,
+    });
+  const failed = async (work: () => Promise<unknown>) => {
+    let failure = false;
+    try {
+      await work();
+    } catch {
+      failure = true;
+    }
+    assert(failure, "Expected failure");
+  };
+  try {
+    for (const row of rows) discord.addRole(row.discordRoleId);
+    discord.afterCreate = async () => {
+      throw new Error("Lost acknowledgement");
+    };
+    await failed(() => run());
+    assertEqual(gameRooms(game).length, 1, "Durable creation intent retained");
+    assertEqual(gameRooms(game)[0].channelId, null, "Uncertain result");
+    discord.afterCreate = undefined;
+    const report = await run();
+    assertEqual(
+      discord.requests.length,
+      4,
+      "Recovered exact audit evidence, no duplicate POST"
+    );
+    assertEqual(gameRooms(game).length, 4, "One text and voice room per side");
+    const red = gameRooms(game).find(
+      (room) => room.key === sides[0].id + ":voice"
+    )!;
+    const redChannel = discord.channelMap.get(red.channelId);
+    assert(
+      redChannel.permissionOverwrites.cache
+        .get(discord.guildId)
+        .deny.has(P.ViewChannel),
+      "Hidden from everyone"
+    );
+    assert(
+      redChannel.permissionOverwrites.cache
+        .get("role-id0")
+        .allow.has(P.Connect),
+      "Eggs can connect"
+    );
+    assert(
+      redChannel.permissionOverwrites.cache
+        .get("role-id2")
+        .allow.has(P.Connect),
+      "Meramii can connect"
+    );
+    assert(
+      !redChannel.permissionOverwrites.cache.has("role-id1"),
+      "Opponents not granted access"
+    );
+    assert(report.includes(red.channelId!), "Channel links in room response");
+    const announcement = gameAnnouncement(
+      game,
+      game.deliveries[0],
+      discord.guildId
+    ).toJSON();
+    const ownLinks = announcement.fields?.find((field) =>
+      field.name.includes("CHANNELS")
+    )?.value;
+    assert(ownLinks?.includes(red.channelId!), "Own side links included");
+    assert(
+      !ownLinks?.includes(
+        gameRooms(game).find((room) => room.key === sides[1].id + ":voice")!
+          .channelId!
+      ),
+      "Opponent links omitted"
+    );
+    const ctx = await loadGuildResources(discord.guild, db);
+    assert(
+      validRole(
+        ctx,
+        rows[0] as any,
+        discord.roleMap.get("role-id0"),
+        ownedIds(rows as any)
+      ),
+      "Verified room access does not break team role preflight"
+    );
+    await run();
+    assertEqual(discord.requests.length, 4, "Repeated setup is idempotent");
+    game = { ...game, status: "COMPLETED" };
+    discord.failDelete.add(red.channelId);
+    await failed(() => run());
+    assert(
+      gameRooms(game).some((room) => room.channelId === red.channelId),
+      "Failed cleanup retains ownership"
+    );
+    discord.failDelete.clear();
+    await run();
+    assertEqual(
+      gameRooms(game).length,
+      0,
+      "Terminal cleanup removes tracked rooms"
+    );
+    assert(discord.roleMap.has("role-id0"), "Permanent team role preserved");
+    assert(
+      discord.channelMap.has(discord.category.id),
+      "Event category preserved"
+    );
+  } finally {
+    discord.restore();
+  }
+});
+
+test("event game summaries omit routine diagnostics and preserve explicit recovery evidence", () => {
+  const g = fixture({
+    title: "@everyone <@123>",
+    type: "PRACTICE",
+    status: "SCHEDULED",
+    availabilityStatus: "OPEN",
+    result: null,
+    sides: [],
+    invitedTeams: [{ teamId: "id0", name: "eggs" }],
+    deliveries: [
+      {
+        teamId: "id0",
+        channelId: "private-channel",
+        roleId: "private-role",
+        status: "SENDING",
+        messageId: null,
+        attemptId: "private-attempt",
+        attemptedAt: new Date(1),
+      },
+    ],
+    revision: 42,
+  });
+  const summary = gameSummary(g);
+  assert(
+    summary.includes("Practice game") && summary.includes("<t:0:f>"),
+    "Readable status and Discord time"
+  );
+  assert(
+    summary.includes("Needs verification") &&
+      summary.includes("/event-game view"),
+    "Uncertain delivery remains actionable"
+  );
+  assert(
+    !/private-attempt|Revision:|Actual start:|UNRECORDED|@everyone|<@123>/.test(
+      summary
+    ),
+    "No diagnostics or unintended mentions"
+  );
+  assert(
+    gameView(g).includes("private-attempt") &&
+      gameView(g).includes("Revision: 42"),
+    "Explicit diagnostics retain recovery tokens"
+  );
+  assert(
+    !gameHistorySummary(g).includes("Unrecorded"),
+    "History omits an unknown result"
+  );
+  const completed = gameSummary(fixture());
+  assert(
+    completed.includes("**Result**") && completed.includes("Win"),
+    "Known result is visible"
+  );
+});
+
 test("event match sides support 1v1, alliances, uneven, three/four opposing sides and subsets", () => {
   for (const [input, format] of [
     ["eggs|wized", "1v1"],
@@ -464,13 +711,43 @@ test("event announcement supports natural times, explicit offsets and multi-clas
   const tonight = parseAnnouncementTime("9 pm", now)!;
   assertEqual(tonight.getHours(), 21, "Natural time uses bot timezone");
   assertEqual(tonight.getDate(), 12, "Tonight");
-  assertEqual(parseAnnouncementTime("tomorrow 7pm", now)?.getDate(), 13, "Tomorrow");
-  assertEqual(parseAnnouncementTime("2026-12-12T21:00:00+01:00", now)?.toISOString(), "2026-12-12T20:00:00.000Z", "ISO offset preserved");
-  assertEqual(parseAnnouncementTime("not a time", now), null, "Invalid time rejected");
-  assert(announcementMapChoices("andorra", false).some((o) => o.value === "andorra1v1"), "Known map autocomplete");
-  assert(announcementClassChoices("SCOUT, swa").some((o) => o.value === "SCOUT, SWAPPER"), "Autocomplete preserves previous bans");
-  assertEqual(parseAnnouncementClasses("scout, SWAPPER, scout")?.join(","), "SCOUT,SWAPPER", "Validated deduplicated classes");
-  assertEqual(parseAnnouncementClasses("fake-class"), null, "Invalid class rejected");
+  assertEqual(
+    parseAnnouncementTime("tomorrow 7pm", now)?.getDate(),
+    13,
+    "Tomorrow"
+  );
+  assertEqual(
+    parseAnnouncementTime("2026-12-12T21:00:00+01:00", now)?.toISOString(),
+    "2026-12-12T20:00:00.000Z",
+    "ISO offset preserved"
+  );
+  assertEqual(
+    parseAnnouncementTime("not a time", now),
+    null,
+    "Invalid time rejected"
+  );
+  assert(
+    announcementMapChoices("andorra", false).some(
+      (o) => o.value === "andorra1v1"
+    ),
+    "Known map autocomplete"
+  );
+  assert(
+    announcementClassChoices("SCOUT, swa").some(
+      (o) => o.value === "SCOUT, SWAPPER"
+    ),
+    "Autocomplete preserves previous bans"
+  );
+  assertEqual(
+    parseAnnouncementClasses("scout, SWAPPER, scout")?.join(","),
+    "SCOUT,SWAPPER",
+    "Validated deduplicated classes"
+  );
+  assertEqual(
+    parseAnnouncementClasses("fake-class"),
+    null,
+    "Invalid class rejected"
+  );
   assertEqual(parseAnnouncementClasses("None")?.length, 0, "No bans");
 });
 test("event announce forwards parsed time and selected rules to persistent scheduling", async () => {
@@ -482,7 +759,11 @@ test("event announce forwards parsed time and selected rules to persistent sched
     throw stop;
   };
   const run = async (strings: Record<string, string>) => {
-    const i = createChatInputInteraction("organiser", { subcommand: "announce", guild: { id: "guild" } as any, strings });
+    const i = createChatInputInteraction("organiser", {
+      subcommand: "announce",
+      guild: { id: "guild" } as any,
+      strings,
+    });
     try {
       await executeEventGame(i, { id: "cup", guildId: "guild" } as any);
     } catch (error) {
@@ -492,24 +773,280 @@ test("event announce forwards parsed time and selected rules to persistent sched
   };
   try {
     const base = { type: "PRACTICE", time: "9 pm", map: "Coastal" };
-    assertEqual(await run({ ...base, banned_classes: "scout, swapper", phase_5_type: "Double", settings: "No rush" }), stop, "Reached persistent scheduling");
+    assertEqual(
+      await run({
+        ...base,
+        banned_classes: "scout, swapper",
+        phase_5_type: "Double",
+        settings: "No rush",
+      }),
+      stop,
+      "Reached persistent scheduling"
+    );
     assertEqual(captured?.scheduledAt.getHours(), 21, "Natural time forwarded");
-    assertEqual(captured?.settings, "Banned classes: SCOUT, SWAPPER\nPhase 5: Double damage\nNo rush", "Rules saved alongside other settings");
+    assertEqual(
+      captured?.settings,
+      "Banned classes: SCOUT, SWAPPER\nPhase 5: Double damage\nNo rush",
+      "Rules saved alongside other settings"
+    );
     assertEqual(captured?.sides, "", "All-team invitation still default");
     captured = undefined;
     const invalid = await run({ ...base, banned_classes: "fake-class" });
-    assert(invalid instanceof Error && invalid.message.includes("Unrecognised banned class"), "Invalid class rejected before scheduling");
+    assert(
+      invalid instanceof Error &&
+        invalid.message.includes("Unrecognised banned class"),
+      "Invalid class rejected before scheduling"
+    );
     assertEqual(captured, undefined, "No invalid announcement persisted");
   } finally {
     eventGameService.schedule = original;
   }
 });
+test("announcement confirmation summarises actual delivery and keeps technical diagnostics out of the embed", async () => {
+  const g = fixture({
+    title: "",
+    type: "PRACTICE",
+    status: "SCHEDULED",
+    availabilityStatus: "OPEN",
+    sides: [],
+    invitedTeams: sides.flatMap((s) => s.teams),
+    deliveries: teams.map((t) => ({
+      teamId: t.id,
+      channelId: "channel-" + t.id,
+      roleId: "role-" + t.id,
+      status: "READY",
+      messageId: "message-" + t.id,
+      attemptId: "private-attempt",
+      attemptedAt: null,
+    })),
+  });
+  const embed = eventGameAnnouncementSummary(g).toJSON();
+  assertEqual(embed.title, "✅ Practice game #1", "Natural game title");
+  assert(
+    embed.description?.includes("Announced to all 4 teams"),
+    "Complete delivery confirmed"
+  );
+  assert(
+    !embed.fields?.some((f) => f.name.includes("Teams notified")),
+    "Successful delivery is not repeated in a diagnostic field"
+  );
+  assert(
+    embed.footer?.text.includes("/event-game registered"),
+    "Useful next step"
+  );
+  assert(
+    !/message-id|private-attempt|Revision:|Actual start:|Last audited change/.test(
+      JSON.stringify(embed)
+    ),
+    "No diagnostic data"
+  );
+
+  const incomplete = fixture({
+    ...g,
+    deliveries: g.deliveries.map((d, index) => ({
+      ...d,
+      status: (["READY", "SENT", "SENDING", "PENDING"] as const)[index],
+    })),
+  });
+  const warning = eventGameAnnouncementSummary(incomplete).toJSON();
+  assert(
+    warning.description?.includes("1 of 4 teams"),
+    "Partial delivery not reported as success"
+  );
+  assert(
+    warning.fields?.some((f) => f.name.includes("reaction missing")),
+    "Reaction failure visible"
+  );
+  assert(
+    warning.fields?.some((f) => f.name.includes("verification")),
+    "Uncertain send visible"
+  );
+  assert(
+    warning.footer?.text.includes("/event-game view"),
+    "Uncertain send directs to recovery diagnostics"
+  );
+  const retry = eventGameAnnouncementSummary({
+    ...incomplete,
+    deliveries: incomplete.deliveries.filter((d) => d.status !== "SENDING"),
+  }).toJSON();
+  assert(
+    retry.footer?.text.includes("/event-game publish"),
+    "Safe retries suggested"
+  );
+  const failed = eventGameAnnouncementSummary(
+    g,
+    "Channel unavailable"
+  ).toJSON();
+  assert(
+    failed.description?.includes("Game saved") &&
+      failed.description.includes("Channel unavailable") &&
+      !failed.description.includes("Announced to all"),
+    "Delivery error is not success"
+  );
+  assert(
+    !failed.fields?.some((f) => f.name.includes("Teams notified")),
+    "Stale delivery counts omitted"
+  );
+
+  const originalSchedule = eventGameService.schedule;
+  const originalGet = eventGameService.get;
+  try {
+    eventGameService.schedule = async () => g;
+    eventGameService.get = async () => g;
+    const i = createChatInputInteraction("organiser", {
+      subcommand: "announce",
+      guild: { id: "guild" } as any,
+      strings: { type: "PRACTICE", time: "9 pm", map: "Coastal" },
+    });
+    assertEqual(
+      await executeEventGame(i, { id: "cup", guildId: "guild" } as any),
+      null,
+      "Embed sent directly"
+    );
+    assertEqual(i.replies.length, 1, "No extra diagnostic reply");
+    assertEqual(
+      i.replies[0].payload.embeds[0].toJSON().title,
+      embed.title,
+      "Announce uses clean confirmation"
+    );
+    assertEqual(
+      i.replies[0].payload.allowedMentions.parse.length,
+      0,
+      "No accidental pings"
+    );
+  } finally {
+    eventGameService.schedule = originalSchedule;
+    eventGameService.get = originalGet;
+  }
+});
+
+test("event game recovery refreshes only verified saved announcements without resending or changing reactions", async () => {
+  const g = fixture({
+    status: "SCHEDULED",
+    availabilityStatus: "OPEN",
+    deliveries: teams.map((t, index) => ({
+      teamId: t.id,
+      channelId: "channel-" + t.id,
+      roleId: "role-" + t.id,
+      status: (["READY", "READY", "SENDING", "PENDING"] as const)[index],
+      messageId: index < 2 ? "message-" + t.id : null,
+      attemptId: "attempt-" + t.id,
+      attemptedAt: null,
+    })),
+  });
+  const edits: string[] = [];
+  const reads: string[] = [];
+  let sends = 0;
+  let reactions = 0;
+  const guild = {
+    id: "guild",
+    client: { user: { id: "bot" } },
+    channels: {
+      fetch: async (id: string) => {
+        reads.push(id);
+        return {
+          isTextBased: () => true,
+          isThread: () => false,
+          send: async () => {
+            sends++;
+          },
+          messages: {
+            fetch: async () => ({
+              author: { id: "bot" },
+              // Second message belongs to a different team and must never be edited.
+              embeds: [gameAnnouncement(g, g.deliveries[0], "guild").toJSON()],
+              react: async () => {
+                reactions++;
+              },
+              edit: async (payload: any) => {
+                edits.push(id);
+                assertEqual(
+                  payload.allowedMentions.parse.length,
+                  0,
+                  "No new pings"
+                );
+                assert(
+                  payload.embeds[0].toJSON().description.includes("React"),
+                  "Updated saved registration state"
+                );
+              },
+            }),
+          },
+        };
+      },
+    },
+  } as any;
+  const originalGet = eventGameService.get;
+  const originalMutate = eventGameService.mutate;
+  try {
+    eventGameService.get = async () => g;
+    eventGameService.mutate = async () => {
+      throw new Error("Unexpected write");
+    };
+    const run = (strings: Record<string, string> = {}) =>
+      executeEventGame(
+        createChatInputInteraction("organiser", {
+          subcommand: "recover",
+          guild,
+          integers: { game: 1 },
+          strings,
+        }),
+        { id: "event", guildId: "guild" } as any
+      );
+    const result = await run();
+    assert(
+      result?.includes("Refreshed 1 of 2 saved announcements"),
+      "Partial restoration reported"
+    );
+    assert(
+      result?.includes("/event-game publish"),
+      "Pending delivery guidance"
+    );
+    assert(
+      result?.includes("still need verification"),
+      "Uncertain POST requires explicit verification"
+    );
+    assertEqual(
+      edits.join(","),
+      "channel-id0",
+      "Only exact original message edited"
+    );
+    assertEqual(
+      reads.join(","),
+      "channel-id0,channel-id1",
+      "Uncertain and pending deliveries not read"
+    );
+    assertEqual(sends, 0, "No announcements resent");
+    assertEqual(reactions, 0, "Existing reactions untouched");
+    let rejected = false;
+    try {
+      await run({ team: "eggs" });
+    } catch {
+      rejected = true;
+    }
+    assert(rejected, "Incomplete explicit recovery request rejected");
+  } finally {
+    eventGameService.get = originalGet;
+    eventGameService.mutate = originalMutate;
+  }
+});
+
 test("event game command and announcement presentation include required classification and alliance instructions", () => {
   const json = new EventGameCommand().data.toJSON();
   const announce = json.options?.find((o) => o.name === "announce") as any;
-  assert(announce.options.find((o: any) => o.name === "map").autocomplete, "Map autocomplete registered");
-  assert(announce.options.find((o: any) => o.name === "banned_classes").autocomplete, "Class autocomplete registered");
-  assertEqual(announce.options.find((o: any) => o.name === "phase_5_type").choices.length, 3, "Damage choices registered");
+  assert(
+    announce.options.find((o: any) => o.name === "map").autocomplete,
+    "Map autocomplete registered"
+  );
+  assert(
+    announce.options.find((o: any) => o.name === "banned_classes").autocomplete,
+    "Class autocomplete registered"
+  );
+  assertEqual(
+    announce.options.find((o: any) => o.name === "phase_5_type").choices.length,
+    3,
+    "Damage choices registered"
+  );
   assert(
     announce.options.find((o: any) => o.name === "type").required,
     "Required classification"
@@ -533,65 +1070,294 @@ test("event game command and announcement presentation include required classifi
     attemptId: null,
     attemptedAt: null,
   };
-  const embed = gameAnnouncement(g, delivery).toJSON();
-  assert(embed.title?.includes("PRACTICE"), "Classification in embed");
+  const embed = gameAnnouncement(g, delivery, "guild").toJSON();
+  assert(embed.title?.includes("Practice"), "Classification in embed");
+  assertEqual(embed.color, 0x00ff7f, "Normal announcement colour");
   assert(
-    embed.description?.includes("YOUR SIDE") &&
-      embed.description?.includes("Allies:** meramii") &&
-      embed.description?.includes("✅"),
+    embed.fields?.some(
+      (f) => f.name.includes("Your side") && f.value.includes("meramii")
+    ) && embed.description?.includes("✅"),
     "Alliance and checkmark instructions"
   );
+  assert(
+    !embed.footer && !JSON.stringify(embed).includes("EVENT_GAME:v1"),
+    "No visible technical marker"
+  );
+  assert(
+    embed.fields?.some((f) => f.name.includes("TIME")) &&
+      embed.fields?.some((f) => f.name.includes("MAP")),
+    "Shared announcement fields"
+  );
   const invitedTeams = sides.flatMap((s) => s.teams);
-  const pending = fixture({ title: "", sides: [], teamIds: [], invitedTeams, status: "SCHEDULED", availabilityStatus: "OPEN", result: null });
-  const invitation = gameAnnouncement(pending, delivery).toJSON();
-  assertEqual(invitation.title, "OFFICIAL • Game #1", "No empty title separator");
-  assert(invitation.description?.includes("To be decided") && invitation.description?.includes("✅"), "Availability-first invite");
+  const pending = fixture({
+    title: "",
+    sides: [],
+    teamIds: [],
+    invitedTeams,
+    status: "SCHEDULED",
+    availabilityStatus: "OPEN",
+    result: null,
+  });
+  const invitation = gameAnnouncement(pending, delivery, "guild").toJSON();
+  assertEqual(
+    invitation.title,
+    "🎉 Official game #1",
+    "No empty title separator"
+  );
+  assert(
+    invitation.description?.includes("Teams will be decided") &&
+      invitation.description?.includes("✅"),
+    "Availability-first invite"
+  );
+  assert(
+    !invitation.fields?.some((f) => f.name.includes("FORMAT")),
+    "No TBD format field"
+  );
+  assertEqual(
+    invitation.url,
+    embed.url,
+    "Delivery identity survives presentation changes"
+  );
+  assert(
+    gameAnnouncement(pending, { ...delivery, teamId: "id1" }, "guild").toJSON()
+      .url !== invitation.url,
+    "Different team has distinct identity"
+  );
+  const longSettings = gameAnnouncement(
+    { ...pending, settings: "x".repeat(1200) },
+    delivery,
+    "guild"
+  ).toJSON();
+  assert(
+    longSettings.description?.includes("x".repeat(1200)),
+    "Long settings remain complete"
+  );
+  const closed = gameAnnouncement(
+    { ...pending, availabilityStatus: "CLOSED", status: "COMPLETED" },
+    delivery,
+    "guild"
+  ).toJSON();
+  assert(
+    closed.description?.includes("Registration is closed.") &&
+      !closed.description.includes("React with"),
+    "Closed registration does not solicit reactions"
+  );
   const p = player("invite", "id0", "");
-  const rows = [{ teamId: "id0", verified: true, eligible: [p], available: [p] }];
-  assert(availabilityReport(pending, rows).includes("eggs: 1/1"), "Invited team report");
-  const selected = fixture({ invitedTeams, sides: parseGameSides("wized|banting", teams), teamIds: ["id1", "id3"], availability: rows });
-  assert(gameAnnouncement(selected, delivery).toJSON().description?.includes("not currently selected"), "Excluded team receives clear update");
-  assert(availabilityReport(selected, rows).includes("eggs (not selected): 1/1"), "Unselected team availability retained");
-  assert(gameCsv([selected])["availability.csv"].includes("IGNinvite"), "Unselected availability exported");
+  const rows = [
+    { teamId: "id0", verified: true, eligible: [p], available: [p] },
+  ];
+  assert(
+    availabilityReport(pending, rows).includes("eggs: 1/1"),
+    "Invited team report"
+  );
+  const selected = fixture({
+    invitedTeams,
+    sides: parseGameSides("wized|banting", teams),
+    teamIds: ["id1", "id3"],
+    availability: rows,
+  });
+  assert(
+    gameAnnouncement(selected, delivery, "guild")
+      .toJSON()
+      .description?.includes("not currently selected"),
+    "Excluded team receives clear update"
+  );
+  assert(
+    availabilityReport(selected, rows).includes("eggs (not selected): 1/1"),
+    "Unselected team availability retained"
+  );
+  assert(
+    gameCsv([selected])["availability.csv"].includes("IGNinvite"),
+    "Unselected availability exported"
+  );
 });
 test("registered event game report lists only verified registered players and identifies unknown teams", () => {
   const invitedTeams = sides.flatMap((s) => s.teams);
-  const g = fixture({ invitedTeams, sides: [], teamIds: [], availabilityStatus: "OPEN", number: 7 });
+  const g = fixture({
+    invitedTeams,
+    sides: [],
+    teamIds: [],
+    availabilityStatus: "OPEN",
+    number: 7,
+  });
   const registered = player("registered", "id0", "");
   const absent = player("absent", "id0", "");
   const unknown = player("unknown", "id1", "");
   const report = registeredGameReport(g, [
-    { teamId: "id0", verified: true, eligible: [registered, absent], available: [registered] },
-    { teamId: "id1", verified: false, eligible: [unknown], available: [unknown] },
+    {
+      teamId: "id0",
+      verified: true,
+      eligible: [registered, absent],
+      available: [registered],
+    },
+    {
+      teamId: "id1",
+      verified: false,
+      eligible: [unknown],
+      available: [unknown],
+    },
     { teamId: "id2", verified: true, eligible: [], available: [] },
     { teamId: "id3", verified: true, eligible: [], available: [] },
   ]);
-  assert(report.includes("Game #7") && report.includes("eggs (1)") && report.includes("IGNregistered"), "Registered team and player shown");
-  assert(!report.includes("IGNabsent") && !report.includes("IGNunknown"), "Non-registered and unverified names excluded");
-  assert(report.includes("Total registered: at least 1") && report.includes("wized (unknown)"), "Unknown is not zero");
+  assert(
+    report.includes("Game #7") &&
+      report.includes("eggs (1)") &&
+      report.includes("\n```\nIGNregistered\n```"),
+    "Registered team and copyable player list shown"
+  );
+  assert(
+    !report.includes("IGNabsent") && !report.includes("IGNunknown"),
+    "Non-registered and unverified names excluded"
+  );
+  assert(
+    report.includes("Total registered: at least 1") &&
+      report.includes("wized (unknown)"),
+    "Unknown is not zero"
+  );
   assert(report.includes("meramii (0)"), "Verified empty teams visible");
-  assert(registeredGameReport(fixture({ availabilityStatus: "CANCELLED" }), []).includes("Registration cancelled"), "Cancelled registrations not shown");
+  assert(
+    registeredGameReport(
+      fixture({ availabilityStatus: "CANCELLED" }),
+      []
+    ).includes("Registration cancelled"),
+    "Cancelled registrations not shown"
+  );
 });
+test("registered report combines allied teams in copyable side lists and retains unselected teams", () => {
+  const g = fixture({
+    sides: parseGameSides("blue=eggs+wized|red=meramii", teams),
+    invitedTeams: teams.map((t) => ({ teamId: t.id, name: t.name })),
+  });
+  const a = { ...player("a", "id0", "A"), minecraftUsername: "_Mxcr0" };
+  const b = { ...player("b", "id1", "A"), minecraftUsername: "Sun_Nika_" };
+  const c = player("c", "id2", "B");
+  const d = player("d", "id3", "");
+  const report = registeredGameReport(g, [
+    { teamId: "id0", verified: true, eligible: [a], available: [a] },
+    { teamId: "id1", verified: true, eligible: [b], available: [b, a] },
+    { teamId: "id2", verified: false, eligible: [c], available: [c] },
+    { teamId: "id3", verified: true, eligible: [d], available: [d] },
+  ]);
+  assert(
+    report.includes("**Blue (2)**\n```\n_Mxcr0\nSun_Nika_\n```"),
+    "One block per side, exact names and no duplicates"
+  );
+  assert(
+    report.includes(
+      "**Red (unknown)**\nUnable to verify registrations: meramii."
+    ) && !report.includes("IGNc"),
+    "Unverified side remains unknown"
+  );
+  assert(
+    report.includes("**banting — not selected (1)**\n```\nIGNd\n```") &&
+      report.includes("Total registered: at least 3"),
+    "Unselected team and total retained"
+  );
+});
+
+test("registered response keeps long copyable lists intact across Discord messages", async () => {
+  const names = Array.from({ length: 240 }, (_, index) => ({
+    ...player(String(index), "id0", "A"),
+    minecraftUsername: "Player_" + String(index).padStart(9, "0"),
+  }));
+  const malformed = {
+    ...player("bad", "id0", "A"),
+    minecraftUsername: "bad\n```@everyone",
+  };
+  const report = registeredGameReport(fixture(), [
+    {
+      teamId: "id0",
+      verified: true,
+      eligible: names,
+      available: [...names, malformed],
+    },
+  ]);
+  assert(
+    report.includes("Red (at least 241)") &&
+      report.includes("Unable to verify registrations: meramii.") &&
+      report.includes("invalid saved Minecraft names"),
+    "Partial side and malformed names explicitly reported"
+  );
+  const i = createChatInputInteraction("organiser", {
+    subcommand: "registered",
+  });
+  i.followUp = async (payload) => {
+    i.replies.push({ type: "followUp", payload });
+    return {} as Awaited<ReturnType<typeof i.followUp>>;
+  };
+  await respondToGameReport(i, report);
+  assert(i.replies.length > 1, "Large roster paginated");
+  const copied: string[] = [];
+  for (const { payload } of i.replies) {
+    const content = payload.content as string;
+    assert(
+      content.length <= 2000 &&
+        payload.allowedMentions.parse.length === 0 &&
+        !content.includes("@everyone"),
+      "Safe Discord content limits and mentions"
+    );
+    const blocks = [...content.matchAll(/```\n([\s\S]*?)\n```/g)];
+    assertEqual(
+      (content.match(/```/g) ?? []).length,
+      blocks.length * 2,
+      "Every page has complete code blocks"
+    );
+    for (const block of blocks) copied.push(...block[1].split("\n"));
+  }
+  assertEqual(
+    copied.join("\n"),
+    names.map((p) => p.minecraftUsername).join("\n"),
+    "Every valid name copied exactly once and in order"
+  );
+});
+
 test("current event game lookup is guild/event scoped and selects the latest active game", async () => {
   const game = fixture({ number: 7, status: "SCHEDULED" });
   let query: any;
   let result: EventGame | null = game;
-  const service = new EventGameService({ eventGame: { findFirst: async (args: unknown) => { query = args; return result; } } } as any);
-  assertEqual((await service.current("guild", "event")).number, 7, "Latest game returned");
+  const service = new EventGameService({
+    eventGame: {
+      findFirst: async (args: unknown) => {
+        query = args;
+        return result;
+      },
+    },
+  } as any);
+  assertEqual(
+    (await service.current("guild", "event")).number,
+    7,
+    "Latest game returned"
+  );
   assertEqual(query.where.eventId, "event", "Event scope");
   assertEqual(query.where.event.guildId, "guild", "Guild scope");
-  assertEqual(query.where.status.in.join(","), "SCHEDULED,IN_PROGRESS", "Only active games");
+  assertEqual(
+    query.where.status.in.join(","),
+    "SCHEDULED,IN_PROGRESS",
+    "Only active games"
+  );
   assertEqual(query.orderBy.number, "desc", "Newest announcement first");
   result = null;
   let error: unknown;
-  try { await service.current("guild", "event"); } catch (e) { error = e; }
-  assert(error instanceof Error && error.message.includes("No current event game"), "No silent fallback to history");
+  try {
+    await service.current("guild", "event");
+  } catch (e) {
+    error = e;
+  }
+  assert(
+    error instanceof Error && error.message.includes("No current event game"),
+    "No silent fallback to history"
+  );
 });
 test("registered command defaults to current game and accepts an explicit game number", async () => {
   const originalCurrent = eventGameService.current;
   const originalGet = eventGameService.get;
   const p = player("registered", "id0", "A");
-  const game = fixture({ number: 7, availability: [{ teamId: "id0", verified: true, eligible: [p], available: [p] }] });
+  const game = fixture({
+    number: 7,
+    availability: [
+      { teamId: "id0", verified: true, eligible: [p], available: [p] },
+    ],
+  });
   let calls = "";
   try {
     eventGameService.current = async (guild, event) => {
@@ -602,18 +1368,34 @@ test("registered command defaults to current game and accepts an explicit game n
       calls += "get:" + number;
       return { ...game, number };
     };
-    const run = (gameNumber?: number, subcommand = "registered") => executeEventGame(
-      createChatInputInteraction("organiser", { subcommand, guild: { id: "guild" } as any, integers: gameNumber == null ? {} : { game: gameNumber } }),
-      { guildId: "guild", id: "event" } as any
-    );
+    const run = (gameNumber?: number, subcommand = "registered") =>
+      executeEventGame(
+        createChatInputInteraction("organiser", {
+          subcommand,
+          guild: { id: "guild" } as any,
+          integers: gameNumber == null ? {} : { game: gameNumber },
+        }),
+        { guildId: "guild", id: "event" } as any
+      );
     const report = await run();
-    assert(report?.includes("Game #7") && report.includes("IGNregistered"), "Current registered players");
+    assert(
+      report?.includes("Game #7") && report.includes("IGNregistered"),
+      "Current registered players"
+    );
     assertEqual(calls, "current:guild:event", "No explicit game needed");
     assert((await run(3))?.includes("Game #3"), "Explicit game supported");
-    assert((await run(4, "availability"))?.includes("Game #4"), "Stale availability command still routed");
+    assert(
+      (await run(4, "availability"))?.includes("Game #4"),
+      "Stale availability command still routed"
+    );
     assertEqual(calls, "current:guild:eventget:3get:4", "Correct game lookup");
-    const command = new EventGameCommand().data.toJSON().options?.find((o) => o.name === "registered") as any;
-    assert(command && !command.options.find((o: any) => o.name === "game").required, "Game number is optional");
+    const command = new EventGameCommand().data
+      .toJSON()
+      .options?.find((o) => o.name === "registered") as any;
+    assert(
+      command && !command.options.find((o: any) => o.name === "game").required,
+      "Game number is optional"
+    );
   } finally {
     eventGameService.current = originalCurrent;
     eventGameService.get = originalGet;
@@ -622,36 +1404,66 @@ test("registered command defaults to current game and accepts an explicit game n
 test("event-game routes organiser commands and autocomplete independently of Friendly War recovery", async () => {
   const handler = new CommandHandler();
   handler.loadCommands();
-  const event = { id: "cup", guildId: "guild", title: "Winter Cup", state: "OPEN" } as any;
+  const event = {
+    id: "cup",
+    guildId: "guild",
+    title: "Winter Cup",
+    state: "OPEN",
+  } as any;
   const originalGet = eventService.get;
   const originalList = eventService.list;
   const originalGames = eventGameService.list;
   const originalEnter = GameRecoveryCoordinator.enterOperation;
-  let gameReads = 0, eventReads = 0, recoveryCalls = 0;
-  const member = { roles: { cache: new Set([ConfigManager.getConfig().roles.organiserRole]) } };
-  const guild = { id: "guild", members: { cache: new Map([["organiser", member]]) } };
+  let gameReads = 0,
+    eventReads = 0,
+    recoveryCalls = 0;
+  const member = {
+    roles: { cache: new Set([ConfigManager.getConfig().roles.organiserRole]) },
+  };
+  const guild = {
+    id: "guild",
+    members: { cache: new Map([["organiser", member]]) },
+  };
   const make = (user: string, autocomplete = false, legacy = false) => {
-    const i = createChatInputInteraction(user, { subcommand: "history", commandName: legacy ? "event" : "event-game", strings: { event: "cup" } }) as any;
+    const i = createChatInputInteraction(user, {
+      subcommand: "history",
+      commandName: legacy ? "event" : "event-game",
+      strings: { event: "cup" },
+    }) as any;
     i.user.tag = user;
     Object.assign(i, {
-      guild, guildId: guild.id, member: guild.members.cache.get(user), inGuild: () => true,
-      isChatInputCommand: () => !autocomplete, isAutocomplete: () => autocomplete,
-      isButton: () => false, isStringSelectMenu: () => false, isUserSelectMenu: () => false,
-      isModalSubmit: () => false, isMessageContextMenuCommand: () => false,
-      respond: async (choices: unknown) => i.replies.push({ type: "autocomplete", payload: choices }),
+      guild,
+      guildId: guild.id,
+      member: guild.members.cache.get(user),
+      inGuild: () => true,
+      isChatInputCommand: () => !autocomplete,
+      isAutocomplete: () => autocomplete,
+      isButton: () => false,
+      isStringSelectMenu: () => false,
+      isUserSelectMenu: () => false,
+      isModalSubmit: () => false,
+      isMessageContextMenuCommand: () => false,
+      respond: async (choices: unknown) =>
+        i.replies.push({ type: "autocomplete", payload: choices }),
     });
-    i.options.getSubcommandGroup = () => legacy ? "game" : null;
+    i.options.getSubcommandGroup = () => (legacy ? "game" : null);
     i.options.getFocused = () => ({ name: "event", value: "winter" });
     return i;
   };
   try {
-    GameRecoveryCoordinator.enterOperation = () => { recoveryCalls++; return null; };
+    GameRecoveryCoordinator.enterOperation = () => {
+      recoveryCalls++;
+      return null;
+    };
     eventService.get = async (guildId, id) => {
       assertEqual(guildId, guild.id, "Guild-scoped event");
       assertEqual(id, event.id, "Explicit event selection");
       return event;
     };
-    eventService.list = async () => { eventReads++; return [event]; };
+    eventService.list = async () => {
+      eventReads++;
+      return [event];
+    };
     eventGameService.list = async (guildId, eventId) => {
       assertEqual(guildId, guild.id, "Guild-scoped games");
       assertEqual(eventId, event.id, "Event-scoped games");
@@ -660,30 +1472,73 @@ test("event-game routes organiser commands and autocomplete independently of Fri
     };
     const authorised = make("organiser");
     await handler.handleInteraction(authorised);
-    assert(authorised.replies.some((r: any) => r.payload?.content === "No matching event games."), "New command executes match history");
+    assert(
+      authorised.replies.some(
+        (r: any) => r.payload?.content === "No matching event games."
+      ),
+      "New command executes match history"
+    );
     const legacy = make("organiser", false, true);
     await handler.handleInteraction(legacy);
-    assert(legacy.replies.some((r: any) => r.payload?.content === "No matching event games."), "Stale command still executes safely");
+    assert(
+      legacy.replies.some(
+        (r: any) => r.payload?.content === "No matching event games."
+      ),
+      "Stale command still executes safely"
+    );
     const denied = make("player");
     await handler.handleInteraction(denied);
-    assert(denied.replies.some((r: any) => r.payload?.content?.includes("do not have permission")), "Non-organisers denied");
+    assert(
+      denied.replies.some((r: any) =>
+        r.payload?.content?.includes("do not have permission")
+      ),
+      "Non-organisers denied"
+    );
     assertEqual(gameReads, 2, "Only authorised requests read games");
     const autocomplete = make("organiser", true);
     await handler.handleInteraction(autocomplete);
-    assertEqual(autocomplete.replies[0].payload[0].value, "cup", "Event autocomplete works");
+    assertEqual(
+      autocomplete.replies[0].payload[0].value,
+      "cup",
+      "Event autocomplete works"
+    );
     const mapAutocomplete = make("organiser", true);
-    mapAutocomplete.options.getFocused = () => ({ name: "map", value: "andorra" });
+    mapAutocomplete.options.getFocused = () => ({
+      name: "map",
+      value: "andorra",
+    });
     await handler.handleInteraction(mapAutocomplete);
-    assert(mapAutocomplete.replies[0].payload.some((o: any) => o.value === "andorra1v1"), "Map autocomplete routes without event DB reads");
+    assert(
+      mapAutocomplete.replies[0].payload.some(
+        (o: any) => o.value === "andorra1v1"
+      ),
+      "Map autocomplete routes without event DB reads"
+    );
     const classAutocomplete = make("organiser", true);
-    classAutocomplete.options.getFocused = () => ({ name: "banned_classes", value: "scout, swa" });
+    classAutocomplete.options.getFocused = () => ({
+      name: "banned_classes",
+      value: "scout, swa",
+    });
     await handler.handleInteraction(classAutocomplete);
-    assert(classAutocomplete.replies[0].payload.some((o: any) => o.value === "SCOUT, SWAPPER"), "Class autocomplete routes");
+    assert(
+      classAutocomplete.replies[0].payload.some(
+        (o: any) => o.value === "SCOUT, SWAPPER"
+      ),
+      "Class autocomplete routes"
+    );
     const deniedAutocomplete = make("player", true);
     await handler.handleInteraction(deniedAutocomplete);
-    assertEqual(deniedAutocomplete.replies[0].payload.length, 0, "Unauthorised autocomplete returns no events");
+    assertEqual(
+      deniedAutocomplete.replies[0].payload.length,
+      0,
+      "Unauthorised autocomplete returns no events"
+    );
     assertEqual(eventReads, 1, "No unauthorised event listing");
-    assertEqual(recoveryCalls, 0, "Event operations do not enter ordinary game recovery");
+    assertEqual(
+      recoveryCalls,
+      0,
+      "Event operations do not enter ordinary game recovery"
+    );
   } finally {
     eventService.get = originalGet;
     eventService.list = originalList;
@@ -726,10 +1581,11 @@ test("reaction retrieval paginates, excludes bots, and reports fetch failures as
   };
   const message = {
     author: { id: "bot" },
-    embeds: [{ footer: { text: "EVENT_GAME:v1:game1:id0" } }],
+    embeds: [gameAnnouncement(g, d, "guild").toJSON()],
     reactions: { cache: { find: () => reaction } },
   };
   const guild = {
+    id: "guild",
     client: { user: { id: "bot" } },
     channels: {
       fetch: async () => ({
@@ -741,6 +1597,21 @@ test("reaction retrieval paginates, excludes bots, and reports fetch failures as
   } as any;
   const result = await reactionUsers(guild, g, d);
   assertEqual(result?.size, 100, "All non-bot reaction users across pages");
+  count = 0;
+  message.embeds = [{ footer: { text: "EVENT_GAME:v1:game1:id0" } }];
+  assertEqual(
+    (await reactionUsers(guild, g, d))?.size,
+    100,
+    "Legacy announcement still works"
+  );
+  message.embeds = [
+    gameAnnouncement(g, { ...d, teamId: "id1" }, "guild").toJSON(),
+  ];
+  assertEqual(
+    await reactionUsers(guild, g, d),
+    null,
+    "Wrong team announcement rejected"
+  );
   guild.channels.fetch = async () => {
     throw new Error("Discord unavailable");
   };

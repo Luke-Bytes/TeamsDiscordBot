@@ -5,7 +5,11 @@ export class Scheduler {
 
   static schedule(
     id: string,
-    callback: () => Promise<void | "skipped" | "needs_review"> | void | "skipped" | "needs_review",
+    callback: () =>
+      | Promise<void | "skipped" | "needs_review">
+      | void
+      | "skipped"
+      | "needs_review",
     targetTime: Date
   ) {
     const now = new Date();
@@ -26,15 +30,20 @@ export class Scheduler {
         if (this.tasks.get(id) !== timeout) return;
         const done = GameRecoveryCoordinator.enterOperation();
         if (!done) {
-          const deferred = GameRecoveryCoordinator.deferUntilCaptureAborts(() => {
-            if (this.tasks.get(id) === timeout) void execute();
-          });
-          if (!deferred && this.tasks.get(id) === timeout) this.tasks.delete(id);
+          const deferred = GameRecoveryCoordinator.deferUntilCaptureAborts(
+            () => {
+              if (this.tasks.get(id) === timeout) void execute();
+            }
+          );
+          if (!deferred && this.tasks.get(id) === timeout)
+            this.tasks.delete(id);
           return;
         }
         try {
           const outcome = await callback();
-          console.info(`Task '${id}' ${outcome === "skipped" ? "skipped" : outcome === "needs_review" ? "requires organiser attention" : "executed successfully"}.`);
+          console.info(
+            `Task '${id}' ${outcome === "skipped" ? "skipped" : outcome === "needs_review" ? "requires organiser attention" : "executed successfully"}.`
+          );
         } catch (error) {
           console.error(`Scheduled task '${id}' failed:`, error);
         } finally {

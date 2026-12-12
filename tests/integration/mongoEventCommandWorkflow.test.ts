@@ -39,69 +39,161 @@ test("bulk manual roster command previews privately and protects captains and co
     };
     const handler = new CommandHandler();
     handler.loadCommands();
-    const players = await Promise.all([2951,2952,2953,2954,2955,2956].map(n => player(n)));
-    const event = await eventService.create(guild, players[0].discordSnowflake, {
-      title: "Manual Cup", description: "Bulk command", terms: "Agree", capacity: 5,
-    });
+    const players = await Promise.all(
+      [2951, 2952, 2953, 2954, 2955, 2956].map((n) => player(n))
+    );
+    const event = await eventService.create(
+      guild,
+      players[0].discordSnowflake,
+      {
+        title: "Manual Cup",
+        description: "Bulk command",
+        terms: "Agree",
+        capacity: 5,
+      }
+    );
     await eventService.open(guild, event.id);
     const rows: EventSignup[] = [];
     for (const p of players) {
-      rows.push(await eventService.signup(guild, event.id, p.discordSnowflake, {
-        answers: {}, formRevision: event.formRevision, acceptedTerms: true,
-      }));
+      rows.push(
+        await eventService.signup(guild, event.id, p.discordSnowflake, {
+          answers: {},
+          formRevision: event.formRevision,
+          acceptedTerms: true,
+        })
+      );
       f.addMember(p.discordSnowflake, []);
     }
-    const a = await eventTeamService.create(guild, event.id, { name: "Alpha", playingCapacity: 3 });
+    const a = await eventTeamService.create(guild, event.id, {
+      name: "Alpha",
+      playingCapacity: 3,
+    });
     const b = await eventTeamService.create(guild, event.id, { name: "Beta" });
     await eventTeamService.setCaptain(guild, event.id, a.id, rows[0].id);
     await eventTeamService.assign(guild, event.id, b.id, rows[2].id);
-    const options = { team: a.id, players: rows.slice(0,3).map(r => r.minecraftUsername).join(", "), transfer: true };
+    const options = {
+      team: a.id,
+      players: rows
+        .slice(0, 3)
+        .map((r) => r.minecraftUsername)
+        .join(", "),
+      transfer: true,
+    };
     const preview = async (values = options) => {
-      const calls: { method: string; payload: any }[] = await f.slash(handler, "team", "bulk-assign", values);
-      check(calls.some(c => c.method === "defer" && c.payload.flags === MessageFlags.Ephemeral), "preview is private");
+      const calls: { method: string; payload: any }[] = await f.slash(
+        handler,
+        "team",
+        "bulk-assign",
+        values
+      );
+      check(
+        calls.some(
+          (c) =>
+            c.method === "defer" && c.payload.flags === MessageFlags.Ephemeral
+        ),
+        "preview is private"
+      );
       return calls;
     };
-    const control = (calls: Awaited<ReturnType<typeof preview>>, action: string) =>
-      calls.flatMap(c => (c.payload.components ?? []).flatMap((r: any) => r.toJSON().components))
-        .find((c: any) => c.custom_id.startsWith("event_bulk:" + action + ":"))?.custom_id as string | undefined;
-    const invalid = await preview({ ...options, players: rows[5].minecraftUsername });
+    const control = (
+      calls: Awaited<ReturnType<typeof preview>>,
+      action: string
+    ) =>
+      calls
+        .flatMap((c) =>
+          (c.payload.components ?? []).flatMap(
+            (r: any) => r.toJSON().components
+          )
+        )
+        .find((c: any) => c.custom_id.startsWith("event_bulk:" + action + ":"))
+        ?.custom_id as string | undefined;
+    const invalid = await preview({
+      ...options,
+      players: rows[5].minecraftUsername,
+    });
     check(!control(invalid, "confirm"), "reserve cannot be confirmed");
     const first = await preview();
     const cancel = control(first, "cancel");
     check(cancel, "cancel button exists");
     await f.click(handler, cancel!, "bulk");
-    equal(await db.eventTeamMembership.count({ where: { eventId: event.id } }), 2, "cancel is read-only");
+    equal(
+      await db.eventTeamMembership.count({ where: { eventId: event.id } }),
+      2,
+      "cancel is read-only"
+    );
     const next = await preview();
     const confirm = control(next, "confirm");
     check(confirm, "confirm button exists");
     await f.click(handler, confirm!, "bulk", rows[1].discordUserId);
-    equal(await db.eventTeamMembership.count({ where: { eventId: event.id } }), 2, "another user cannot confirm");
+    equal(
+      await db.eventTeamMembership.count({ where: { eventId: event.id } }),
+      2,
+      "another user cannot confirm"
+    );
     equal(syncCount, 0, "preview does not sync");
-    const outcome: { method: string; payload: any }[] = await f.click(handler, confirm!, "bulk");
-    check(outcome.some(c => c.payload.content?.includes("Bulk assignment saved")), "registered button saved");
+    const outcome: { method: string; payload: any }[] = await f.click(
+      handler,
+      confirm!,
+      "bulk"
+    );
+    check(
+      outcome.some((c) => c.payload.content?.includes("Bulk assignment saved")),
+      "registered button saved"
+    );
     equal(syncCount, 1, "one reconciliation per batch");
-    const members = await db.eventTeamMembership.findMany({ where: { eventId: event.id } });
+    const members = await db.eventTeamMembership.findMany({
+      where: { eventId: event.id },
+    });
     equal(members.length, 3, "three saved memberships");
-    check(members.every(m => m.teamId === a.id), "all three in destination");
-    equal(members.find(m => m.signupId === rows[0].id)?.kind, "PLAYING_CAPTAIN", "captain preserved");
+    check(
+      members.every((m) => m.teamId === a.id),
+      "all three in destination"
+    );
+    equal(
+      members.find((m) => m.signupId === rows[0].id)?.kind,
+      "PLAYING_CAPTAIN",
+      "captain preserved"
+    );
     await f.click(handler, confirm!, "bulk");
     equal(syncCount, 1, "replay cannot sync");
     const repeat = await preview();
     check(!control(repeat, "confirm"), "all already assigned; no confirmation");
-    const late = { guildId: guild, eventId: event.id, teamId: b.id, players: rows[3].minecraftUsername, transfer: false };
+    const late = {
+      guildId: guild,
+      eventId: event.id,
+      teamId: b.id,
+      players: rows[3].minecraftUsername,
+      transfer: false,
+    };
     const latePlan = await eventTeamBulkService.preview(late);
-    const assign = async (participant: string) => f.slash(handler, "team", "assign", { team: b.id, participant });
+    const assign = async (participant: string) =>
+      f.slash(handler, "team", "assign", { team: b.id, participant });
     const participants = rows[3].minecraftUsername + " " + rows[4].id;
     await assign(participants + " " + rows[5].minecraftUsername);
-    equal(await db.eventTeamMembership.count({ where: { teamId: b.id } }), 0, "invalid direct batch writes nothing");
+    equal(
+      await db.eventTeamMembership.count({ where: { teamId: b.id } }),
+      0,
+      "invalid direct batch writes nothing"
+    );
     const direct = await assign(participants);
-    check(direct.some((c: any) => c.payload.content?.includes("Assigned: 2")), "normal assign saves two players immediately");
-    equal(await db.eventTeamMembership.count({ where: { teamId: b.id } }), 2, "two assignments persisted");
+    check(
+      direct.some((c: any) => c.payload.content?.includes("Assigned: 2")),
+      "normal assign saves two players immediately"
+    );
+    equal(
+      await db.eventTeamMembership.count({ where: { teamId: b.id } }),
+      2,
+      "two assignments persisted"
+    );
     equal(syncCount, 2, "direct batch reconciles once");
     await assign(participants);
     equal(syncCount, 2, "repeat does not reconcile");
     let stale = false;
-    try { await eventTeamBulkService.confirm(late, latePlan); } catch (err) { stale = /stale/.test(String(err)); }
+    try {
+      await eventTeamBulkService.confirm(late, latePlan);
+    } catch (err) {
+      stale = /stale/.test(String(err));
+    }
     check(stale, "concurrent assignment invalidates preview");
   } finally {
     eventTeamDiscordSync.sync = oldSync;
@@ -417,18 +509,27 @@ test("manual event team commands recover pending cleanup without a draft", async
     await command("team", "remove", { participant: rows[3].id });
     await command("team", "assign", { team: red.id, participant: rows[3].id });
     const listCalls = await f.slash(handler, "team", "list", {});
-    const listReply = listCalls.find((c: { method: string }) => c.method === "edit")?.payload;
+    const listReply = listCalls.find(
+      (c: { method: string }) => c.method === "edit"
+    )?.payload;
     const fields = listReply?.embeds?.[0]?.toJSON().fields ?? [];
     check(
-      fields.some((field: { name: string; value: string }) =>
-        field.name === "Crimson — 2/4" &&
-        field.value.startsWith(`**${rows[0].minecraftUsername}**\n`)
+      fields.some(
+        (field: { name: string; value: string }) =>
+          field.name === "Crimson — 2/4" &&
+          field.value.startsWith(`**${rows[0].minecraftUsername}**\n`)
       ),
       "Renamed team shown in captain-first embed"
     );
-    check(listReply?.allowedMentions?.parse?.length === 0, "No roster mentions");
     check(
-      !listCalls.some((c: { method: string; payload: { flags?: number } }) => c.method === "defer" && c.payload?.flags === MessageFlags.Ephemeral),
+      listReply?.allowedMentions?.parse?.length === 0,
+      "No roster mentions"
+    );
+    check(
+      !listCalls.some(
+        (c: { method: string; payload: { flags?: number } }) =>
+          c.method === "defer" && c.payload?.flags === MessageFlags.Ephemeral
+      ),
       "Team list is public"
     );
     equal(f.requests.length, 0, "Manual setup has no Discord resources");

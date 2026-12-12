@@ -22,8 +22,13 @@ export class PrivateBallot {
   ) {
     this.voters = new Set(voters);
     this.candidates = new Set(candidates);
-    if (this.voters.size !== voters.length || this.candidates.size !== candidates.length ||
-        !Number.isSafeInteger(seats) || seats < 1 || seats > candidates.length)
+    if (
+      this.voters.size !== voters.length ||
+      this.candidates.size !== candidates.length ||
+      !Number.isSafeInteger(seats) ||
+      seats < 1 ||
+      seats > candidates.length
+    )
       throw new Error("Invalid ballot configuration.");
   }
 
@@ -33,9 +38,15 @@ export class PrivateBallot {
   }
 
   submit(voter: string, choices: readonly string[]): void {
-    if (this.locked || !this.voters.has(voter) || choices.length > this.seats ||
-        new Set(choices).size !== choices.length ||
-        choices.some((id) => !this.candidates.has(id) || (!this.allowSelf && id === voter)))
+    if (
+      this.locked ||
+      !this.voters.has(voter) ||
+      choices.length > this.seats ||
+      new Set(choices).size !== choices.length ||
+      choices.some(
+        (id) => !this.candidates.has(id) || (!this.allowSelf && id === voter)
+      )
+    )
       throw new Error("Ballot unavailable or invalid.");
     this.responses.set(voter, [...choices]);
   }
@@ -58,17 +69,22 @@ export class PrivateBallot {
     const definite: string[] = [];
     if (quorum) {
       const ranked = [...counts].sort((a, b) => b[1] - a[1]);
-      for (let i = 0; i < ranked.length && definite.length < this.seats;) {
+      for (let i = 0; i < ranked.length && definite.length < this.seats; ) {
         const score = ranked[i][1];
         const tied: string[] = [];
-        while (i < ranked.length && ranked[i][1] === score) tied.push(ranked[i++][0]);
+        while (i < ranked.length && ranked[i][1] === score)
+          tied.push(ranked[i++][0]);
         if (tied.length > this.seats - definite.length) break;
         definite.push(...tied.sort());
       }
     }
     return {
-      quorum, positiveBallots, definite, unresolvedSeats: this.seats - definite.length,
-      complete: quorum && definite.length === this.seats, counts,
+      quorum,
+      positiveBallots,
+      definite,
+      unresolvedSeats: this.seats - definite.length,
+      complete: quorum && definite.length === this.seats,
+      counts,
     };
   }
 

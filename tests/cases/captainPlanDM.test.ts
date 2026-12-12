@@ -133,7 +133,10 @@ test("CaptainPlanDMManager sends instructions and a standalone copyable template
     dmLog[2].content.includes(filled),
     "Preview should preserve the copied formatting"
   );
-  assert(dmLog[2].components?.length === 1, "Preview should offer confirmation");
+  assert(
+    dmLog[2].components?.length === 1,
+    "Preview should offer confirmation"
+  );
 });
 
 test("CaptainPlanDMManager reports a failed second DM", async () => {
@@ -402,7 +405,8 @@ test("CaptainPlanDMManager prompts for late joiners and can send only to them", 
   const lateCount = deliveries["p-late"]?.length ?? 0;
   const existingCount = deliveries["p10"]?.length ?? 0;
   assert(
-    lateCount === 2 && deliveries["p-late"][1].includes("Updated plan for new member"),
+    lateCount === 2 &&
+      deliveries["p-late"][1].includes("Updated plan for new member"),
     "Late joiner should receive the original and the confirmed revision"
   );
   assert(
@@ -505,8 +509,12 @@ test("CaptainPlanDMManager coalesces multiple late joiners into one prompt", asy
   assert(
     (deliveries["p-late-a"]?.length ?? 0) === 2 &&
       (deliveries["p-late-b"]?.length ?? 0) === 2 &&
-      deliveries["p-late-a"][0].includes("Initial coordinated plan for everyone.") &&
-      deliveries["p-late-b"][0].includes("Initial coordinated plan for everyone."),
+      deliveries["p-late-a"][0].includes(
+        "Initial coordinated plan for everyone."
+      ) &&
+      deliveries["p-late-b"][0].includes(
+        "Initial coordinated plan for everyone."
+      ),
     "Both late joiners should receive the original plan and the requested update"
   );
   assert(
@@ -515,11 +523,20 @@ test("CaptainPlanDMManager coalesces multiple late joiners into one prompt", asy
   );
 });
 
-
 test("Replacement captain notification failure does not reject a committed assignment", async () => {
   const manager = new CaptainPlanDMManager();
   (manager as any).sessions.set("old-captain", { team: "RED" });
-  (manager as any).startForCaptain = async () => { throw new Error("DM unavailable"); };
-  await manager.replaceCaptainDuringPlay({} as Client, "RED", "old-captain", "new-captain");
-  assert(!manager.hasPendingSession("old-captain"), "former captain session invalidated");
+  (manager as any).startForCaptain = async () => {
+    throw new Error("DM unavailable");
+  };
+  await manager.replaceCaptainDuringPlay(
+    {} as Client,
+    "RED",
+    "old-captain",
+    "new-captain"
+  );
+  assert(
+    !manager.hasPendingSession("old-captain"),
+    "former captain session invalidated"
+  );
 });

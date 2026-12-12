@@ -25,13 +25,13 @@ Prefer direct Discord buttons/select menus/ephemeral responses over requiring pl
 4. **Confirm:** organiser accepts/rejects the preview; locking teams uses the existing serialised roster-operation and Discord role-sync approach. Do not commit team changes solely because a preview was rendered or an interaction timed out.
 5. **Play and finish:** apply game overlays before `/game start`; communicate any voluntary gameplay rules to every affected player; then use the existing `/game end`, `/winner set`, `/game shutdown` path. Save scenario metadata alongside match history without changing ordinary Elo rules by accident.
 
-Suggested state vocabulary for a future implementation: `configured → collecting → locked → ready → completed`, with `cancelled` and `invalidated` paths. This is *conceptual*; it is not a demand for a new framework or database model.
+Suggested state vocabulary for a future implementation: `configured → collecting → locked → ready → completed`, with `cancelled` and `invalidated` paths. This is _conceptual_; it is not a demand for a new framework or database model.
 
 ## Rules common to all scenario interactions
 
 - **Who may act:** only verified registered participants can answer/vote; only a live member of the appropriate team can act as its captain; only authorised organisers configure, cancel, approve final rosters or override an issue.
 - **Binding:** bind every interaction to a match/lifecycle token, owner, phase and deadline. Reject outdated, forwarded, double-submitted or post-start interactions with an informative message. Treat Discord API failure and duplicate clicks as normal conditions.
-- **Membership:** removing/unregistering a player invalidates their answer and votes cast *as a player*; newly registered users may join only before the relevant freeze. If a roster change makes a published result invalid, return to a safe preview/recovery path, never silently leave ghost assignments.
+- **Membership:** removing/unregistering a player invalidates their answer and votes cast _as a player_; newly registered users may join only before the relevant freeze. If a roster change makes a published result invalid, return to a safe preview/recovery path, never silently leave ghost assignments.
 - **Privacy:** private ballots, questionnaire responses, targeted picks and preference graphs should be visible only to relevant actors or organisers as needed. Publish summaries, not raw private answers or identities behind anonymous cards.
 - **Randomness:** unbiased sampling/shuffle, no duplicate candidate in one hand, no self-vote, no identity appearing twice in a team roster. Fix a selection once displayed; interaction retries must not redraw outcomes. Keep enough server-side audit state to explain results without exposing private votes.
 - **Deadlines:** explicit open and close times, visible completion counts, reminders, a defined nonresponse result, and a modest deadline extension when viable. Do not hold the match indefinitely for one missing player.
@@ -49,14 +49,14 @@ If an optional restriction cannot be verified in Minecraft, the bot must say **"
 
 ## Interoperability / boundaries
 
-| Primary selection | Compatible extension | Caution |
-| --- | --- | --- |
-| Mystery Dungeon | Later captain assignment; Cursed Classes | Not simultaneously with Partners in Crime or a normal draft |
-| Partners in Crime | Later captain assignment; Cursed Classes | Cannot promise all preferences are satisfied |
-| People's Captains | Standard draft, snake, Masked, Roulette | Election chooses captains, **not** teams |
-| Masked Draft | Captain's Wildcards; Cursed Classes | Preserve masking in all embeds, logs visible to users and previews until reveal |
-| Draft Roulette | Captain's Wildcards; Cursed Classes | Wildcard availability depends on offer count |
-| Any finalised teams | Cursed Classes | Class pool must be valid for both sides; requires external honour-rule enforcement |
+| Primary selection   | Compatible extension                     | Caution                                                                            |
+| ------------------- | ---------------------------------------- | ---------------------------------------------------------------------------------- |
+| Mystery Dungeon     | Later captain assignment; Cursed Classes | Not simultaneously with Partners in Crime or a normal draft                        |
+| Partners in Crime   | Later captain assignment; Cursed Classes | Cannot promise all preferences are satisfied                                       |
+| People's Captains   | Standard draft, snake, Masked, Roulette  | Election chooses captains, **not** teams                                           |
+| Masked Draft        | Captain's Wildcards; Cursed Classes      | Preserve masking in all embeds, logs visible to users and previews until reveal    |
+| Draft Roulette      | Captain's Wildcards; Cursed Classes      | Wildcard availability depends on offer count                                       |
+| Any finalised teams | Cursed Classes                           | Class pool must be valid for both sides; requires external honour-rule enforcement |
 
 Default to **one** gameplay overlay. Combining more than one complex twist should be a deliberate future enhancement with cross-compatibility tests.
 

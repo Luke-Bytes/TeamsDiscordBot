@@ -4,18 +4,18 @@ This document describes the **implemented foundation**, not gameplay for any of 
 
 ## Where the pieces live
 
-| Module | Responsibility |
-| --- | --- |
-| `src/logic/scenarios/ScenarioRegistry.ts` | Single source of names, IDs, categories, capabilities, implementation and enabled status |
-| `ScenarioTypes.ts` | Narrow TypeScript contracts for hooks, phases, configuration, actions, rosters |
-| `ScenarioCoordinator.ts` | Per-`GameInstance` lifecycle, stage ownership, private choices, versioned snapshot, invalidation, fallback, restart review |
-| `ScenarioInteractionRouter.ts` | Shared Discord button/select/modal routing (`fwsc:` prefix) with verified user and organiser role; always ephemeral |
-| `ScenarioPromptDelivery.ts` | Best-effort private registration prompts (ephemeral for self, DM for organiser-added players), with self-service reopening |
-| `ScenarioTeamPickingSession.ts` | Organiser preview for proposed RED/BLUE/UNDECIDED teams, validation, confirmation and cancellation |
-| `TeamCommand.ts` | **Authoritative roster lock and role finalisation** for both normal and scenario team sessions; `previewScenarioTeams` and `confirmScenarioCaptains` |
-| `AnnouncementCommand.ts` | Optional scenario and No Elo options, previews and confirmation |
-| `GameInstance.ts`, `CurrentGameManager.ts`, `GameCommand.ts` | Match ownership, registration and reset hooks, automatic captain/draft ownership, start gate |
-| `ActiveGameRecovery.ts`, `MatchPersistence.ts` | Validated saved scenario snapshot and public historical match metadata |
+| Module                                                       | Responsibility                                                                                                                                       |
+| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/logic/scenarios/ScenarioRegistry.ts`                    | Single source of names, IDs, categories, capabilities, implementation and enabled status                                                             |
+| `ScenarioTypes.ts`                                           | Narrow TypeScript contracts for hooks, phases, configuration, actions, rosters                                                                       |
+| `ScenarioCoordinator.ts`                                     | Per-`GameInstance` lifecycle, stage ownership, private choices, versioned snapshot, invalidation, fallback, restart review                           |
+| `ScenarioInteractionRouter.ts`                               | Shared Discord button/select/modal routing (`fwsc:` prefix) with verified user and organiser role; always ephemeral                                  |
+| `ScenarioPromptDelivery.ts`                                  | Best-effort private registration prompts (ephemeral for self, DM for organiser-added players), with self-service reopening                           |
+| `ScenarioTeamPickingSession.ts`                              | Organiser preview for proposed RED/BLUE/UNDECIDED teams, validation, confirmation and cancellation                                                   |
+| `TeamCommand.ts`                                             | **Authoritative roster lock and role finalisation** for both normal and scenario team sessions; `previewScenarioTeams` and `confirmScenarioCaptains` |
+| `AnnouncementCommand.ts`                                     | Optional scenario and No Elo options, previews and confirmation                                                                                      |
+| `GameInstance.ts`, `CurrentGameManager.ts`, `GameCommand.ts` | Match ownership, registration and reset hooks, automatic captain/draft ownership, start gate                                                         |
+| `ActiveGameRecovery.ts`, `MatchPersistence.ts`               | Validated saved scenario snapshot and public historical match metadata                                                                               |
 
 ## Stable registry IDs
 
@@ -64,7 +64,7 @@ On failure or a restart, `needs_review` blocks automatic progression and `/game 
 
 ## Private interaction contract
 
-`openAction({id, kind, ownerId, role, deadline, allowUpdates})` generates a Discord component custom ID in the form `fwsc:<game token>:<action id>:<Discord user id>`. The shared router passes the *actual* Discord `interaction.user.id`, verifies the member for organiser roles, and stores the response via the existing serialized roster lock. For button, select and modal UX, normal Discord.js builders may embed this ID; they do **not** need a new CommandHandler branch.
+`openAction({id, kind, ownerId, role, deadline, allowUpdates})` generates a Discord component custom ID in the form `fwsc:<game token>:<action id>:<Discord user id>`. The shared router passes the _actual_ Discord `interaction.user.id`, verifies the member for organiser roles, and stores the response via the existing serialized roster lock. For button, select and modal UX, normal Discord.js builders may embed this ID; they do **not** need a new CommandHandler branch.
 
 `submitAction`/`applyAction` reject wrong user, unknown/expired/replayed action, wrong phase, stale game, unregistered participant, non-captain, insufficient organiser role, duplicate single-use response, or expired deadline. Editable responses may be changed before deadline. Values are size- and structure-validated JSON; do not put Discord tokens, unsafe objects or private responses in the custom ID or public messages. `onActionSubmitted` lets the implementation react to accepted, private input. `expireActions()` removes stale tracked actions; only configured stage activations (not individual answer expiry) receive scheduler jobs.
 
@@ -76,7 +76,7 @@ Important: **Actions are server-side game data**, not a replacement for the futu
 
 A proposal must first be `markReady()` and is confirmed through a `ScenarioTeamPickingSession` under the **same TeamCommand roster lock** used for ordinary team sessions. TeamCommand checks organiser role, rejects obsolete message buttons, syncs team/captain roles and only then emits the existing game-start prompt. A failed role sync warns organisers instead of asserting complete external state. A roster change during an unconfirmed preview prevents commit. `/team reset` invalidates scenario prep when its result depends on teams.
 
-For a captain election use `confirmScenarioCaptains(guild, redId, blueId)` *after* the election is ready and organiser-approved. It verifies membership, updates Discord roles before committing `setTeamCaptain`, and completes the captain-selection scenario. Do not change `game.teams` or `captain` flags directly from your scenario's Discord handler.
+For a captain election use `confirmScenarioCaptains(guild, redId, blueId)` _after_ the election is ready and organiser-approved. It verifies membership, updates Discord roles before committing `setTeamCaptain`, and completes the captain-selection scenario. Do not change `game.teams` or `captain` flags directly from your scenario's Discord handler.
 
 ## Persistence and restart recovery
 
@@ -96,7 +96,8 @@ Example: Mystery Dungeon team formation.
 
    export const mysteryDungeon: ScenarioImplementation = {
      validateConfig(config) {
-       if (Object.keys(config).length) throw new Error("Mystery Dungeon has no configurable options yet.");
+       if (Object.keys(config).length)
+         throw new Error("Mystery Dungeon has no configurable options yet.");
      },
      registrationPrompt(game, userId, customId) {
        // Build this player's private Discord controls (using customId).
@@ -114,7 +115,9 @@ Example: Mystery Dungeon team formation.
        // Remove references to departed people from any derived private data.
      },
      checkReadyToStart(game) {
-       return game.hasFinalizedPlayableTeams() ? null : "Teams are not finalised.";
+       return game.hasFinalizedPlayableTeams()
+         ? null
+         : "Teams are not finalised.";
      },
      onCancel() {
        // Cancel any scenario-specific Discord collectors and timers.
@@ -132,14 +135,14 @@ Example: Mystery Dungeon team formation.
 
 Each enabled scenario can opt into `ScenarioDefinition.triggers`. One definition may have **multiple stage policies**. The entry-point types are:
 
-| Type | Entry point |
-| --- | --- |
-| `on_registration` | Per registered Discord user; one pending action per participant, editable if `allowUpdates` is true |
-| `before_game_start` | Scheduled at `game.startTime - offsetMinutes` (typically T−15); optionally start early with `manual: true` |
-| `on_captains_ready` | After both RED/BLUE captains have been assigned through the normal captain setter |
-| `on_teams_finalized` | After authoritative role/team confirmation, not after a proposed preview |
-| `on_draft_start` | When the draft automation reaches a scenario-owned draft, or when a compatible ordinary draft reaches its draft-turn callback |
-| `manual` | Organiser-only explicit stage activation |
+| Type                 | Entry point                                                                                                                   |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `on_registration`    | Per registered Discord user; one pending action per participant, editable if `allowUpdates` is true                           |
+| `before_game_start`  | Scheduled at `game.startTime - offsetMinutes` (typically T−15); optionally start early with `manual: true`                    |
+| `on_captains_ready`  | After both RED/BLUE captains have been assigned through the normal captain setter                                             |
+| `on_teams_finalized` | After authoritative role/team confirmation, not after a proposed preview                                                      |
+| `on_draft_start`     | When the draft automation reaches a scenario-owned draft, or when a compatible ordinary draft reaches its draft-turn callback |
+| `manual`             | Organiser-only explicit stage activation                                                                                      |
 
 Policies use stable short `id` values. Optional `minPlayers`, `requireCaptains`, `requireFinalTeams`, `captureRoster` and `requiredPhase` constrain execution. `offsetMinutes` controls the scheduled deadline and may also override the registration-answer cutoff. The framework checks the current match, start state, completion, recovery gate, prerequisites and roster-operation lock **again at activation**. When a guild is available it reconciles participant membership before capturing identities. `activateTrigger(game, policy, rosterIds)` is the only scenario implementation callback for stage activation, regardless of whether a timer, lifecycle signal or organiser invoked it. It may open new actions, change collection stages through `markReady`, or leave the stage `active` while the scenario collects responses. It must not directly overwrite captains or live team arrays.
 
@@ -162,9 +165,21 @@ A preserved restart restores validated trigger and prompt metadata but **never r
 
 ```ts
 const triggers = [
-  { id: "questionnaire", type: "on_registration", kind: "questionnaire", allowUpdates: true },
-  { id: "lock", type: "before_game_start", offsetMinutes: 15, manual: true,
-    minPlayers: 2, captureRoster: true, requiredPhase: "collecting" },
+  {
+    id: "questionnaire",
+    type: "on_registration",
+    kind: "questionnaire",
+    allowUpdates: true,
+  },
+  {
+    id: "lock",
+    type: "before_game_start",
+    offsetMinutes: 15,
+    manual: true,
+    minPlayers: 2,
+    captureRoster: true,
+    requiredPhase: "collecting",
+  },
 ] satisfies ScenarioTriggerPolicy[];
 
 // Future Mystery Dungeon implementation:

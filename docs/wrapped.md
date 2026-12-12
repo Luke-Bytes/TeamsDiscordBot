@@ -16,14 +16,14 @@ Overview uses the latest known IGN, three factual headline counts, a determinist
 
 ## Catalogue (54 possible cards, not guaranteed per player)
 
-| Family | Cards |
-|---|---|
-| People (13) | Partner in Crime, Best Duo, Cursed Duo, Familiar Faces, Social Butterfly, Across Enemy Lines, Favourite Matchup, Nemesis, Betrayal Arc, Always Opposite, Dream Team, Trusted Lieutenant, Captain's Nemesis |
-| Journey (11) | Streak Mode, Comeback Kid, Peak Form, Consistency King, Second-Half Surge, Hot Finisher, Turning Point, Red at Heart, Blue Blooded, Colour Advantage, The Coin Flip |
-| Rating (6) | Mountain Climber, Upset Artist, Underdog Run, Balanced Battle, Upset Captain, Double Trouble |
-| Maps/variety (9) | World Traveller, Home Turf, Map Master, Cursed Map, Versatile Victor, Creature of Habit, Modifier Magnet, Chaos Enjoyer, Scenario Explorer |
-| Draft (4) | Captain's Favourite, Diamond in the Rough, First-Pick Pressure, Last-Pick Lore |
-| Achievements (11) | Teammates' Pick, MVP Machine, MVP Spotlight, Captain Chapter, Leading by Example, Community Regular, Day One, Until the End, Never Misses, Ballot Regular, Weekend Warrior |
+| Family            | Cards                                                                                                                                                                                                      |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| People (13)       | Partner in Crime, Best Duo, Cursed Duo, Familiar Faces, Social Butterfly, Across Enemy Lines, Favourite Matchup, Nemesis, Betrayal Arc, Always Opposite, Dream Team, Trusted Lieutenant, Captain's Nemesis |
+| Journey (11)      | Streak Mode, Comeback Kid, Peak Form, Consistency King, Second-Half Surge, Hot Finisher, Turning Point, Red at Heart, Blue Blooded, Colour Advantage, The Coin Flip                                        |
+| Rating (6)        | Mountain Climber, Upset Artist, Underdog Run, Balanced Battle, Upset Captain, Double Trouble                                                                                                               |
+| Maps/variety (9)  | World Traveller, Home Turf, Map Master, Cursed Map, Versatile Victor, Creature of Habit, Modifier Magnet, Chaos Enjoyer, Scenario Explorer                                                                 |
+| Draft (4)         | Captain's Favourite, Diamond in the Rough, First-Pick Pressure, Last-Pick Lore                                                                                                                             |
+| Achievements (11) | Teammates' Pick, MVP Machine, MVP Spotlight, Captain Chapter, Leading by Example, Community Regular, Day One, Until the End, Never Misses, Ballot Regular, Weekend Warrior                                 |
 
 ## Eligibility and selection
 

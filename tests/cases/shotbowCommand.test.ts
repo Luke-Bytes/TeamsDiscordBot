@@ -8,9 +8,7 @@ import ShotbowCommand, {
   addMinecraftServices,
   buildShotbowEmbed,
 } from "../../src/commands/ShotbowCommand";
-import {
-  retrieveApprovedKnowledge,
-} from "../../src/ai/Knowledge";
+import { retrieveApprovedKnowledge } from "../../src/ai/Knowledge";
 
 function json(body: unknown, status = 200, headers = {}) {
   return new Response(JSON.stringify(body), { status, headers });
@@ -179,7 +177,10 @@ test("Shotbow uses fixed Java address without credentials", async () => {
 test("Shotbow command defers publicly and edits with a clean embed for every outcome", async () => {
   for (const [body, expected] of [
     [online(), "🟢 **Online**"],
-    [{ online: false, eula_blocked: false }, "🔴 **Server address unreachable**"],
+    [
+      { online: false, eula_blocked: false },
+      "🔴 **Server address unreachable**",
+    ],
     [{ success: false }, "🟠 **Status unavailable**"],
   ] as const) {
     let deferred = false;
@@ -209,7 +210,8 @@ test("Shotbow command defers publicly and edits with a clean embed for every out
     assert(reply?.embeds?.length === 1, "Single embed");
     const embed = reply.embeds[0].toJSON();
     assert(
-      embed.title === "Shotbow Network" && embed.description.startsWith(expected),
+      embed.title === "Shotbow Network" &&
+        embed.description.startsWith(expected),
       "Correct status"
     );
     assert(
@@ -221,7 +223,8 @@ test("Shotbow command defers publicly and edits with a clean embed for every out
       (field: { name: string }) => field.name === "Minecraft service checks"
     );
     assert(
-      serviceField?.value.includes("Issues being reported") && !serviceField.inline,
+      serviceField?.value.includes("Issues being reported") &&
+        !serviceField.inline,
       "Auth check failure does not hide Shotbow status"
     );
     assert(
@@ -293,12 +296,14 @@ test("Shotbow displays official totals and only populated allowlisted modes", as
   const fields = buildShotbowEmbed(status).toJSON().fields ?? [];
   assert(
     fields[0]?.name === "Players online" &&
-      fields[0].value === "**39/1,000**" && fields[0].inline,
+      fields[0].value === "**39/1,000**" &&
+      fields[0].inline,
     "Official network total"
   );
   const desc = fields[1]?.value ?? "";
   assert(
-    fields[1]?.name === "Active game modes" && fields[1].inline &&
+    fields[1]?.name === "Active game modes" &&
+      fields[1].inline &&
       desc === "**Annihilation:** 31\n**MineZ:** 6",
     "Populated modes in their own field"
   );
@@ -353,9 +358,9 @@ test("Shotbow omits invalid mode counts and zero counts without inventing data",
   const status = await api.getStatus();
   assert(status.population?.modes.length === 0, "No invalid or absent modes");
   assert(
-    !buildShotbowEmbed(status).toJSON().fields?.some(
-      (field) => field.name === "Active game modes"
-    ),
+    !buildShotbowEmbed(status)
+      .toJSON()
+      .fields?.some((field) => field.name === "Active game modes"),
     "No empty modes field"
   );
 });
@@ -467,7 +472,9 @@ test("Shotbow logs safe provider diagnostics only for actual requests", async ()
 
 test("Minecraft services uses credential-free public probes and caches independently", async () => {
   let now = 0;
-  const key = generateKeyPairSync("rsa", { modulusLength: 1024 }).publicKey.export({ format: "der", type: "spki" }).toString("base64");
+  const key = generateKeyPairSync("rsa", { modulusLength: 1024 })
+    .publicKey.export({ format: "der", type: "spki" })
+    .toString("base64");
   let microsoftCalls = 0;
   let sessionCalls = 0;
   let keysCalls = 0;
@@ -628,44 +635,79 @@ test("Minecraft public keys reject malformed key material independently of other
   const api = new MinecraftServicesAPI(async (input) => {
     const url = String(input);
     if (url.includes("hasJoined")) return new Response(null, { status: 204 });
-    if (url.includes("publickeys")) return json({
-      profilePropertyKeys: [{ publicKey: "not a key" }],
-      playerCertificateKeys: [{ publicKey: "bm90LWEtb2tleQ==" }],
-    });
+    if (url.includes("publickeys"))
+      return json({
+        profilePropertyKeys: [{ publicKey: "not a key" }],
+        playerCertificateKeys: [{ publicKey: "bm90LWEtb2tleQ==" }],
+      });
     return json({}, 403);
   });
   const result = await api.getStatus();
-  assert(result.keysProbe === "unknown" && result.sessionProbe === "responding", "Malformed keys cannot erase independent evidence or appear healthy");
+  assert(
+    result.keysProbe === "unknown" && result.sessionProbe === "responding",
+    "Malformed keys cannot erase independent evidence or appear healthy"
+  );
 });
 
 test("Throwing diagnostic logger does not erase independent provider results", async () => {
-  const warn = () => { throw new Error("logger unavailable"); };
-  const api = new ShotbowStatusAPI(async (input) =>
-    String(input).includes("shotbow.net/serverList")
-      ? json({}, 503) : json(online(12, 100)),
-    Date.now, 5000, warn);
-  assert((await api.getStatus()).kind === "online", "Ping survives failure of population logging");
-  const services = new MinecraftServicesAPI(async (input) =>
-    String(input).includes("hasJoined") ? new Response(null, { status: 204 }) : json({}, 503),
-    Date.now, 5000, warn);
+  const warn = () => {
+    throw new Error("logger unavailable");
+  };
+  const api = new ShotbowStatusAPI(
+    async (input) =>
+      String(input).includes("shotbow.net/serverList")
+        ? json({}, 503)
+        : json(online(12, 100)),
+    Date.now,
+    5000,
+    warn
+  );
+  assert(
+    (await api.getStatus()).kind === "online",
+    "Ping survives failure of population logging"
+  );
+  const services = new MinecraftServicesAPI(
+    async (input) =>
+      String(input).includes("hasJoined")
+        ? new Response(null, { status: 204 })
+        : json({}, 503),
+    Date.now,
+    5000,
+    warn
+  );
   const result = await services.getStatus();
-  assert(result.sessionProbe === "responding" && result.keysProbe === "error" && result.microsoftProbe === "error", "Each endpoint retains independent evidence");
+  assert(
+    result.sessionProbe === "responding" &&
+      result.keysProbe === "error" &&
+      result.microsoftProbe === "error",
+    "Each endpoint retains independent evidence"
+  );
 });
 
 test("Shotbow command preserves successful results on unexpected diagnostic rejection", async () => {
   for (const failShotbow of [true, false]) {
-    const shotbow = { getStatus: async () => {
-      if (failShotbow) throw new Error("unexpected");
-      return { kind: "online", online: 12, max: 100 };
-    } } as unknown as ShotbowStatusAPI;
-    const services = { getStatus: async () => {
-      if (!failShotbow) throw new Error("unexpected");
-      return { sessionProbe: "responding", keysProbe: "unknown", microsoftProbe: "unknown" };
-    } } as unknown as MinecraftServicesAPI;
+    const shotbow = {
+      getStatus: async () => {
+        if (failShotbow) throw new Error("unexpected");
+        return { kind: "online", online: 12, max: 100 };
+      },
+    } as unknown as ShotbowStatusAPI;
+    const services = {
+      getStatus: async () => {
+        if (!failShotbow) throw new Error("unexpected");
+        return {
+          sessionProbe: "responding",
+          keysProbe: "unknown",
+          microsoftProbe: "unknown",
+        };
+      },
+    } as unknown as MinecraftServicesAPI;
     let reply: any;
     await new ShotbowCommand(shotbow, services).execute({
       deferReply: async () => {},
-      editReply: async (payload: any) => { reply = payload; },
+      editReply: async (payload: any) => {
+        reply = payload;
+      },
     } as any);
     const embed = reply.embeds[0].toJSON();
     assert(

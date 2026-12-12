@@ -24,7 +24,8 @@ export async function eventTransaction<T>(
         throw error;
       // Remote transactions can overlap across several network round trips.
       // Back off with jitter rather than exhausting retries against one writer.
-      const backoff = Math.min(400, 25 * 2 ** attempt) + Math.floor(Math.random() * 25);
+      const backoff =
+        Math.min(400, 25 * 2 ** attempt) + Math.floor(Math.random() * 25);
       await new Promise<void>((resolve) => setTimeout(resolve, backoff));
     }
   }

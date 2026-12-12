@@ -108,13 +108,18 @@ export class DiscordUtil {
     const voiceChannel = guild.channels.cache.get(vcId);
 
     if (!voiceChannel || !voiceChannel.isVoiceBased()) {
-      throw new Error(`Cannot move game players: voice channel ${vcId} is unavailable`);
+      throw new Error(
+        `Cannot move game players: voice channel ${vcId} is unavailable`
+      );
     }
 
     try {
-      const member = cachedMember ?? await guild.members.fetch(discordSnowflake);
+      const member =
+        cachedMember ?? (await guild.members.fetch(discordSnowflake));
       if (!member) {
-        throw new Error(`Cannot move game player: member ${discordSnowflake} unavailable`);
+        throw new Error(
+          `Cannot move game player: member ${discordSnowflake} unavailable`
+        );
       }
 
       if (!member.voice?.channelId) {
@@ -237,7 +242,9 @@ export class DiscordUtil {
   ): Promise<void> {
     const role = guild.roles.cache.get(roleId);
     if (!role) {
-      throw new Error(`Cannot reconcile role ${roleId}: role missing from guild cache`);
+      throw new Error(
+        `Cannot reconcile role ${roleId}: role missing from guild cache`
+      );
     }
 
     const members = Array.from(role.members.values());
@@ -247,11 +254,17 @@ export class DiscordUtil {
         batch.map((member) => member.roles.remove(role))
       );
       const failures = results.filter(
-        (result): result is PromiseRejectedResult => result.status === "rejected"
+        (result): result is PromiseRejectedResult =>
+          result.status === "rejected"
       );
       if (failures.length) {
-        console.error(`Role cleanup failures role=${roleId}`, failures.map((failure) => failure.reason));
-        throw new Error(`Role cleanup incomplete role=${roleId} failed=${failures.length}`);
+        console.error(
+          `Role cleanup failures role=${roleId}`,
+          failures.map((failure) => failure.reason)
+        );
+        throw new Error(
+          `Role cleanup incomplete role=${roleId} failed=${failures.length}`
+        );
       }
       await delay(delayMs);
     }
@@ -286,11 +299,17 @@ export class DiscordUtil {
         batch.map((member) => member.voice.setChannel(toChannel))
       );
       const failures = results.filter(
-        (result): result is PromiseRejectedResult => result.status === "rejected"
+        (result): result is PromiseRejectedResult =>
+          result.status === "rejected"
       );
       if (failures.length) {
-        console.error(`Voice cleanup failures source=${fromChannelId}`, failures.map((failure) => failure.reason));
-        throw new Error(`Voice cleanup incomplete source=${fromChannelId} failed=${failures.length}`);
+        console.error(
+          `Voice cleanup failures source=${fromChannelId}`,
+          failures.map((failure) => failure.reason)
+        );
+        throw new Error(
+          `Voice cleanup incomplete source=${fromChannelId} failed=${failures.length}`
+        );
       }
       await delay(delayMs);
     }
@@ -312,40 +331,47 @@ export class DiscordUtil {
       for (let batch = 0; batch < 20; batch++) {
         try {
           const messages = await channel.messages.fetch({ limit: 100 });
-            if (messages.size === 0) break;
+          if (messages.size === 0) break;
 
-            const recentMessages: string[] = [];
-            const oldMessages: Message[] = [];
+          const recentMessages: string[] = [];
+          const oldMessages: Message[] = [];
 
-            messages.forEach((msg) => {
-              const isOld =
-                Date.now() - msg.createdTimestamp >=
-                messageAgeDays * 24 * 60 * 60 * 1000;
-              if (isOld) {
-                oldMessages.push(msg);
-              } else {
-                recentMessages.push(msg.id);
-              }
-            });
+          messages.forEach((msg) => {
+            const isOld =
+              Date.now() - msg.createdTimestamp >=
+              messageAgeDays * 24 * 60 * 60 * 1000;
+            if (isOld) {
+              oldMessages.push(msg);
+            } else {
+              recentMessages.push(msg.id);
+            }
+          });
 
-            if (recentMessages.length > 0) {
-              try {
-                await channel.bulkDelete(recentMessages, true);
-              } catch (error) {
-                if (!isUnknownMessage(error)) throw error;
-                console.warn(`Messages already removed during cleanup channel=${channelId} code=10008`);
-              }
-              console.log(
-                `Cleared ${recentMessages.length} recent messages in ${channel.name}`
+          if (recentMessages.length > 0) {
+            try {
+              await channel.bulkDelete(recentMessages, true);
+            } catch (error) {
+              if (!isUnknownMessage(error)) throw error;
+              console.warn(
+                `Messages already removed during cleanup channel=${channelId} code=10008`
               );
             }
+            console.log(
+              `Cleared ${recentMessages.length} recent messages in ${channel.name}`
+            );
+          }
 
-            for (const msg of oldMessages) {
-              await withObsoleteMessageGuard("delete", msg, () => msg.delete());
-              console.log(`Cleanup processed old message ${msg.id} in ${channel.name}`);
-            }
+          for (const msg of oldMessages) {
+            await withObsoleteMessageGuard("delete", msg, () => msg.delete());
+            console.log(
+              `Cleanup processed old message ${msg.id} in ${channel.name}`
+            );
+          }
         } catch (error) {
-          console.error(`Message cleanup failed guild=${guild.id} channel=${channelId}`, error);
+          console.error(
+            `Message cleanup failed guild=${guild.id} channel=${channelId}`,
+            error
+          );
           throw error;
         }
       }

@@ -14,12 +14,17 @@ export class RegistrationIdentity {
     return result;
   }
 
-  static readonly ownershipConflict = "That Minecraft account is already linked to another member.";
+  static readonly ownershipConflict =
+    "That Minecraft account is already linked to another member.";
 
   static ownershipConditions(uuid: string): Prisma.PlayerWhereInput[] {
     return [
       { primaryMinecraftAccount: { equals: uuid, mode: "insensitive" } },
-      { minecraftAccounts: { hasSome: [uuid.toLowerCase(), uuid.toUpperCase()] } },
+      {
+        minecraftAccounts: {
+          hasSome: [uuid.toLowerCase(), uuid.toUpperCase()],
+        },
+      },
     ];
   }
 
@@ -81,16 +86,30 @@ export class RegistrationIdentity {
     // Explicit and mass registrations only need a forward lookup here. Resolve
     // the current profile under the roster lock, after membership verification.
     // Implicit registration retains its earlier lookup as an outage fallback.
-    const resolved = !requested ? await MojangAPI.uuidToUsername(uuid, true) : null;
+    const resolved = !requested
+      ? await MojangAPI.uuidToUsername(uuid, true)
+      : null;
     const fallback = requested || latest;
     const ign = resolved ?? fallback;
     if (!ign || !MojangAPI.validateUsername(ign)) {
-      return { error: "Unable to retrieve a verified Minecraft username. Please retry later." };
+      return {
+        error:
+          "Unable to retrieve a verified Minecraft username. Please retry later.",
+      };
     }
     return {
-      identity: Object.freeze(new RegistrationIdentity(
-        discordSnowflake, gameToken, uuid, ign, playerId, primary, latest, accounts
-      )),
+      identity: Object.freeze(
+        new RegistrationIdentity(
+          discordSnowflake,
+          gameToken,
+          uuid,
+          ign,
+          playerId,
+          primary,
+          latest,
+          accounts
+        )
+      ),
     };
   }
 }

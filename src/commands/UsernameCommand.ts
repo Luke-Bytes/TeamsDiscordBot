@@ -68,7 +68,9 @@ export default class UsernameCommand implements Command {
     const newUUID = newLookup.uuid;
 
     const oldPlayer = await prismaClient.player.findFirst({
-      where: { primaryMinecraftAccount: { equals: oldUUID, mode: "insensitive" } },
+      where: {
+        primaryMinecraftAccount: { equals: oldUUID, mode: "insensitive" },
+      },
     });
 
     if (!oldPlayer) {
@@ -109,8 +111,13 @@ export default class UsernameCommand implements Command {
         newUsername
       );
     } catch (error) {
-      if (error instanceof Error && error.message === RegistrationIdentity.ownershipConflict) {
-        await interaction.editReply(`The requested identity is already associated with a player; no change was made: ${safeNewUsername}`);
+      if (
+        error instanceof Error &&
+        error.message === RegistrationIdentity.ownershipConflict
+      ) {
+        await interaction.editReply(
+          `The requested identity is already associated with a player; no change was made: ${safeNewUsername}`
+        );
         return;
       }
       console.error(

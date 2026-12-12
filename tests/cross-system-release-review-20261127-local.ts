@@ -16,7 +16,9 @@ import PunishCommand from "../src/commands/PunishCommand";
 
 function gate<T = void>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((r) => { resolve = r; });
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
   return { promise, resolve };
 }
 const flush = () => new Promise<void>((r) => setImmediate(r));
@@ -29,25 +31,45 @@ test("cross-system: queued departure cannot undo fresh reconciliation of a retur
   const slow = gate<any>();
   const missing = gate();
   let returned = false;
-  const guild: any = { id: "review-guild", members: { fetch: async ({ user }: any) => {
-    if (user === "slow") return slow.promise;
-    if (!returned) { missing.resolve(); throw { code: 10007 }; }
-    return { id: user };
-  }}};
+  const guild: any = {
+    id: "review-guild",
+    members: {
+      fetch: async ({ user }: any) => {
+        if (user === "slow") return slow.promise;
+        if (!returned) {
+          missing.resolve();
+          throw { code: 10007 };
+        }
+        return { id: user };
+      },
+    },
+  };
   game.reset();
   game.announced = true;
-  game.teams.UNDECIDED = ["slow", "returning"].map((id) => ({discordSnowflake: id, ignUsed: id, captain: false, elo: 1000} as any));
+  game.teams.UNDECIDED = ["slow", "returning"].map(
+    (id) =>
+      ({ discordSnowflake: id, ignUsed: id, captain: false, elo: 1000 }) as any
+  );
   (Channels as any).gameFeed = { guild };
   try {
-    const reconcile = cmd.runRosterOperation(() => GuildMembership.reconcile(guild, cmd));
+    const reconcile = cmd.runRosterOperation(() =>
+      GuildMembership.reconcile(guild, cmd)
+    );
     await missing.promise;
     const departure = cmd.handleGuildDeparture("returning", guild.id);
     returned = true;
     slow.resolve({ id: "slow" });
-    assert.deepEqual(await reconcile, [], "fresh reconciliation correctly retains returning player");
+    assert.deepEqual(
+      await reconcile,
+      [],
+      "fresh reconciliation correctly retains returning player"
+    );
     await departure;
-    assert.equal(game.getPlayers().some((p) => p.discordSnowflake === "returning"), true,
-      "queued departure must not remove a member who has already returned");
+    assert.equal(
+      game.getPlayers().some((p) => p.discordSnowflake === "returning"),
+      true,
+      "queued departure must not remove a member who has already returned"
+    );
   } finally {
     slow.resolve({ id: "slow" });
     game.reset();
@@ -58,25 +80,49 @@ test("cross-system: queued departure cannot undo fresh reconciliation of a retur
 
 test("cross-system: unrelated pending announcement delivery must not block active-season admission", async () => {
   const svc = SeasonService as any;
-  const keys = ["recoverClosures", "evaluateRolloverInternal", "deliverPendingAnnouncements", "refreshPresence", "getActiveSeason", "scheduleDeadline"];
+  const keys = [
+    "recoverClosures",
+    "evaluateRolloverInternal",
+    "deliverPendingAnnouncements",
+    "refreshPresence",
+    "getActiveSeason",
+    "scheduleDeadline",
+  ];
   const saved = new Map(keys.map((key) => [key, svc[key]]));
-  const started = gate(), release = gate();
-  const season = { id: "active", type: SeasonType.RANKED, lifecycleState: SeasonLifecycleState.ACTIVE };
+  const started = gate(),
+    release = gate();
+  const season = {
+    id: "active",
+    type: SeasonType.RANKED,
+    lifecycleState: SeasonLifecycleState.ACTIVE,
+  };
   let admitted = false;
   let maintenance: Promise<unknown> | undefined;
   let admission: Promise<unknown> | undefined;
   try {
     svc.recoverClosures = async () => {};
-    svc.evaluateRolloverInternal = async () => ({ closed: false, pending: false });
+    svc.evaluateRolloverInternal = async () => ({
+      closed: false,
+      pending: false,
+    });
     svc.getActiveSeason = async () => season;
     svc.refreshPresence = async () => {};
     svc.scheduleDeadline = () => {};
-    svc.deliverPendingAnnouncements = async () => { started.resolve(); await release.promise; };
+    svc.deliverPendingAnnouncements = async () => {
+      started.resolve();
+      await release.promise;
+    };
     maintenance = svc.periodicMaintenance();
     await started.promise;
-    admission = SeasonService.withGameAdmission(() => { admitted = true; });
+    admission = SeasonService.withGameAdmission(() => {
+      admitted = true;
+    });
     await flush();
-    assert.equal(admitted, true, "idle maintenance Discord delivery holds season admission hostage");
+    assert.equal(
+      admitted,
+      true,
+      "idle maintenance Discord delivery holds season admission hostage"
+    );
   } finally {
     release.resolve();
     await Promise.all([maintenance, admission]);
@@ -90,14 +136,22 @@ test("cross-system: punishment committed during final statistics read blocks ros
   const oldReverse = MojangAPI.uuidToUsername;
   const oldPlayer = PlayerInstance.byDiscordSnowflake;
   const oldPunishment = (prismaClient as any).playerPunishment;
-  const entered = gate(), release = gate();
-  const banEntered = gate(), banRelease = gate();
+  const entered = gate(),
+    release = gate();
+  const banEntered = gate(),
+    banRelease = gate();
   let ban: { punishmentExpiry: Date } | null = null;
   let registration: Promise<any> | undefined;
   let punishment: Promise<any> | undefined;
   let settled = false;
   const uuid = "ab".repeat(16);
-  const row: any = { id: "review-player", discordSnowflake: "review-member", primaryMinecraftAccount: uuid, latestIGN: "PlayerName", minecraftAccounts: ["PlayerName"] };
+  const row: any = {
+    id: "review-player",
+    discordSnowflake: "review-member",
+    primaryMinecraftAccount: uuid,
+    latestIGN: "PlayerName",
+    minecraftAccounts: ["PlayerName"],
+  };
   game.reset();
   game.announced = true;
   try {
@@ -119,17 +173,39 @@ test("cross-system: punishment committed during final statistics read blocks ros
     PlayerInstance.byDiscordSnowflake = async () => {
       entered.resolve();
       await release.promise;
-      return { playerId: row.id, discordSnowflake: row.discordSnowflake, primaryMinecraftAccount: uuid, latestIGN: row.latestIGN, minecraftAccounts: [...row.minecraftAccounts], ignUsed: row.latestIGN } as any;
+      return {
+        playerId: row.id,
+        discordSnowflake: row.discordSnowflake,
+        primaryMinecraftAccount: uuid,
+        latestIGN: row.latestIGN,
+        minecraftAccounts: [...row.minecraftAccounts],
+        ignUsed: row.latestIGN,
+      } as any;
     };
-    const prepared = await RegistrationIdentity.prepare(row.discordSnowflake, game.getLifecycleToken(), row, row.latestIGN);
+    const prepared = await RegistrationIdentity.prepare(
+      row.discordSnowflake,
+      game.getLifecycleToken(),
+      row,
+      row.latestIGN
+    );
     if ("error" in prepared) throw new Error(prepared.error);
-    registration = game.addPlayerByDiscordId(row.discordSnowflake, row.latestIGN, prepared.identity)
-      .finally(() => { settled = true; });
+    registration = game
+      .addPlayerByDiscordId(
+        row.discordSnowflake,
+        row.latestIGN,
+        prepared.identity
+      )
+      .finally(() => {
+        settled = true;
+      });
     await entered.promise;
     // Exercise the actual organiser write path while registration is awaiting
     // its profile/statistics read, including an in-flight punishment write.
     punishment = (new PunishCommand() as any).addPunishment(
-      row.id, "review ban", new Date(), new Date(Date.now() + 60_000)
+      row.id,
+      "review ban",
+      new Date(),
+      new Date(Date.now() + 60_000)
     );
     await banEntered.promise;
     release.resolve();
@@ -139,8 +215,16 @@ test("cross-system: punishment committed during final statistics read blocks ros
     banRelease.resolve();
     await punishment;
     const result = await registration;
-    assert.match(result.error, /currently banned/i, "active punishment must be checked after delayed statistics/profile read");
-    assert.equal(game.getPlayers().length, 0, "banned user must not enter roster");
+    assert.match(
+      result.error,
+      /currently banned/i,
+      "active punishment must be checked after delayed statistics/profile read"
+    );
+    assert.equal(
+      game.getPlayers().length,
+      0,
+      "banned user must not enter roster"
+    );
   } finally {
     release.resolve();
     banRelease.resolve();
@@ -154,7 +238,8 @@ test("cross-system: punishment committed during final statistics read blocks ros
 });
 
 test("cross-system: per-player punishment queue isolates accounts and releases after rejection", async () => {
-  const entered = gate(), release = gate();
+  const entered = gate(),
+    release = gate();
   const failure = new Error("injected punishment write failure");
   const first = PrismaUtils.withPunishmentAdmission("blocked", async () => {
     entered.resolve();
@@ -170,7 +255,13 @@ test("cross-system: per-player punishment queue isolates accounts and releases a
       ran = true;
       return true;
     });
-    assert.equal(await PrismaUtils.withPunishmentAdmission("independent", async () => true), true);
+    assert.equal(
+      await PrismaUtils.withPunishmentAdmission(
+        "independent",
+        async () => true
+      ),
+      true
+    );
     assert.equal(ran, false);
     release.resolve();
     await rejected;
@@ -187,12 +278,19 @@ test("cross-system: queued Discord lookup failure preserves the roster and a lat
   const priorFeed = Channels.gameFeed;
   const cmd = new TeamCommand();
   let code = 503;
-  const guild: any = { id: "review-guild", members: {
-    fetch: async () => { throw { code }; },
-  }};
+  const guild: any = {
+    id: "review-guild",
+    members: {
+      fetch: async () => {
+        throw { code };
+      },
+    },
+  };
   game.reset();
   game.announced = true;
-  game.teams.UNDECIDED = [{ discordSnowflake: "member", captain: false } as any];
+  game.teams.UNDECIDED = [
+    { discordSnowflake: "member", captain: false } as any,
+  ];
   (Channels as any).gameFeed = { guild };
   try {
     await assert.rejects(cmd.handleGuildDeparture("member", guild.id));
@@ -210,7 +308,8 @@ test("cross-system: queued Discord lookup failure preserves the roster and a lat
 test("cross-system: season outbox serialises delivery and retains one pending pass", async () => {
   const svc = SeasonService as any;
   const original = svc.deliverPendingAnnouncementsPass;
-  const entered = gate(), release = gate();
+  const entered = gate(),
+    release = gate();
   let calls = 0;
   let running = 0;
   let peak = 0;
@@ -224,11 +323,17 @@ test("cross-system: season outbox serialises delivery and retains one pending pa
           entered.resolve();
           await release.promise;
         }
-      } finally { running--; }
+      } finally {
+        running--;
+      }
     };
     work.push(SeasonService.deliverPendingAnnouncements());
     await entered.promise;
-    work.push(...Array.from({ length: 20 }, () => SeasonService.deliverPendingAnnouncements()));
+    work.push(
+      ...Array.from({ length: 20 }, () =>
+        SeasonService.deliverPendingAnnouncements()
+      )
+    );
     await flush();
     assert.equal(calls, 1);
     release.resolve();

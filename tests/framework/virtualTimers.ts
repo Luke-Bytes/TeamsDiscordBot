@@ -36,17 +36,19 @@ export async function withVirtualTimers<T>(work: () => Promise<T>): Promise<T> {
     pending.delete(id);
   }) as typeof clearTimeout;
   try {
-    void Promise.resolve().then(work).then(
-      (value) => {
-        result = value;
-        done = true;
-      },
-      (error) => {
-        failure = error;
-        failed = true;
-        done = true;
-      }
-    );
+    void Promise.resolve()
+      .then(work)
+      .then(
+        (value) => {
+          result = value;
+          done = true;
+        },
+        (error) => {
+          failure = error;
+          failed = true;
+          done = true;
+        }
+      );
     while (!done) {
       await new Promise<void>((resolve) => immediate(resolve));
       if (done) break;
@@ -67,6 +69,9 @@ export async function withVirtualTimers<T>(work: () => Promise<T>): Promise<T> {
   }
 }
 
-export function virtualTimerTest(name: string, work: () => Promise<void>): void {
+export function virtualTimerTest(
+  name: string,
+  work: () => Promise<void>
+): void {
   test(name, () => withVirtualTimers(work));
 }

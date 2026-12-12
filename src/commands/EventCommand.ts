@@ -1,13 +1,36 @@
-import { EventRequestError, eventRequestMessage } from "../logic/EventRequestError";
+import {
+  EventRequestError,
+  eventRequestMessage,
+} from "../logic/EventRequestError";
 import { randomUUID } from "crypto";
 import { executeEventGame } from "./EventGameCommands";
-import { eventAutocomplete, respondToEvent } from "./EventCommandSupport";
+import {
+  eventAutocomplete,
+  respondToEvent,
+  respondToEventSummary,
+  respondToGameReport,
+} from "./EventCommandSupport";
+import { eventStatusLabel } from "../util/DiscordPresentation";
+import { formatTimestamp } from "../util/Utils";
 import { eventTeamService } from "../logic/EventTeamService";
 import { eventDraftService } from "../logic/EventDraftService";
-import { registerEventTeamCommands, executeEventTeam, teamSyncText } from "./EventTeamCommands";
-import { registerEventDraftCommands, executeEventDraft, handleEventDraftButton, StartDraft } from "./EventDraftCommands";
+import {
+  registerEventTeamCommands,
+  executeEventTeam,
+  teamSyncText,
+} from "./EventTeamCommands";
+import {
+  registerEventDraftCommands,
+  executeEventDraft,
+  handleEventDraftButton,
+  StartDraft,
+} from "./EventDraftCommands";
 import { EVENT_DRAFT_CONTROL } from "./EventDraftPresentation";
-import { EVENT_BULK_CONTROL, showEventBulkPreview, handleEventBulkButton } from "./EventTeamBulkConfirmation";
+import {
+  EVENT_BULK_CONTROL,
+  showEventBulkPreview,
+  handleEventBulkButton,
+} from "./EventTeamBulkConfirmation";
 import { remindIncompleteEventSignups } from "./EventSignupReminder";
 import { ConfigManager } from "../ConfigManager";
 import { syncEventDiscord } from "../logic/EventDiscordSync";
@@ -58,7 +81,12 @@ function date(value: string | null): Date | null | undefined {
 export default class EventCommand implements Command {
   name = "event";
   description = "Configure standalone events and inspect sign-ups.";
-  buttonIds = ["event_delete_confirm:", "event_delete_cancel:", EVENT_DRAFT_CONTROL, EVENT_BULK_CONTROL];
+  buttonIds = [
+    "event_delete_confirm:",
+    "event_delete_cancel:",
+    EVENT_DRAFT_CONTROL,
+    EVENT_BULK_CONTROL,
+  ];
   data = new SlashCommandBuilder()
     .setName(this.name)
     .setDescription(this.description);
@@ -67,9 +95,25 @@ export default class EventCommand implements Command {
     registerEventTeamCommands(this.data);
     registerEventDraftCommands(this.data);
     this.data.addSubcommandGroup((group) => {
-      group.setName("vc").setDescription("Move standalone event teams between voice channels");
+      group
+        .setName("vc")
+        .setDescription("Move standalone event teams between voice channels");
       for (const action of ["start", "end"]) {
-        group.addSubcommand((sub) => sub.setName(action).setDescription(action === "start" ? "Move event players from team picking to their team VCs" : "Move event players from their team VCs back to team picking").addStringOption((o) => o.setName("event").setDescription("Event ID (defaults to current)").setAutocomplete(true)));
+        group.addSubcommand((sub) =>
+          sub
+            .setName(action)
+            .setDescription(
+              action === "start"
+                ? "Move event players from team picking to their team VCs"
+                : "Move event players from their team VCs back to team picking"
+            )
+            .addStringOption((o) =>
+              o
+                .setName("event")
+                .setDescription("Event ID (defaults to current)")
+                .setAutocomplete(true)
+            )
+        );
       }
       return group;
     });
@@ -181,7 +225,9 @@ export default class EventCommand implements Command {
     this.data.addSubcommand((sub) =>
       sub
         .setName("promote")
-        .setDescription("Confirm a reserve player and increase capacity if needed")
+        .setDescription(
+          "Confirm a reserve player and increase capacity if needed"
+        )
         .addUserOption((o) =>
           o
             .setName("player")
@@ -295,7 +341,9 @@ export default class EventCommand implements Command {
     if (!(await PermissionsUtil.isUserAuthorised(i)) || !i.guildId) return;
     const action = i.options.getSubcommand();
     const group = i.options.getSubcommandGroup();
-    const privateConfirmation = (action === "delete" && !group) || (group === "team" && action === "bulk-assign");
+    const privateConfirmation =
+      (action === "delete" && !group) ||
+      (group === "team" && action === "bulk-assign");
     await i.deferReply(
       privateConfirmation ? { flags: MessageFlags.Ephemeral } : {}
     );
@@ -308,13 +356,26 @@ export default class EventCommand implements Command {
       const id = i.options.getString("event") ?? undefined;
       // Accept stale global command definitions during Discord propagation.
       if (group === "game") {
-        const result = await executeEventGame(i, await eventService.get(guildId, id));
-        if (result !== null) await this.respond(i, result);
+        const result = await executeEventGame(
+          i,
+          await eventService.get(guildId, id)
+        );
+        if (result !== null) await respondToGameReport(i, result);
         return;
       }
       if (group === "vc") {
-        if (!i.guild || (action !== "start" && action !== "end")) throw new EventRequestError("Use /event vc start or /event vc end in the event server.");
-        await this.respond(i, await moveEventVoice(i.guild, await eventService.get(guildId, id), action));
+        if (!i.guild || (action !== "start" && action !== "end"))
+          throw new EventRequestError(
+            "Use /event vc start or /event vc end in the event server."
+          );
+        await this.respond(
+          i,
+          await moveEventVoice(
+            i.guild,
+            await eventService.get(guildId, id),
+            action
+          )
+        );
         return;
       }
       if (group === "team" || group === "draft") {
@@ -330,18 +391,28 @@ export default class EventCommand implements Command {
         if (typeof result === "string") {
           await this.respond(i, result);
         } else {
-          await i.editReply({ embeds: [result[0]], allowedMentions: { parse: [] } });
+          await i.editReply({
+            embeds: [result[0]],
+            allowedMentions: { parse: [] },
+          });
           for (const embed of result.slice(1))
-            await i.followUp({ embeds: [embed], allowedMentions: { parse: [] } });
+            await i.followUp({
+              embeds: [embed],
+              allowedMentions: { parse: [] },
+            });
         }
         return;
       }
       if (action === "list") {
         const events = await eventService.list(guildId);
-        await this.respond(
+        await respondToEventSummary(
           i,
+          "Events",
           events
-            .map((e) => `${eventDisplay(e.title)} — ${e.state}\nID: ${e.id}`)
+            .map(
+              (e) =>
+                `${eventDisplay(e.title)} — ${eventStatusLabel(e.state)}\nEvent reference: ${e.id}`
+            )
             .join("\n\n") || "No events yet."
         );
         return;
@@ -386,14 +457,16 @@ export default class EventCommand implements Command {
         await syncEventDiscord(i.client, guildId);
         await this.respond(
           i,
-          `Saved ${eventDisplay(event.title)}. Event ID: ${event.id}`
+          `${action === "create" ? "Draft created" : "Event updated"}: **${eventDisplay(event.title)}**.${action === "create" ? ` Choose this event using the event option when configuring it.\nEvent reference: ${event.id}` : ""}`
         );
         return;
       }
       const event = await eventService.get(guildId, id);
       if (action === "delete") {
         if (event.state !== "DRAFT" || event.openedAt)
-          throw new EventRequestError("Only unopened draft events can be deleted.");
+          throw new EventRequestError(
+            "Only unopened draft events can be deleted."
+          );
         await i.editReply(eventDeletePrompt(guildId, i.user.id, event));
         return;
       }
@@ -464,9 +537,14 @@ export default class EventCommand implements Command {
         if (action === "finish") await eventService.finish(guildId, event.id);
         const reconciled = await syncEventDiscord(i.client, guildId);
         const teams = reconciled.get(guildId);
-        await this.respond(i, action === "finish"
-          ? `Event finished in the database.\n${teams ? teamSyncText(teams) : "Team resource reconciliation pending. Use /event team sync."}`
-          : `Event ${action} completed.`);
+        await this.respond(
+          i,
+          action === "finish"
+            ? `Event finished.\n${teams ? teamSyncText(teams) : "Team updates are pending. Use /event team sync."}`
+            : action === "close"
+              ? "Registration is closed."
+              : "Registration is open."
+        );
         return;
       }
       if (action === "promote") {
@@ -515,12 +593,17 @@ export default class EventCommand implements Command {
       }
       if (action === "reserves") {
         const reserves = rows.filter((row) => row.status === "RESERVE");
-        await this.respond(i, `**${eventDisplay(event.title)} — Reserves (${reserves.length})**\n${reserves.length ? reserves.map((row, index) => `${index + 1}. ${eventDisplay(row.minecraftUsername)} — <@${row.discordUserId}>`).join("\n") : "No players on the reserve list."}`);
+        await respondToEventSummary(
+          i,
+          "Reserve list",
+          `**${eventDisplay(event.title)} — Reserves (${reserves.length})**\n${reserves.length ? reserves.map((row, index) => `${index + 1}. ${eventDisplay(row.minecraftUsername)} — <@${row.discordUserId}>`).join("\n") : "No players on the reserve list."}`
+        );
         return;
       }
       if (action === "roster") {
-        await this.respond(
+        await respondToEventSummary(
           i,
+          "Event roster",
           eventRosterText(
             rows,
             await eventTeamService.list(guildId, event.id),
@@ -534,10 +617,12 @@ export default class EventCommand implements Command {
           (r) => r.discordUserId === i.options.getUser("player", true).id
         );
         if (!row)
-          throw new EventRequestError("That player has no submission for this event.");
+          throw new EventRequestError(
+            "That player has no submission for this event."
+          );
         await this.respond(
           i,
-          `${eventDisplay(row.minecraftUsername)} — ${row.status}\nTerms accepted: ${row.acceptedTermsAt.toISOString()}\n${eventQuestions(
+          `${eventDisplay(row.minecraftUsername)} — ${eventStatusLabel(row.status)}\nTerms accepted: ${formatTimestamp(row.acceptedTermsAt)}\n${eventQuestions(
             event
           )
             .map(
@@ -550,14 +635,15 @@ export default class EventCommand implements Command {
       }
       const teams = await eventTeamService.list(guildId, event.id);
       const draft = await eventDraftService.getDraft(guildId, event.id);
-      await this.respond(
+      await respondToEventSummary(
         i,
-        `${eventDisplay(event.title)} — ${event.state}\n${eventTeamSummary(event, teams, draft?.draft.status)}Regular sign-ups: ${regularEventSignupOpen({ ...event, state: event.state as "DRAFT" | "OPEN" | "CLOSED" | "FINISHED" }, rows.filter((r) => r.status === "CONFIRMED").length, new Date()) ? "Open" : "Closed"}\n${eventDisplay(event.description)}\nEvent ID: ${event.id}\nStarts: ${event.startsAt ? `<t:${Math.floor(event.startsAt.getTime() / 1000)}:F>` : "Not set"}\nCapacity: ${event.capacity ?? "Unlimited"}\nRegular deadline: ${event.signupDeadline ? `<t:${Math.floor(event.signupDeadline.getTime() / 1000)}:F>` : "None"}\n\nQuestions:\n${eventQuestions(
+        "Event details",
+        `${eventDisplay(event.title)} — ${eventStatusLabel(event.state)}\n${eventTeamSummary(event, teams, draft?.draft.status)}Regular sign-ups: ${regularEventSignupOpen({ ...event, state: event.state as "DRAFT" | "OPEN" | "CLOSED" | "FINISHED" }, rows.filter((r) => r.status === "CONFIRMED").length, new Date()) ? "Open" : "Closed"}\n${eventDisplay(event.description)}\nEvent ID: ${event.id}\nStarts: ${event.startsAt ? `<t:${Math.floor(event.startsAt.getTime() / 1000)}:F>` : "Not set"}\nCapacity: ${event.capacity ?? "Unlimited"}\nRegular deadline: ${event.signupDeadline ? `<t:${Math.floor(event.signupDeadline.getTime() / 1000)}:F>` : "None"}\n\nQuestions:\n${eventQuestions(
           event
         )
           .map(
             (q, n) =>
-              `${n + 1}. ${eventDisplay(q.label)} (${q.type}, ${q.required ? "required" : "optional"})${q.options ? `\n${q.options.map(eventDisplay).join(" | ")}` : ""}`
+              `${n + 1}. ${eventDisplay(q.label)} (${q.type === "SHORT_TEXT" ? "Short answer" : q.type === "LONG_TEXT" ? "Long answer" : q.type === "SINGLE_CHOICE" ? "Choose one" : "Choose multiple"}, ${q.required ? "required" : "optional"})${q.options ? `\n${q.options.map(eventDisplay).join(" | ")}` : ""}`
           )
           .join("\n")}\n\nTerms:\n${eventDisplay(event.terms)}`
       );
@@ -566,8 +652,10 @@ export default class EventCommand implements Command {
     }
   }
   async handleButtonPress(i: ButtonInteraction): Promise<void> {
-    if (i.customId.startsWith(EVENT_BULK_CONTROL)) await handleEventBulkButton(i);
-    else if (i.customId.startsWith(EVENT_DRAFT_CONTROL)) await handleEventDraftButton(i);
+    if (i.customId.startsWith(EVENT_BULK_CONTROL))
+      await handleEventBulkButton(i);
+    else if (i.customId.startsWith(EVENT_DRAFT_CONTROL))
+      await handleEventDraftButton(i);
     else await handleEventDeleteButton(i);
   }
 

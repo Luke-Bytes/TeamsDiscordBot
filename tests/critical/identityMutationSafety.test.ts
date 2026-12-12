@@ -21,7 +21,10 @@ function identityFixture() {
   };
   (PermissionsUtil as any).isUserAuthorised = async () => true;
   (MojangAPI as any).lookupUsername = async (name: string, fresh: boolean) => {
-    assert(fresh === true, "Persistent account changes must bypass cached and pending name lookups");
+    assert(
+      fresh === true,
+      "Persistent account changes must bypass cached and pending name lookups"
+    );
     return {
       status: "found",
       uuid: name === "OldName" ? "old-uuid" : "new-uuid",

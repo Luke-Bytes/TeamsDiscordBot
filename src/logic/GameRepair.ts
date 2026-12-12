@@ -293,13 +293,22 @@ export function describeRepair(
         throw new Error("Both RED and BLUE must contain players.");
       if (game.teamsDecidedBy && repair.method)
         throw new Error("Selection method already recorded; omit method.");
-      if (!game.teamsDecidedBy &&
-          (!repair.method || !selectionMethods.includes(repair.method)))
-        throw new Error("Explicit actual selection method required when teams are not finalised.");
+      if (
+        !game.teamsDecidedBy &&
+        (!repair.method || !selectionMethods.includes(repair.method))
+      )
+        throw new Error(
+          "Explicit actual selection method required when teams are not finalised."
+        );
       if (game.organiserNoElo && game.isDoubleElo)
-        throw new Error("No Elo conflicts with Double Elo; correct settings first.");
-      const noElo = game.noElo || game.organiserNoElo ||
-        game.isRelaxedSeason || game.shouldBeNoEloForPlayerCount();
+        throw new Error(
+          "No Elo conflicts with Double Elo; correct settings first."
+        );
+      const noElo =
+        game.noElo ||
+        game.organiserNoElo ||
+        game.isRelaxedSeason ||
+        game.shouldBeNoEloForPlayerCount();
       return `Start status idle → started; selection method ${game.teamsDecidedBy ?? "none"} → ${game.teamsDecidedBy ?? repair.method}; No Elo ${game.noElo} → ${noElo}. Preserve RED ${game.teams.RED.length}, BLUE ${game.teams.BLUE.length}, undecided ${game.teams.UNDECIDED.length}. No voice moves, roles, messages or normal start workflow. Confirm only if the match has actually started and the roster is correct.`;
     }
     case "restore-prestart":
@@ -433,11 +442,13 @@ export function applyRepair(
     case "start":
       if (game.tryBeginGameStart() !== "acquired")
         throw new Error("Game start is no longer available.");
-      if (!game.teamsDecidedBy)
-        game.changeHowTeamsDecided(repair.method!);
+      if (!game.teamsDecidedBy) game.changeHowTeamsDecided(repair.method!);
       // Never turn an existing unrated match into a rated match during repair.
-      game.noElo = game.noElo || game.organiserNoElo ||
-        game.isRelaxedSeason || game.shouldBeNoEloForPlayerCount();
+      game.noElo =
+        game.noElo ||
+        game.organiserNoElo ||
+        game.isRelaxedSeason ||
+        game.shouldBeNoEloForPlayerCount();
       game.completeGameStart();
       break;
     case "restore-prestart":
@@ -513,7 +524,9 @@ export function repairFindings(game: GameInstance, session: Session): string[] {
   )
     findings.push("Lifecycle or recovery unresolved: mutations blocked.");
   if (game.scenarios.selectedId || game.scenarios.hasRuntime)
-    findings.push("Scenario active: use scenario recovery rather than these repairs.");
+    findings.push(
+      "Scenario active: use scenario recovery rather than these repairs."
+    );
   for (const team of ["RED", "BLUE"] as const) {
     if (
       Object.entries(game.mvpVotes[team]).some(

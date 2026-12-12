@@ -74,16 +74,19 @@ export class TempVoiceChannelManager {
       : null;
     const permissionOverwrites = options.private
       ? [
-        {
-          id: this.everyoneRoleId(options.guild),
-          deny: [PermissionFlagsBits.Connect],
-        },
-        {
-          id: options.ownerId,
-          allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.Connect],
-        },
-      ]
-    : [];
+          {
+            id: this.everyoneRoleId(options.guild),
+            deny: [PermissionFlagsBits.Connect],
+          },
+          {
+            id: options.ownerId,
+            allow: [
+              PermissionFlagsBits.ViewChannel,
+              PermissionFlagsBits.Connect,
+            ],
+          },
+        ]
+      : [];
 
     const channel = (await options.guild.channels.create({
       name: options.name,
@@ -112,7 +115,10 @@ export class TempVoiceChannelManager {
     } catch (error) {
       // A failed acknowledgement cannot prove the DB record wasn't created.
       // Preserve the Discord channel and identify the orphan for operator review.
-      console.error(`[temp-voice] record creation uncertain guild=${options.guild.id} channel=${channel.id}; inspect before manual cleanup`, error);
+      console.error(
+        `[temp-voice] record creation uncertain guild=${options.guild.id} channel=${channel.id}; inspect before manual cleanup`,
+        error
+      );
       throw error;
     }
 
@@ -126,7 +132,9 @@ export class TempVoiceChannelManager {
     for (const record of records) {
       const guild = await this.fetchGuild(client, record.guildId);
       if (!guild) {
-        console.error(`[temp-voice] cannot verify guild=${record.guildId} channel=${record.channelId}; retaining DB record`);
+        console.error(
+          `[temp-voice] cannot verify guild=${record.guildId} channel=${record.channelId}; retaining DB record`
+        );
         continue;
       }
 
@@ -258,7 +266,10 @@ export class TempVoiceChannelManager {
     const expiresIn = Math.max(0, record.expiresAt.getTime() - Date.now());
     const expiryTimer = setTimeout(() => {
       void this.deleteRecord(record, guild).catch((error) =>
-        console.error(`[temp-voice] expiry deletion failed channel=${record.channelId}`, error)
+        console.error(
+          `[temp-voice] expiry deletion failed channel=${record.channelId}`,
+          error
+        )
       );
     }, expiresIn);
     expiryTimer.unref?.();
@@ -267,26 +278,39 @@ export class TempVoiceChannelManager {
 
     if (record.autoLockAt && !record.locked) {
       // Also process overdue locks recovered after a restart.
-      const autoLockTimer = setTimeout(() => {
-        void this.autoLockIfDue(record, guild).catch((error) =>
-          console.error(`[temp-voice] auto-lock failed channel=${record.channelId}`, error)
-        );
-      }, Math.max(0, record.autoLockAt.getTime() - Date.now()));
+      const autoLockTimer = setTimeout(
+        () => {
+          void this.autoLockIfDue(record, guild).catch((error) =>
+            console.error(
+              `[temp-voice] auto-lock failed channel=${record.channelId}`,
+              error
+            )
+          );
+        },
+        Math.max(0, record.autoLockAt.getTime() - Date.now())
+      );
       autoLockTimer.unref?.();
       this.autoLockTimers.set(record.channelId, autoLockTimer);
     }
   }
 
-  private async autoLockIfDue(record: TemporaryVoiceChannelRecord, guild: Guild) {
+  private async autoLockIfDue(
+    record: TemporaryVoiceChannelRecord,
+    guild: Guild
+  ) {
     if (this.autoLocksInFlight.has(record.channelId)) return;
     this.autoLocksInFlight.add(record.channelId);
     try {
       const latest = await this.findByOwner(record.guildId, record.ownerId);
       if (
-        !latest || latest.channelId !== record.channelId || latest.locked ||
-        !latest.autoLockAt || latest.autoLockAt.getTime() > Date.now() ||
+        !latest ||
+        latest.channelId !== record.channelId ||
+        latest.locked ||
+        !latest.autoLockAt ||
+        latest.autoLockAt.getTime() > Date.now() ||
         latest.expiresAt.getTime() <= Date.now()
-      ) return;
+      )
+        return;
       const channel = await this.fetchVoiceChannel(guild, latest.channelId);
       if (!channel) return; // Deleted channels are handled by normal recovery/expiry cleanup.
       await this.lock(latest, guild);
@@ -301,7 +325,9 @@ export class TempVoiceChannelManager {
   ): Promise<void> {
     this.clearTimers(record.channelId);
     if (!guild) {
-      throw new Error(`Cannot delete temporary voice record ${record.channelId} without verified guild`);
+      throw new Error(
+        `Cannot delete temporary voice record ${record.channelId} without verified guild`
+      );
     }
     const channel = await this.fetchVoiceChannel(guild, record.channelId);
     if (channel) {
@@ -311,7 +337,10 @@ export class TempVoiceChannelManager {
         if (discordErrorCode(error) !== 10003) {
           // Timeout/permission failures leave Discord completion unknown.
           // Do not discard the only durable ownership evidence.
-          console.error(`[temp-voice] delete uncertain guild=${record.guildId} channel=${record.channelId}`, error);
+          console.error(
+            `[temp-voice] delete uncertain guild=${record.guildId} channel=${record.channelId}`,
+            error
+          );
           throw error;
         }
       }
@@ -348,12 +377,15 @@ export class TempVoiceChannelManager {
     const cached = guild.channels.cache.get(channelId);
     if (cached?.isVoiceBased()) return cached as VoiceChannel;
     if (!guild.channels.fetch) {
-      throw new Error(`Cannot verify temporary voice channel ${channelId}: channel fetch unavailable`);
+      throw new Error(
+        `Cannot verify temporary voice channel ${channelId}: channel fetch unavailable`
+      );
     }
     try {
       const fetched = await guild.channels.fetch(channelId);
       if (fetched?.isVoiceBased()) return fetched as VoiceChannel;
-      if (fetched) throw new Error(`Channel ${channelId} exists but is not voice-based`);
+      if (fetched)
+        throw new Error(`Channel ${channelId} exists but is not voice-based`);
       return null;
     } catch (error) {
       if (discordErrorCode(error) === 10003) return null;

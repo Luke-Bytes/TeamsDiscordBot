@@ -22,7 +22,8 @@ export async function fetchGuildMember(
   try {
     const member = await guild.members.fetch({ user: userId, force: true });
     // A mock returning undefined is not evidence of a departure.
-    if (!member) throw new Error(`Guild member lookup returned no result: ${userId}`);
+    if (!member)
+      throw new Error(`Guild member lookup returned no result: ${userId}`);
     return member;
   } catch (error) {
     if (discordErrorCode(error) === 10007) return null;
@@ -58,18 +59,24 @@ export async function fetchGuildMembers(
           }
         }
       } catch (error) {
-        console.warn(`event=discord.members.gateway outcome=fallback error_type=${error instanceof Error ? error.name : "unknown"}`);
+        console.warn(
+          `event=discord.members.gateway outcome=fallback error_type=${error instanceof Error ? error.name : "unknown"}`
+        );
       }
     }
     const missing = chunk.filter((id) => !results.has(id));
     fallback += missing.length;
     for (let j = 0; j < missing.length; j += 5) {
       const batch = missing.slice(j, j + 5);
-      const settled = await Promise.allSettled(batch.map((id) => fetchGuildMember(guild, id)));
+      const settled = await Promise.allSettled(
+        batch.map((id) => fetchGuildMember(guild, id))
+      );
       batch.forEach((id, index) => results.set(id, settled[index]));
     }
   }
-  console.info(`event=discord.members.fetch requested=${ids.length} gateway=${gateway} rest=${fallback} duration_ms=${Date.now() - started}`);
+  console.info(
+    `event=discord.members.fetch requested=${ids.length} gateway=${gateway} rest=${fallback} duration_ms=${Date.now() - started}`
+  );
   return results;
 }
 
@@ -97,7 +104,9 @@ export async function withObsoleteMessageGuard(
     await action();
   } catch (error) {
     if (isUnknownMessage(error)) {
-      console.warn(`Obsolete Discord message missing operation=${operation} channel=${message.channelId ?? "unknown"} message=${message.id ?? "unknown"} code=10008`);
+      console.warn(
+        `Obsolete Discord message missing operation=${operation} channel=${message.channelId ?? "unknown"} message=${message.id ?? "unknown"} code=10008`
+      );
       return;
     }
     throw error;

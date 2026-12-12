@@ -126,7 +126,13 @@ export default class MassRegisterCommand implements Command {
         }
         // Bind the selected profile before acquiring the roster lock; the
         // commit re-reads it and resolves the current name.
-        const prepared = await RegistrationIdentity.prepare(player.discordSnowflake, gameToken, player, ign, true);
+        const prepared = await RegistrationIdentity.prepare(
+          player.discordSnowflake,
+          gameToken,
+          player,
+          ign,
+          true
+        );
         if ("error" in prepared) {
           skipped.push(`${ign} (${prepared.error})`);
           continue;
@@ -134,13 +140,22 @@ export default class MassRegisterCommand implements Command {
         let registeredWithDraftWarning = false;
         const add = async () => {
           if (!game.announced || game.getLifecycleToken() !== gameToken) {
-            return { error: "The announced game changed. Please check the roster." } as const;
+            return {
+              error: "The announced game changed. Please check the roster.",
+            } as const;
           }
-          if (!(await fetchGuildMember(interaction.guild!, player.discordSnowflake))) {
+          if (
+            !(await fetchGuildMember(
+              interaction.guild!,
+              player.discordSnowflake
+            ))
+          ) {
             return { error: "left server" } as const;
           }
           if (!game.announced || game.getLifecycleToken() !== gameToken) {
-            return { error: "The announced game changed. Please check the roster." } as const;
+            return {
+              error: "The announced game changed. Please check the roster.",
+            } as const;
           }
           const added = await game.addPlayerByDiscordId(
             player.discordSnowflake,
@@ -174,8 +189,15 @@ export default class MassRegisterCommand implements Command {
         else {
           registered.push(ign);
           if (result.scenarioWarning)
-            warnings.push(`${ign} (scenario synchronisation needs organiser review)`);
-          await deliverScenarioRegistrationPrompt(interaction, game, player.discordSnowflake, gameToken);
+            warnings.push(
+              `${ign} (scenario synchronisation needs organiser review)`
+            );
+          await deliverScenarioRegistrationPrompt(
+            interaction,
+            game,
+            player.discordSnowflake,
+            gameToken
+          );
           if (registeredWithDraftWarning)
             warnings.push(`${ign} (draft display needs organiser review)`);
         }

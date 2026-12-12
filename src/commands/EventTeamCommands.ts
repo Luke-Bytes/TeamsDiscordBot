@@ -7,7 +7,10 @@ import {
 } from "discord.js";
 import type { StandaloneEvent } from "@prisma/client";
 import { eventTeamService } from "../logic/EventTeamService";
-import { eventTeamBulkService, MAX_BULK_INPUT } from "../logic/EventTeamBulkService";
+import {
+  eventTeamBulkService,
+  MAX_BULK_INPUT,
+} from "../logic/EventTeamBulkService";
 import { eventDraftService } from "../logic/EventDraftService";
 import { eventService } from "../logic/EventService";
 import {
@@ -40,7 +43,14 @@ export function registerEventTeamCommands(data: SlashCommandBuilder) {
           .setName(action)
           .setDescription(`${action} event teams or memberships`);
         if (
-          ["edit", "captain", "assign", "bulk-assign", "transfer", "delete"].includes(action)
+          [
+            "edit",
+            "captain",
+            "assign",
+            "bulk-assign",
+            "transfer",
+            "delete",
+          ].includes(action)
         )
           sub.addStringOption((o) =>
             o
@@ -52,9 +62,11 @@ export function registerEventTeamCommands(data: SlashCommandBuilder) {
         if (["captain", "assign", "transfer", "remove"].includes(action))
           sub.addStringOption((o) => {
             o.setName("participant")
-              .setDescription(action === "assign"
-                ? "Minecraft IGNs or Discord IDs separated by spaces"
-                : "Event signup")
+              .setDescription(
+                action === "assign"
+                  ? "Minecraft IGNs or Discord IDs separated by spaces"
+                  : "Event signup"
+              )
               .setAutocomplete(true)
               .setRequired(true);
             if (action === "assign") o.setMaxLength(MAX_BULK_INPUT);
@@ -62,10 +74,20 @@ export function registerEventTeamCommands(data: SlashCommandBuilder) {
           });
         if (action === "bulk-assign") {
           sub.addStringOption((o) =>
-            o.setName("players").setDescription("Minecraft IGNs or Discord mentions/IDs separated by commas or spaces").setMaxLength(2000).setRequired(true)
+            o
+              .setName("players")
+              .setDescription(
+                "Minecraft IGNs or Discord mentions/IDs separated by commas or spaces"
+              )
+              .setMaxLength(2000)
+              .setRequired(true)
           );
           sub.addBooleanOption((o) =>
-            o.setName("transfer").setDescription("Allow moving ordinary players from other event teams (default false)")
+            o
+              .setName("transfer")
+              .setDescription(
+                "Allow moving ordinary players from other event teams (default false)"
+              )
           );
         }
         if (action === "captain")
@@ -157,9 +179,9 @@ export async function eventTeamAutocomplete(
 }
 
 export function teamSyncText(result: EventTeamSyncResult): string {
-  if (result.complete) return "Discord reconciliation complete.";
+  if (result.complete) return "Team roles and channels are up to date.";
   return [
-    "Discord reconciliation pending; database changes remain saved.",
+    "Team changes are saved, but some Discord updates are still pending. Use /event team sync.",
     ...result.failures.map((f) => `${f.code}: ${f.message}`),
     ...result.uncertainOperations.map(
       (f) => `Team ${f.teamId}: ${f.resource} — operation token ${f.token}`
@@ -201,7 +223,7 @@ export async function confirmEventTeams(
   if (result.draft?.status === "INVALIDATED")
     return "Draft invalidated. Cancel it before restarting.";
   const sync = await syncEventTeams(i.client, guildId, eventId);
-  return `Teams confirmed in the database.\n${teamSyncText(sync)}`;
+  return `Teams confirmed.\n${teamSyncText(sync)}`;
 }
 
 export async function executeEventTeam(
@@ -293,7 +315,7 @@ export async function executeEventTeam(
       try {
         return `${summary}\n${teamSyncText(await syncEventTeams(i.client, guild, id))}`;
       } catch {
-        return `${summary}\nDiscord reconciliation pending; use /event team sync.`;
+        return `${summary}\nDiscord team updates are pending. Use /event team sync.`;
       }
     }
     case "transfer":
@@ -313,5 +335,13 @@ export async function executeEventTeam(
     default:
       throw new EventRequestError("Unknown event team operation.");
   }
-  return `Team ${action} saved.\n${teamSyncText(await syncEventTeams(i.client, guild, id))}`;
+  const confirmations: Record<string, string> = {
+    create: "Team created.",
+    edit: "Team updated.",
+    captain: "Captain updated.",
+    transfer: "Player transferred.",
+    remove: "Player removed from the team.",
+    delete: "Team deleted.",
+  };
+  return `${confirmations[action] ?? "Team updated."}\n${teamSyncText(await syncEventTeams(i.client, guild, id))}`;
 }

@@ -1,11 +1,33 @@
 import { PrivateBallot, type BallotTally } from "../shared/PrivateBallot";
 import type { ScenarioRandom } from "../shared/ScenarioRandom";
-import { drawImpostors, drawMissionHand, impostorsPerTeam, rerollMission, validateMissionClaims, type ImpostorRoster, type ImpostorTeam, type MissionId } from "./ImpostorMissions";
-import { assignmentResult, coverResult, impostorOutcome, teamDeduction, type VoiceCredit } from "./ImpostorScoring";
+import {
+  drawImpostors,
+  drawMissionHand,
+  impostorsPerTeam,
+  rerollMission,
+  validateMissionClaims,
+  type ImpostorRoster,
+  type ImpostorTeam,
+  type MissionId,
+} from "./ImpostorMissions";
+import {
+  assignmentResult,
+  coverResult,
+  impostorOutcome,
+  teamDeduction,
+  type VoiceCredit,
+} from "./ImpostorScoring";
 import { drawVoiceSlots, type ImpostorVoiceSlot } from "./ImpostorVoiceSlots";
 
-export type ImpostorStage = "preparation" | "playing" | "discussion" | "voting" |
-  "claims" | "mission-reveal" | "result-ready" | "aborted";
+export type ImpostorStage =
+  | "preparation"
+  | "playing"
+  | "discussion"
+  | "voting"
+  | "claims"
+  | "mission-reveal"
+  | "result-ready"
+  | "aborted";
 
 interface SecretRole {
   hand: MissionId[];
@@ -38,7 +60,10 @@ export class ImpostorRound {
   private assigned: Record<ImpostorTeam, string[]> = { RED: [], BLUE: [] };
   private rolesAssigned = false;
   private tallies?: Record<ImpostorTeam, BallotTally>;
-  private awards: Record<ImpostorTeam, { psychic: number; sixthSense: number; masterDetective: number }> = {
+  private awards: Record<
+    ImpostorTeam,
+    { psychic: number; sixthSense: number; masterDetective: number }
+  > = {
     RED: { psychic: 0, sixthSense: 0, masterDetective: 0 },
     BLUE: { psychic: 0, sixthSense: 0, masterDetective: 0 },
   };
@@ -55,7 +80,8 @@ export class ImpostorRound {
   ) {
     this.roster = { RED: [...roster.RED], BLUE: [...roster.BLUE] };
     this.count = impostorsPerTeam(this.roster);
-    for (const team of teams) for (const id of this.roster[team]) this.sides.set(id, team);
+    for (const team of teams)
+      for (const id of this.roster[team]) this.sides.set(id, team);
     this.predictions = this.newBallots();
     this.votes = this.newBallots();
     if (!deferAssignment) this.assignRoles(new Set(this.sides.keys()));
@@ -63,22 +89,32 @@ export class ImpostorRound {
 
   /** Freeze roles once, after role-neutral DM checks. Never redraw. */
   assignRoles(eligible: ReadonlySet<string>): void {
-    if (this.rolesAssigned || this.stage !== "preparation") return unavailable();
+    if (this.rolesAssigned || this.stage !== "preparation")
+      return unavailable();
     this.assigned = drawImpostors(this.roster, this.random, eligible);
     for (const team of teams) {
       for (const slot of drawVoiceSlots(this.assigned[team], this.random)) {
         this.secrets.set(slot.ownerId, {
-          hand: drawMissionHand(this.random), rerolled: false, slot,
-          claims: [], voice: "void",
+          hand: drawMissionHand(this.random),
+          rerolled: false,
+          slot,
+          claims: [],
+          voice: "void",
         });
       }
     }
     this.rolesAssigned = true;
   }
 
-  get hasAssignedRoles(): boolean { return this.rolesAssigned; }
-  get stage(): ImpostorStage { return this.currentStage; }
-  get deadline(): number | undefined { return this.currentDeadline; }
+  get hasAssignedRoles(): boolean {
+    return this.rolesAssigned;
+  }
+  get stage(): ImpostorStage {
+    return this.currentStage;
+  }
+  get deadline(): number | undefined {
+    return this.currentDeadline;
+  }
 
   private newBallots(): Record<ImpostorTeam, PrivateBallot> {
     return {
@@ -87,20 +123,38 @@ export class ImpostorRound {
     };
   }
 
-  private require(token: string, actor: string, stage: ImpostorStage): ImpostorTeam {
+  private require(
+    token: string,
+    actor: string,
+    stage: ImpostorStage
+  ): ImpostorTeam {
     const team = this.sides.get(actor);
-    if (token !== this.token || !team || this.stage !== stage ||
-        (this.deadline !== undefined && this.now() >= this.deadline)) return unavailable();
+    if (
+      token !== this.token ||
+      !team ||
+      this.stage !== stage ||
+      (this.deadline !== undefined && this.now() >= this.deadline)
+    )
+      return unavailable();
     return team;
   }
 
   /** View only the authenticated actor's own card; no co-impostor identities. */
   ownCard(token: string, actor: string) {
-    if (!this.rolesAssigned || (this.stage !== "preparation" && this.stage !== "playing")) return unavailable();
+    if (
+      !this.rolesAssigned ||
+      (this.stage !== "preparation" && this.stage !== "playing")
+    )
+      return unavailable();
     this.require(token, actor, this.stage);
     const secret = this.secrets.get(actor);
     return secret
-      ? { role: "impostor" as const, hand: [...secret.hand], rerolled: secret.rerolled, slot: { ...secret.slot } }
+      ? {
+          role: "impostor" as const,
+          hand: [...secret.hand],
+          rerolled: secret.rerolled,
+          slot: { ...secret.slot },
+        }
       : { role: "innocent" as const };
   }
 
@@ -110,8 +164,11 @@ export class ImpostorRound {
   }
 
   ready(): boolean {
-    return this.stage === "preparation" && this.rolesAssigned &&
-      [...this.secrets.keys()].every(id => this.seen.has(id));
+    return (
+      this.stage === "preparation" &&
+      this.rolesAssigned &&
+      [...this.secrets.keys()].every((id) => this.seen.has(id))
+    );
   }
 
   reroll(token: string, actor: string, unwanted: MissionId): void {
@@ -127,20 +184,30 @@ export class ImpostorRound {
     if (stage !== "preparation" && stage !== "voting") return unavailable();
     const team = this.require(token, actor, stage);
     const box = (stage === "preparation" ? this.predictions : this.votes)[team];
-    return { choices: box.choicesFor(actor), submitted: box.ownResponse(actor), max: this.count };
+    return {
+      choices: box.choicesFor(actor),
+      submitted: box.ownResponse(actor),
+      max: this.count,
+    };
   }
 
   submitBallot(token: string, actor: string, choices: readonly string[]): void {
     const stage = this.stage;
     if (stage !== "preparation" && stage !== "voting") return unavailable();
     const team = this.require(token, actor, stage);
-    (stage === "preparation" ? this.predictions : this.votes)[team].submit(actor, choices);
+    (stage === "preparation" ? this.predictions : this.votes)[team].submit(
+      actor,
+      choices
+    );
   }
 
   matchesRoster(roster: ImpostorRoster): boolean {
-    return teams.every((team) => this.roster[team].length === roster[team].length &&
-      new Set(roster[team]).size === roster[team].length &&
-      roster[team].every((id) => this.sides.get(id) === team));
+    return teams.every(
+      (team) =>
+        this.roster[team].length === roster[team].length &&
+        new Set(roster[team]).size === roster[team].length &&
+        roster[team].every((id) => this.sides.get(id) === team)
+    );
   }
 
   beginPlaying(): void {
@@ -153,7 +220,8 @@ export class ImpostorRound {
   scheduledSlots(): { team: ImpostorTeam; slot: ImpostorVoiceSlot }[] {
     if (this.stage !== "playing") return [];
     return [...this.secrets].map(([actor, secret]) => ({
-      team: this.sides.get(actor)!, slot: { ...secret.slot },
+      team: this.sides.get(actor)!,
+      slot: { ...secret.slot },
     }));
   }
 
@@ -178,25 +246,38 @@ export class ImpostorRound {
 
   /** Only the current stage's deadline permits progression. */
   advance(): ImpostorStage {
-    if (this.deadline === undefined || this.now() < this.deadline) return unavailable();
+    if (this.deadline === undefined || this.now() < this.deadline)
+      return unavailable();
     switch (this.stage) {
-      case "discussion": this.transition("voting"); break;
+      case "discussion":
+        this.transition("voting");
+        break;
       case "voting":
-        this.tallies = { RED: this.votes.RED.lock(), BLUE: this.votes.BLUE.lock() };
+        this.tallies = {
+          RED: this.votes.RED.lock(),
+          BLUE: this.votes.BLUE.lock(),
+        };
         this.computeAwards();
         this.transition("claims");
         break;
-      case "claims": this.transition("mission-reveal"); break;
-      case "mission-reveal": this.transition("result-ready"); break;
-      default: return unavailable();
+      case "claims":
+        this.transition("mission-reveal");
+        break;
+      case "mission-reveal":
+        this.transition("result-ready");
+        break;
+      default:
+        return unavailable();
     }
     return this.stage;
   }
 
   private transition(stage: ImpostorStage): void {
     this.currentStage = stage;
-    this.currentDeadline = stage in postgameDuration
-      ? this.now() + postgameDuration[stage as keyof typeof postgameDuration] : undefined;
+    this.currentDeadline =
+      stage in postgameDuration
+        ? this.now() + postgameDuration[stage as keyof typeof postgameDuration]
+        : undefined;
   }
 
   ownClaims(token: string, actor: string) {
@@ -206,7 +287,11 @@ export class ImpostorRound {
     return { hand: [...secret.hand], claims: [...secret.claims] };
   }
 
-  submitClaims(token: string, actor: string, claims: readonly MissionId[]): void {
+  submitClaims(
+    token: string,
+    actor: string,
+    claims: readonly MissionId[]
+  ): void {
     this.require(token, actor, "claims");
     const secret = this.secrets.get(actor);
     if (!secret) return unavailable();
@@ -214,8 +299,12 @@ export class ImpostorRound {
   }
 
   anonymousClaims() {
-    if (this.stage !== "mission-reveal" && this.stage !== "result-ready") return unavailable();
-    const result = { RED: {} as Partial<Record<MissionId, number>>, BLUE: {} as Partial<Record<MissionId, number>> };
+    if (this.stage !== "mission-reveal" && this.stage !== "result-ready")
+      return unavailable();
+    const result = {
+      RED: {} as Partial<Record<MissionId, number>>,
+      BLUE: {} as Partial<Record<MissionId, number>>,
+    };
     for (const [actor, secret] of this.secrets) {
       const list = result[this.sides.get(actor)!];
       for (const id of secret.claims) list[id] = (list[id] ?? 0) + 1;
@@ -238,13 +327,26 @@ export class ImpostorRound {
         const cover = coverResult(id, tallies[team]);
         const won = winner === null ? null : winner === team;
         return {
-          id, claims: [...secret.claims], voiceEffect: secret.slot.effect, voice: secret.voice,
-          won, assignment, cover, outcome: impostorOutcome(won, assignment, cover),
-          masterOfDeception: assignment === "pass" && tallies[team].complete && !tallies[team].counts.has(id),
+          id,
+          claims: [...secret.claims],
+          voiceEffect: secret.slot.effect,
+          voice: secret.voice,
+          won,
+          assignment,
+          cover,
+          outcome: impostorOutcome(won, assignment, cover),
+          masterOfDeception:
+            assignment === "pass" &&
+            tallies[team].complete &&
+            !tallies[team].counts.has(id),
         };
       }),
     });
-    return { status: "revealed" as const, RED: side("RED"), BLUE: side("BLUE") };
+    return {
+      status: "revealed" as const,
+      RED: side("RED"),
+      BLUE: side("BLUE"),
+    };
   }
 
   abort(): void {

@@ -23,27 +23,28 @@ The reveal should be funny and tactical, not a claim that the selected players t
 
 The Prisma `AnniClass` enum lists class identifiers; it does **not** rank how good they are. What's "bad" changes with Shotbow updates, match context, map and player skill. The bot should **never** randomly draw from every class assuming some are weak.
 
-Start with an **organiser-reviewed, configurable pool** of awkward/off-meta-but-playable classes. As *examples for review only*, candidates might include `CIVILIAN`, `HANDYMAN`, `FARMER`, `BUILDER` or `TINKERER`. Their actual strength, availability, cost and legality must be checked against current Shotbow rules before any official pool is published. Do **not** ship those examples blindly as hardcoded "bad" classes.
+Start with an **organiser-reviewed, configurable pool** of awkward/off-meta-but-playable classes. As _examples for review only_, candidates might include `CIVILIAN`, `HANDYMAN`, `FARMER`, `BUILDER` or `TINKERER`. Their actual strength, availability, cost and legality must be checked against current Shotbow rules before any official pool is published. Do **not** ship those examples blindly as hardcoded "bad" classes.
 
 Pool requirements:
+
 - At least **three different eligible classes** after exclusions.
 - Class must be allowed by Shotbow, selectable by the intended participants, and not contradicted by a current organiser ban, shared captain ban or applicable per-team restriction.
 - Prefer a standard/publicly accessible pool or a pre-match **availability confirmation**. The bot currently does not know which Minecraft classes each person owns/unlocks.
-- Freeze the eligible pool *before the draw*, and store the exact chosen classes. A reroll should be a deliberate organiser preview action with a reason, not a repeatable way to fish for "worse" classes.
+- Freeze the eligible pool _before the draw_, and store the exact chosen classes. A reroll should be a deliberate organiser preview action with a reason, not a repeatable way to fish for "worse" classes.
 - Existing `Class Bans`, `Unique Classes Only`, `Class Changing in Portal` and other modifiers require a compatibility check. **A mandatory class must never also be banned for that affected team.**
 
 ## Worked example
 
 Suppose the approved draw is **Civilian, Farmer, Tinkerer**.
 
-| Selecting captain | Enemy player | Class they must play |
-| --- | --- | --- |
-| RED captain | BLUE's strongest rusher | Civilian |
-| RED captain | BLUE's defender | Farmer |
-| RED captain | BLUE's captain | Tinkerer |
-| BLUE captain | RED's strongest fighter | Farmer |
-| BLUE captain | RED's captain | Civilian |
-| BLUE captain | RED's miner | Tinkerer |
+| Selecting captain | Enemy player            | Class they must play |
+| ----------------- | ----------------------- | -------------------- |
+| RED captain       | BLUE's strongest rusher | Civilian             |
+| RED captain       | BLUE's defender         | Farmer               |
+| RED captain       | BLUE's captain          | Tinkerer             |
+| BLUE captain      | RED's strongest fighter | Farmer               |
+| BLUE captain      | RED's captain           | Civilian             |
+| BLUE captain      | RED's miner             | Tinkerer             |
 
 The captain chooses **which enemy gets which class**; they do not choose new classes or change the global draw. That is where the tactical decision lies. All six assigned players are bound to their specified class during the match, to the extent voluntarily enforceable.
 
@@ -60,13 +61,13 @@ The captain chooses **which enemy gets which class**; they do not choose new cla
 
 Cursed Classes is a **post-team overlay** and can follow ordinary teams, Mystery Dungeon, Partners in Crime, People's Captains + draft, Masked Draft or Draft Roulette. It **must not** run before anonymous drafting finishes; revealing target names while a Masked Draft is live would defeat the mask.
 
-If another setting already forces a player onto a conflicting class or bans their assigned class, the scenario must be rejected or adjusted **before assignments are locked**. A class restriction applying to all members of an enemy team is *not* the same as a captain targeting three individual players; don't implement this via existing class-ban modifiers alone.
+If another setting already forces a player onto a conflicting class or bans their assigned class, the scenario must be rejected or adjusted **before assignments are locked**. A class restriction applying to all members of an enemy team is _not_ the same as a captain targeting three individual players; don't implement this via existing class-ban modifiers alone.
 
 ## Special situations / enforcement
 
 - **A target cannot access the class:** stop final confirmation, verify class availability and rerun the draw or ask organisers to select a valid class/pool before the start. Do not quietly replace just one side's class with a stronger/weaker option.
 - **A player leaves before the start:** invalidate the affected assignment and let that team's opposing captain choose a replacement from remaining eligible targets; if roster/team identity changes substantially, pause and rebuild both sets for fairness.
-- **A player leaves during the match:** follow normal roster replacement procedures. Decide whether their hex transfers to a replacement *only through an organiser-confirmed, publicly documented ruling*; v1 should **not** auto-curse a new player without consent.
+- **A player leaves during the match:** follow normal roster replacement procedures. Decide whether their hex transfers to a replacement _only through an organiser-confirmed, publicly documented ruling_; v1 should **not** auto-curse a new player without consent.
 - **Captain does not respond:** prompt them before the deadline; an organiser may complete valid picks using the same frozen draw, or cancel the overlay and run a normal match. Do not silently start while only one side is cursed.
 - **Team has fewer than three players:** do not activate this scenario, even if a low-player ordinary match could otherwise proceed.
 - **Changing classes accidentally:** the rules should say what to do if Shotbow temporarily changes class or doesn't allow an instant switch. Suggested policy: restore the assigned class as soon as legally available; host decides disputes, without bot-invented automated penalties.
@@ -86,7 +87,7 @@ If another setting already forces a player onto a conflicting class or bans thei
 
 ## Open decisions
 
-- Which exact classes are currently awkward *and* reliably available to all participants? (Needs organiser input and current Shotbow verification.)
+- Which exact classes are currently awkward _and_ reliably available to all participants? (Needs organiser input and current Shotbow verification.)
 - Do all players need to acknowledge access before the draw, or only the six people targeted afterward?
 - Should the captain have to **use all three** classes, as recommended here, or could they choose any three assignments from a larger draw? (V1: all three once each.)
 - What is the community-agreed procedure when a player cannot follow a mandatory class for technical reasons mid-game?

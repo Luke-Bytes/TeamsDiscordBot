@@ -54,7 +54,10 @@ export default class PerformanceCommand implements Command {
 
     const [dbLatency, mojangPing, gappleStatus, gitBranch] = await Promise.all([
       boundedDiagnostic(pingDatabase()),
-      pingHttp("Mojang", "https://api.mojang.com/users/profiles/minecraft/Notch"),
+      pingHttp(
+        "Mojang",
+        "https://api.mojang.com/users/profiles/minecraft/Notch"
+      ),
       pingHttp("Gapple", "https://api.gapple.pw/status/"),
       getGitBranch(),
     ]);
@@ -117,7 +120,9 @@ async function pingHttp(service: string, url: string): Promise<string> {
 
 async function getGitBranch(): Promise<string> {
   try {
-    const { stdout } = await execAsync("git rev-parse --abbrev-ref HEAD", { timeout: DIAGNOSTIC_TIMEOUT_MS });
+    const { stdout } = await execAsync("git rev-parse --abbrev-ref HEAD", {
+      timeout: DIAGNOSTIC_TIMEOUT_MS,
+    });
     return stdout.trim();
   } catch (error) {
     console.error("Failed to retrieve Git branch:", error);

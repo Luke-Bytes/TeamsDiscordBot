@@ -10,9 +10,18 @@ export type MinecraftNameLookup =
  */
 export class MojangAPI {
   private static readonly timeoutMs = 4500;
-  private static readonly successfulNames = new Map<string, { id: string; until: number }>();
-  private static readonly pendingNames = new Map<string, Promise<MinecraftNameLookup>>();
-  private static readonly pendingProfiles = new Map<string, Promise<string | null>>();
+  private static readonly successfulNames = new Map<
+    string,
+    { id: string; until: number }
+  >();
+  private static readonly pendingNames = new Map<
+    string,
+    Promise<MinecraftNameLookup>
+  >();
+  private static readonly pendingProfiles = new Map<
+    string,
+    Promise<string | null>
+  >();
 
   private static async discard(response: Response): Promise<void> {
     try {
@@ -32,13 +41,22 @@ export class MojangAPI {
         const response = await fetch(url, {
           signal: AbortSignal.timeout(this.timeoutMs),
         });
-        if ((response.status === 429 || response.status >= 500) && attempt === 0) {
+        if (
+          (response.status === 429 || response.status >= 500) &&
+          attempt === 0
+        ) {
           const retryAfter = response.headers?.get("retry-after");
           const seconds = retryAfter ? Number(retryAfter) : NaN;
           const until = retryAfter ? Date.parse(retryAfter) - Date.now() : NaN;
-          const wait = Number.isFinite(seconds) ? seconds * 1000 : Number.isFinite(until) ? until : 300;
+          const wait = Number.isFinite(seconds)
+            ? seconds * 1000
+            : Number.isFinite(until)
+              ? until
+              : 300;
           await this.discard(response);
-          await new Promise((resolve) => setTimeout(resolve, Math.max(0, Math.min(2000, wait))));
+          await new Promise((resolve) =>
+            setTimeout(resolve, Math.max(0, Math.min(2000, wait)))
+          );
           continue;
         }
         return response;
@@ -50,7 +68,10 @@ export class MojangAPI {
     throw new Error("Unreachable external API retry state");
   }
 
-  private static async lookupUUID(url: string, source: string): Promise<{ id: string | null; unavailable: boolean }> {
+  private static async lookupUUID(
+    url: string,
+    source: string
+  ): Promise<{ id: string | null; unavailable: boolean }> {
     try {
       const response = await this.request(url);
       if (response.status === 404) {
@@ -59,7 +80,9 @@ export class MojangAPI {
       }
       if (!response.ok) {
         await this.discard(response);
-        console.warn(`${source} UUID lookup unavailable: HTTP ${response.status}`);
+        console.warn(
+          `${source} UUID lookup unavailable: HTTP ${response.status}`
+        );
         return { id: null, unavailable: true };
       }
       const data: unknown = await response.json();
@@ -80,30 +103,38 @@ export class MojangAPI {
    * transport failures/429/5xx stay "unavailable", even if a third-party
    * fallback also returns no UUID. Do not infer absence from an outage.
    */
-  public static async lookupUsername(username: string, fresh = false): Promise<MinecraftNameLookup> {
+  public static async lookupUsername(
+    username: string,
+    fresh = false
+  ): Promise<MinecraftNameLookup> {
     if (!this.validateUsername(username)) return { status: "invalid" };
     const key = username.toLowerCase();
     const cached = this.successfulNames.get(key);
-    if (!fresh && cached && cached.until > Date.now()) return { status: "found", uuid: cached.id };
+    if (!fresh && cached && cached.until > Date.now())
+      return { status: "found", uuid: cached.id };
     if (cached || fresh) this.successfulNames.delete(key);
     const pending = this.pendingNames.get(key);
     if (!fresh && pending) return pending;
 
     // Fresh lookups always start new work. Older requests must not repopulate
     // the cache after a fresh lookup has superseded them.
-    const work = this.lookupUsernameUncached(username).then((result) => {
-      if (this.pendingNames.get(key) === work && result.status === "found") {
-        this.cache(key, result.uuid);
-      }
-      return result;
-    }).finally(() => {
-      if (this.pendingNames.get(key) === work) this.pendingNames.delete(key);
-    });
+    const work = this.lookupUsernameUncached(username)
+      .then((result) => {
+        if (this.pendingNames.get(key) === work && result.status === "found") {
+          this.cache(key, result.uuid);
+        }
+        return result;
+      })
+      .finally(() => {
+        if (this.pendingNames.get(key) === work) this.pendingNames.delete(key);
+      });
     this.pendingNames.set(key, work);
     return work;
   }
 
-  private static async lookupUsernameUncached(username: string): Promise<MinecraftNameLookup> {
+  private static async lookupUsernameUncached(
+    username: string
+  ): Promise<MinecraftNameLookup> {
     const primary = await this.lookupUUID(
       `https://api.mojang.com/users/profiles/minecraft/${encodeURIComponent(username)}`,
       "Mojang"
@@ -124,7 +155,10 @@ export class MojangAPI {
   }
 
   /** Backwards-compatible registration API: never return unverified UUIDs. */
-  public static async usernameToUUID(username: string, fresh = false): Promise<string | null> {
+  public static async usernameToUUID(
+    username: string,
+    fresh = false
+  ): Promise<string | null> {
     const result = await this.lookupUsername(username, fresh);
     return result.status === "found" ? result.uuid : null;
   }
@@ -144,7 +178,10 @@ export class MojangAPI {
     this.successfulNames.set(key, { id, until: Date.now() + 5 * 60_000 });
   }
 
-  public static async uuidToUsername(uuid: string, verifyUUID = false): Promise<string | null> {
+  public static async uuidToUsername(
+    uuid: string,
+    verifyUUID = false
+  ): Promise<string | null> {
     if (!this.validUUID(uuid)) return null;
     // Strict identity verification (including name history) never joins an
     // ordinary in-flight profile lookup.
@@ -152,14 +189,22 @@ export class MojangAPI {
     const key = uuid.toLowerCase();
     const pending = this.pendingProfiles.get(key);
     if (pending) return pending;
-    const work = this.lookupProfile(uuid, false).finally(() => this.pendingProfiles.delete(key));
+    const work = this.lookupProfile(uuid, false).finally(() =>
+      this.pendingProfiles.delete(key)
+    );
     this.pendingProfiles.set(key, work);
     return work;
   }
 
-  private static async lookupProfile(uuid: string, verifyUUID: boolean): Promise<string | null> {
+  private static async lookupProfile(
+    uuid: string,
+    verifyUUID: boolean
+  ): Promise<string | null> {
     for (const [source, url] of [
-      ["Mojang", `https://sessionserver.mojang.com/session/minecraft/profile/${uuid}`],
+      [
+        "Mojang",
+        `https://sessionserver.mojang.com/session/minecraft/profile/${uuid}`,
+      ],
       ["Gapple", `https://api.gapple.pw/cors/profile/${uuid}`],
     ]) {
       try {
@@ -170,14 +215,22 @@ export class MojangAPI {
         }
         if (!response.ok) {
           await this.discard(response);
-          console.warn(`${source} username lookup unavailable: HTTP ${response.status}`);
+          console.warn(
+            `${source} username lookup unavailable: HTTP ${response.status}`
+          );
           continue;
         }
         const data: unknown = await response.json();
         const profile = data as { name?: unknown; id?: unknown } | null;
         const name = profile?.name;
-        if (verifyUUID && (!this.validUUID(profile?.id) || profile.id.toLowerCase() !== uuid.toLowerCase())) continue;
-        if (typeof name === "string" && this.validateUsername(name)) return name;
+        if (
+          verifyUUID &&
+          (!this.validUUID(profile?.id) ||
+            profile.id.toLowerCase() !== uuid.toLowerCase())
+        )
+          continue;
+        if (typeof name === "string" && this.validateUsername(name))
+          return name;
         console.error(`${source} returned an invalid username`);
       } catch (error) {
         console.warn(`${source} username lookup failed:`, error);

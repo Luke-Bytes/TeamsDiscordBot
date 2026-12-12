@@ -1,7 +1,10 @@
 import { test } from "../framework/test";
 import { assert, assertEqual } from "../framework/assert";
 import { EventService } from "../../src/logic/EventService";
-import { EVENT_DRAFT_DISCLOSURE_VERSION, hasCurrentEventDraftDisclosure } from "../../src/logic/EventDraftDisclosure";
+import {
+  EVENT_DRAFT_DISCLOSURE_VERSION,
+  hasCurrentEventDraftDisclosure,
+} from "../../src/logic/EventDraftDisclosure";
 import { updatePlayerIdentityAndEventSignups } from "../../src/logic/EventIdentitySync";
 import { MojangAPI } from "../../src/api/MojangAPI";
 import { prismaClient } from "../../src/database/prismaClient";
@@ -183,20 +186,36 @@ test("event signup cannot roll a linked player's updated username back to a supp
 });
 
 test("event service persists disclosure only for explicitly acknowledged submissions", async () => {
-  const event = { id: "event", guildId: "guild", state: "OPEN", revision: 0, formRevision: 2, capacity: null, signupDeadline: null, questions: [] };
+  const event = {
+    id: "event",
+    guildId: "guild",
+    state: "OPEN",
+    revision: 0,
+    formRevision: 2,
+    capacity: null,
+    signupDeadline: null,
+    questions: [],
+  };
   const linked = { primaryMinecraftAccount: primary, latestIGN: "CurrentName" };
   let stored: any;
   let writes = 0;
   const db: any = {
     player: { findUnique: async () => linked, findFirst: async () => null },
-    standaloneEvent: { findFirst: async () => event, updateMany: async () => ({ count: 1 }) },
+    standaloneEvent: {
+      findFirst: async () => event,
+      updateMany: async () => ({ count: 1 }),
+    },
     eventGuildState: { findUnique: async () => ({ currentEventId: "event" }) },
     eventSignup: {
       findUnique: async () => stored,
       findMany: async () => [],
       count: async () => 0,
       upsert: async ({ create, update }: any) => {
-        stored = { ...(!stored ? create : { ...stored, ...update }), id: "signup", updatedAt: new Date(++writes) };
+        stored = {
+          ...(!stored ? create : { ...stored, ...update }),
+          id: "signup",
+          updatedAt: new Date(++writes),
+        };
         return stored;
       },
     },
@@ -205,34 +224,68 @@ test("event service persists disclosure only for explicitly acknowledged submiss
   const service = new EventService(db);
   const app = { answers: {}, formRevision: 2, acceptedTerms: true };
   await service.signup("guild", "event", "user", app);
-  assert(!hasCurrentEventDraftDisclosure(stored), "Legacy caller does not grant consent");
+  assert(
+    !hasCurrentEventDraftDisclosure(stored),
+    "Legacy caller does not grant consent"
+  );
   // Simulate an application written before the optional field existed.
   delete stored.draftDisclosureVersion;
-  const edit = { ...app, editing: true, expectedSignupUpdatedAt: stored.updatedAt };
+  const edit = {
+    ...app,
+    editing: true,
+    expectedSignupUpdatedAt: stored.updatedAt,
+  };
   for (const [invalid, expected] of [
     [{ ...edit, acceptedTerms: false }, "current form"],
     [{ ...edit, formRevision: 1 }, "current form"],
-    [{ ...edit, expectedSignupUpdatedAt: new Date(0) }, "changed while editing"],
-    [{ ...edit, draftDisclosureVersion: 999 }, "current event draft disclosure"],
+    [
+      { ...edit, expectedSignupUpdatedAt: new Date(0) },
+      "changed while editing",
+    ],
+    [
+      { ...edit, draftDisclosureVersion: 999 },
+      "current event draft disclosure",
+    ],
   ] as const) {
     let rejected = false;
     try {
-      await service.signup("guild", "event", "user", { draftDisclosureVersion: EVENT_DRAFT_DISCLOSURE_VERSION, ...invalid });
+      await service.signup("guild", "event", "user", {
+        draftDisclosureVersion: EVENT_DRAFT_DISCLOSURE_VERSION,
+        ...invalid,
+      });
     } catch (error) {
       rejected = String(error).includes(expected);
     }
     assert(rejected, "Invalid form cannot acknowledge disclosure");
   }
   assertEqual(writes, 1, "Invalid reviews never update signup");
-  assert(!hasCurrentEventDraftDisclosure(stored), "Historical missing field remains unacknowledged");
-  await service.signup("guild", "event", "user", { ...edit, draftDisclosureVersion: EVENT_DRAFT_DISCLOSURE_VERSION });
-  assert(hasCurrentEventDraftDisclosure(stored), "Accepted current version persisted");
+  assert(
+    !hasCurrentEventDraftDisclosure(stored),
+    "Historical missing field remains unacknowledged"
+  );
+  await service.signup("guild", "event", "user", {
+    ...edit,
+    draftDisclosureVersion: EVENT_DRAFT_DISCLOSURE_VERSION,
+  });
+  assert(
+    hasCurrentEventDraftDisclosure(stored),
+    "Accepted current version persisted"
+  );
   const newEdit = { ...edit, expectedSignupUpdatedAt: stored.updatedAt };
   await service.signup("guild", "event", "user", newEdit);
-  assert(!hasCurrentEventDraftDisclosure(stored), "Unacknowledged replacement clears old consent");
+  assert(
+    !hasCurrentEventDraftDisclosure(stored),
+    "Unacknowledged replacement clears old consent"
+  );
   stored = undefined;
-  await service.signup("guild", "event", "user", { ...app, draftDisclosureVersion: EVENT_DRAFT_DISCLOSURE_VERSION });
-  assert(hasCurrentEventDraftDisclosure(stored), "New signup can explicitly acknowledge disclosure");
+  await service.signup("guild", "event", "user", {
+    ...app,
+    draftDisclosureVersion: EVENT_DRAFT_DISCLOSURE_VERSION,
+  });
+  assert(
+    hasCurrentEventDraftDisclosure(stored),
+    "New signup can explicitly acknowledge disclosure"
+  );
 });
 
 test("unlinked event form requires fresh verification and cannot silently switch UUID", async () => {
@@ -241,7 +294,10 @@ test("unlinked event form requires fresh verification and cannot silently switch
   let transactions = 0;
   const db: any = {
     player: { findUnique: async () => null, findFirst: async () => null },
-    $transaction: async () => { transactions++; throw new Error("unexpected write"); },
+    $transaction: async () => {
+      transactions++;
+      throw new Error("unexpected write");
+    },
   };
   try {
     MojangAPI.usernameToUUID = async (_name, fresh) => {
@@ -250,13 +306,24 @@ test("unlinked event form requires fresh verification and cannot silently switch
     };
     const service = new EventService(db);
     const verified = await service.identity("user", "OriginalName");
-    const application = { answers: {}, formRevision: 0, acceptedTerms: true,
-      minecraftUsername: verified.username, expectedMinecraftUUID: verified.uuid };
-    for (const [next, message] of [[null, "Could not verify"], [replacement, "account changed"]] as const) {
+    const application = {
+      answers: {},
+      formRevision: 0,
+      acceptedTerms: true,
+      minecraftUsername: verified.username,
+      expectedMinecraftUUID: verified.uuid,
+    };
+    for (const [next, message] of [
+      [null, "Could not verify"],
+      [replacement, "account changed"],
+    ] as const) {
       resolved = next;
       let rejected = false;
-      try { await service.signup("guild", "event", "user", application); }
-      catch (error) { rejected = String(error).includes(message); }
+      try {
+        await service.signup("guild", "event", "user", application);
+      } catch (error) {
+        rejected = String(error).includes(message);
+      }
       assert(rejected, "invalid identity evidence prevents submission");
     }
     assertEqual(transactions, 0, "verification failure never reaches writes");
@@ -373,8 +440,16 @@ test("username identity mutation updates live signups atomically and preserves h
     const tx = {
       player: {
         findFirst: async ({ where }: any) => {
-          assertEqual(where.NOT.id, player.id, "Recheck excludes original owner");
-          assertEqual(where.OR[0].primaryMinecraftAccount.mode, "insensitive", "Recheck catches differently cased UUID ownership");
+          assertEqual(
+            where.NOT.id,
+            player.id,
+            "Recheck excludes original owner"
+          );
+          assertEqual(
+            where.OR[0].primaryMinecraftAccount.mode,
+            "insensitive",
+            "Recheck catches differently cased UUID ownership"
+          );
           return conflictingOwner ? { id: "concurrent-owner" } : null;
         },
         updateMany: async ({ where, data }: any) => {
@@ -441,13 +516,29 @@ test("username identity mutation updates live signups atomically and preserves h
     conflictingOwner = true;
     let conflictRejected = false;
     try {
-      await updatePlayerIdentityAndEventSignups(player, primary, replacement, "CurrentName");
+      await updatePlayerIdentityAndEventSignups(
+        player,
+        primary,
+        replacement,
+        "CurrentName"
+      );
     } catch (error) {
       conflictRejected = String(error).includes("already linked");
     }
-    assert(conflictRejected, "Late ownership conflict rejects organiser identity mutation");
-    assertEqual(player.primaryMinecraftAccount, primary, "Conflicting claim cannot change canonical identity");
-    assertEqual(rows[0].minecraftUUID, primary, "Conflicting claim cannot change live signup");
+    assert(
+      conflictRejected,
+      "Late ownership conflict rejects organiser identity mutation"
+    );
+    assertEqual(
+      player.primaryMinecraftAccount,
+      primary,
+      "Conflicting claim cannot change canonical identity"
+    );
+    assertEqual(
+      rows[0].minecraftUUID,
+      primary,
+      "Conflicting claim cannot change live signup"
+    );
     conflictingOwner = false;
     failSync = true;
     let failed = false;

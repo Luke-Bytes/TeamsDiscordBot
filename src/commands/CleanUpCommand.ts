@@ -74,11 +74,13 @@ export default class CleanupCommand implements Command {
 
         // Match shutdown and force cleanup must share admission with event acquisition.
         if (TeamCommand.instance)
-          await TeamCommand.instance.runRosterOperation(() => cleanUpAfterGame(guild));
+          await TeamCommand.instance.runRosterOperation(() =>
+            cleanUpAfterGame(guild)
+          );
         else await cleanUpAfterGame(guild);
 
         await interaction.followUp({
-          content: "✅ Cleanup completed successfully.",
+          content: "✅ Game cleanup is complete.",
         });
       } catch (error) {
         console.error("Error during cleanup:", error);

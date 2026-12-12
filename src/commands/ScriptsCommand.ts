@@ -27,7 +27,10 @@ export default class ScriptsCommand implements Command {
         .setName("titles-update")
         .setDescription("Reconcile lifetime and ranked placement titles")
     );
-  private readonly requests = new Map<string, { userId: string; expiresAt: number }>();
+  private readonly requests = new Map<
+    string,
+    { userId: string; expiresAt: number }
+  >();
 
   async execute(interaction: ChatInputCommandInteraction): Promise<void> {
     if (!(await PermissionsUtil.isUserAuthorised(interaction))) return;
@@ -51,9 +54,16 @@ export default class ScriptsCommand implements Command {
     // A missing message identity is not a valid confirmation.
     if (message?.id) {
       for (const [id, request] of this.requests) {
-        if (request.userId === interaction.user.id || request.expiresAt <= Date.now()) this.requests.delete(id);
+        if (
+          request.userId === interaction.user.id ||
+          request.expiresAt <= Date.now()
+        )
+          this.requests.delete(id);
       }
-      this.requests.set(message.id, { userId: interaction.user.id, expiresAt: Date.now() + 5 * 60_000 });
+      this.requests.set(message.id, {
+        userId: interaction.user.id,
+        expiresAt: Date.now() + 5 * 60_000,
+      });
     }
   }
 
@@ -67,9 +77,19 @@ export default class ScriptsCommand implements Command {
       });
       return;
     }
-    if (request.userId !== interaction.user.id ||
-        !PermissionsUtil.hasRole(interaction.member as GuildMember, "organiserRole") || !interaction.guildId) {
-      await interaction.reply({ content: "Only the authorised organiser who requested this may confirm.", flags: MessageFlags.Ephemeral });
+    if (
+      request.userId !== interaction.user.id ||
+      !PermissionsUtil.hasRole(
+        interaction.member as GuildMember,
+        "organiserRole"
+      ) ||
+      !interaction.guildId
+    ) {
+      await interaction.reply({
+        content:
+          "Only the authorised organiser who requested this may confirm.",
+        flags: MessageFlags.Ephemeral,
+      });
       return;
     }
     // Claim before the first await, including cancellation and acknowledgement.
@@ -87,16 +107,24 @@ export default class ScriptsCommand implements Command {
     });
     try {
       const result = await TitleService.reconcile();
-      for (const block of result.blocks) await Channels.announcements.send(block);
-      console.info(`event=scripts.titles_reconcile outcome=succeeded unlocked=${result.newlyUnlocked.length} announcements=${result.blocks.length}`);
+      for (const block of result.blocks)
+        await Channels.announcements.send(block);
+      console.info(
+        `event=scripts.titles_reconcile outcome=succeeded unlocked=${result.newlyUnlocked.length} announcements=${result.blocks.length}`
+      );
       await interaction.editReply({
         content: result.newlyUnlocked.length
           ? `Reconciled titles for ${result.newlyUnlocked.length} player(s) and posted the new unlocks.`
           : "Titles are already reconciled; no new unlocks were found.",
       });
     } catch (error) {
-      console.error(`event=scripts.titles_reconcile outcome=failed error_type=${error instanceof Error ? error.name : "unknown"}`);
-      await interaction.editReply({ content: "Title reconciliation may have partially completed; inspect titles and announcements before submitting a new request." });
+      console.error(
+        `event=scripts.titles_reconcile outcome=failed error_type=${error instanceof Error ? error.name : "unknown"}`
+      );
+      await interaction.editReply({
+        content:
+          "Title reconciliation may have partially completed; inspect titles and announcements before submitting a new request.",
+      });
     }
   }
 }

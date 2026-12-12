@@ -7,7 +7,15 @@ const { rules: tsEslintRules } = typescriptEslintPlugin.configs.recommended;
 
 export default [
   {
-    ignores: ["node_modules", "dist"],
+    ignores: [
+      "node_modules",
+      "dist",
+      "coverage",
+      ".runtime",
+      "logs",
+      "backups",
+      "docs/rating-system",
+    ],
   },
   {
     files: ["**/*.ts"],
@@ -69,5 +77,11 @@ export default [
       "import/no-unresolved": "off",
       "import/extensions": "off",
     },
+  },
+  {
+    // The guard patches the actual mutable CommonJS transport modules before
+    // loading live worker dependencies; ESM namespace objects are not mutable.
+    files: ["tests/integration/mongoGuard.ts"],
+    rules: { "@typescript-eslint/no-require-imports": "off" },
   },
 ];

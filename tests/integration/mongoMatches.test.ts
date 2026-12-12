@@ -30,7 +30,11 @@ import { loadMatchHistory } from "../../src/logic/matchHistory/MatchHistory";
 import { Channels } from "../../src/Channels";
 import { createChatInputInteraction } from "../framework/mocks";
 
-export async function readyMatch(players: Player[], day: number, register = false) {
+export async function readyMatch(
+  players: Player[],
+  day: number,
+  register = false
+) {
   const game = GameInstance.getInstance();
   game.reset();
   game.beginConfirmedAnnouncement();
@@ -173,10 +177,26 @@ test("match ranked consecutive games duplicate completion and historical recap",
     const history = await loadMatchHistory(players[0].id, s.id, s.type);
     const firstElo = firstStats.find((p) => p.playerId === players[0].id)!.elo;
     const secondElo = stats.find((p) => p.playerId === players[0].id)!.elo;
-    equal(history.matches.map((m) => m.eloChange), [secondElo - firstElo, firstElo - 1000], "History uses saved checkpoint deltas");
-    equal(history.matches.map((m) => m.result), ["loss", "win"], "Newest first");
-    equal(history.matches.map((m) => m.ign), [players[0].latestIGN, players[0].latestIGN], "Historical IGN survives rename");
-    equal([history.wins, history.losses, history.captains], [1, 1, 2], "Participation summary");
+    equal(
+      history.matches.map((m) => m.eloChange),
+      [secondElo - firstElo, firstElo - 1000],
+      "History uses saved checkpoint deltas"
+    );
+    equal(
+      history.matches.map((m) => m.result),
+      ["loss", "win"],
+      "Newest first"
+    );
+    equal(
+      history.matches.map((m) => m.ign),
+      [players[0].latestIGN, players[0].latestIGN],
+      "Historical IGN survives rename"
+    );
+    equal(
+      [history.wins, history.losses, history.captains],
+      [1, 1, 2],
+      "Participation summary"
+    );
   } finally {
     restoreMinecraft();
     await CurrentGameManager.resetCurrentGame();
@@ -187,7 +207,9 @@ test("detailed stats exclude unrated Double Elo wins and retain legacy flags", a
   const s = await season(300);
   const winner = await player(308);
   const loser = await player(309);
-  const gameIds = ["true", "false", "null", "missing"].map((flag) => "stats-rating-" + flag);
+  const gameIds = ["true", "false", "null", "missing"].map(
+    (flag) => "stats-rating-" + flag
+  );
   await db.game.createMany({
     data: gameIds.map((id, i) => ({
       id,
@@ -195,7 +217,13 @@ test("detailed stats exclude unrated Double Elo wins and retain legacy flags", a
       finished: true,
       startTime: new Date(Date.UTC(2026, 0, i + 1, 18)),
       endTime: new Date(Date.UTC(2026, 0, i + 1, 19)),
-      settings: { map: "DUELSTAL", organiserBannedClasses: [], sharedCaptainBannedClasses: [], modifiers: [], delayedBan: 0 },
+      settings: {
+        map: "DUELSTAL",
+        organiserBannedClasses: [],
+        sharedCaptainBannedClasses: [],
+        modifiers: [],
+        delayedBan: 0,
+      },
       winner: Team.RED,
       doubleElo: true,
       eloRated: [true, false, null, true][i],
@@ -204,11 +232,26 @@ test("detailed stats exclude unrated Double Elo wins and retain legacy flags", a
       participantsIGNs: [winner.latestIGN!, loser.latestIGN!],
     })),
   });
-  await db.game.update({ where: { id: gameIds[3] }, data: { eloRated: { unset: true } } });
+  await db.game.update({
+    where: { id: gameIds[3] },
+    data: { eloRated: { unset: true } },
+  });
   await db.gameParticipation.createMany({
     data: gameIds.flatMap((gameId) => [
-      { gameId, seasonId: s.id, playerId: winner.id, ignUsed: winner.latestIGN!, team: Team.RED },
-      { gameId, seasonId: s.id, playerId: loser.id, ignUsed: loser.latestIGN!, team: Team.BLUE },
+      {
+        gameId,
+        seasonId: s.id,
+        playerId: winner.id,
+        ignUsed: winner.latestIGN!,
+        team: Team.RED,
+      },
+      {
+        gameId,
+        seasonId: s.id,
+        playerId: loser.id,
+        ignUsed: loser.latestIGN!,
+        team: Team.BLUE,
+      },
     ]),
   });
   await db.playerStats.create({
@@ -234,11 +277,24 @@ test("detailed stats exclude unrated Double Elo wins and retain legacy flags", a
     } finally {
       globalThis.fetch = previousFetch;
     }
-    const fields = interaction.replies.find((r) => r.type === "editReply")?.payload?.embeds?.[0]?.data.fields;
-    equal(fields?.find((f: any) => f.name === "Double Elo Wins")?.value, "3", "Rated, null and missing flags count, false does not");
-    equal(fields?.find((f: any) => f.name === "Wins")?.value, "4", "All wins still count");
+    const fields = interaction.replies.find((r) => r.type === "editReply")
+      ?.payload?.embeds?.[0]?.data.fields;
+    equal(
+      fields?.find((f: any) => f.name === "Double Elo Wins")?.value,
+      "3",
+      "Rated, null and missing flags count, false does not"
+    );
+    equal(
+      fields?.find((f: any) => f.name === "Wins")?.value,
+      "4",
+      "All wins still count"
+    );
     const recap = await loadSeasonRecapData(s.number);
-    equal(recap.games.filter((g) => g.doubleElo && g.eloRated !== false).length, 3, "Recap passes through rating classification");
+    equal(
+      recap.games.filter((g) => g.doubleElo && g.eloRated !== false).length,
+      3,
+      "Recap passes through rating classification"
+    );
     await db.eloHistory.createMany({
       data: [
         { gameId: gameIds[0], seasonId: s.id, playerId: winner.id, elo: 1017 },
@@ -246,9 +302,21 @@ test("detailed stats exclude unrated Double Elo wins and retain legacy flags", a
       ],
     });
     const history = await loadMatchHistory(winner.id, s.id, s.type);
-    equal(history.matches.map((m) => m.rated ?? "unknown"), ["unknown", true, false, true], "Legacy missing flag distinguished from explicit true");
-    equal(history.matches.map((m) => m.eloChange ?? "unknown"), ["unknown", 17, "unknown", 17], "Checkpoint continuity across unrated game");
-    equal(history.matches.map((m) => m.doubleElo), [false, true, false, true], "Only known rated games show Double Elo");
+    equal(
+      history.matches.map((m) => m.rated ?? "unknown"),
+      ["unknown", true, false, true],
+      "Legacy missing flag distinguished from explicit true"
+    );
+    equal(
+      history.matches.map((m) => m.eloChange ?? "unknown"),
+      ["unknown", 17, "unknown", 17],
+      "Checkpoint continuity across unrated game"
+    );
+    equal(
+      history.matches.map((m) => m.doubleElo),
+      [false, true, false, true],
+      "Only known rated games show Double Elo"
+    );
     equal(history.wins, 4, "Unrated and ambiguous games count toward outcomes");
   } finally {
     Channels.botCommands = previousChannel;
@@ -291,8 +359,14 @@ test("match transaction rollback after writes and relaxed retry", async () => {
       0,
       "History rolled back"
     );
-    const rolledBackStats = await db.playerStats.findMany({ where: { seasonId: s.id } });
-    equal(rolledBackStats.length, players.length, "Original statistics rows survive rollback");
+    const rolledBackStats = await db.playerStats.findMany({
+      where: { seasonId: s.id },
+    });
+    equal(
+      rolledBackStats.length,
+      players.length,
+      "Original statistics rows survive rollback"
+    );
     check(
       rolledBackStats.every(
         (p) => p.elo === 1000 && p.wins === 0 && p.losses === 0

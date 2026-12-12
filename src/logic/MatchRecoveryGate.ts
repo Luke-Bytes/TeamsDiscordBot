@@ -28,11 +28,16 @@ export class MatchRecoveryGate {
         ? `Match cleanup is unresolved for ${ids.slice(0, 5).join(", ")}${ids.length > 5 ? " and additional matches" : ""}`
         : null;
     } catch (error) {
-      console.error("[match-recovery] Cannot inspect incomplete matches", error);
+      console.error(
+        "[match-recovery] Cannot inspect incomplete matches",
+        error
+      );
       this.block("Cannot verify incomplete match cleanup against the database");
     }
     if (this.reason) {
-      console.error(`event=recovery.inspect outcome=failed block=true reason=${this.reason}`);
+      console.error(
+        `event=recovery.inspect outcome=failed block=true reason=${this.reason}`
+      );
     } else {
       console.info("event=recovery.inspect outcome=succeeded block=false");
     }

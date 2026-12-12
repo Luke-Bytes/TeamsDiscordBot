@@ -80,13 +80,16 @@ test("sign-up publishes only the committed status and keeps form answers private
     assertEqual(draftReads, 1, "draft display recovery runs after submission");
     const saved = calls.find(([action]) => action === "editReply")?.[1];
     const publicResult = calls.find(([action]) => action === "followUp")?.[1];
-    assert(saved?.content.includes("RESERVE"), "private form confirms result");
+    assert(
+      saved?.content.includes("reserve list"),
+      "private form confirms result"
+    );
     assert(
       publicResult && !publicResult.flags,
       "successful signup is publicly visible"
     );
     assert(
-      publicResult.content.includes("RESERVE"),
+      publicResult.content.includes("reserve list"),
       "public message includes status"
     );
     assert(
@@ -166,7 +169,10 @@ test("/sign view replies publicly without exposing saved answers", async () => {
       privateReply.content.includes("sensitive private answer"),
       "applicant sees saved answers"
     );
-    assert(!privateReply.content.includes("Team:"), "Legacy no-team view remains unchanged");
+    assert(
+      !privateReply.content.includes("Team:"),
+      "Legacy no-team view remains unchanged"
+    );
   } finally {
     config.channels.eventSignUps = originalChannel;
     eventService.get = originalGet;

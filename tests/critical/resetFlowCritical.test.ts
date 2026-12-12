@@ -57,7 +57,10 @@ test("resetCurrentGame clears timers, sessions, votes, and state in-place", asyn
     () => {},
     1000000
   );
-  CurrentGameManager.classBanFinalWarningTimeout = setTimeout(() => {}, 1000000);
+  CurrentGameManager.classBanFinalWarningTimeout = setTimeout(
+    () => {},
+    1000000
+  );
   (CurrentGameManager as any).classBanDeadlineTimeout = setTimeout(
     () => {},
     1000000

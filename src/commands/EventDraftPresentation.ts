@@ -16,10 +16,18 @@ import {
   getEventPickingOwnership,
 } from "../logic/EventPickingOwnership";
 import { eventQuestions } from "../logic/EventService";
+import { eventStatusLabel } from "../util/DiscordPresentation";
 import { hasCurrentEventDraftDisclosure } from "../logic/EventDraftDisclosure";
 
 export const EVENT_DRAFT_CONTROL = "event_draft:";
-type DraftAnswerRow = Pick<EventSignup, "id" | "status" | "answers" | "acceptedFormRevision" | "draftDisclosureVersion">;
+type DraftAnswerRow = Pick<
+  EventSignup,
+  | "id"
+  | "status"
+  | "answers"
+  | "acceptedFormRevision"
+  | "draftDisclosureVersion"
+>;
 const tails = new Map<string, Promise<void>>();
 
 // Neutralise markdown, mentions, line breaks and invisible formatting controls.
@@ -39,7 +47,12 @@ export function publicDraftAnswers(
   signup: DraftAnswerRow,
   selected: readonly string[]
 ): string[] {
-  if (signup.status !== "CONFIRMED" || signup.acceptedFormRevision !== event.formRevision || !hasCurrentEventDraftDisclosure(signup)) return [];
+  if (
+    signup.status !== "CONFIRMED" ||
+    signup.acceptedFormRevision !== event.formRevision ||
+    !hasCurrentEventDraftDisclosure(signup)
+  )
+    return [];
   const answers = signup.answers as Record<string, unknown> | null;
   if (!answers || typeof answers !== "object") return [];
   return eventQuestions(event).flatMap((q) => {
@@ -113,7 +126,7 @@ export function draftPages(
     ((draft.status === "ACTIVE" || draft.status === "AWAITING_CONFIRMATION") &&
       !!(view.configurationIssue || draft.invalidationReason))
       ? "Invalidated — organiser must cancel and restart."
-      : draft.status.replace(/_/g, " ");
+      : eventStatusLabel(draft.status);
   const header = `**${draft.format === "SNAKE" ? "Snake" : "Standard"} draft** · ${status}\n**Picks:** ${draft.pickCount} · **Available:** ${view.eligiblePlayers.length}${turn && nextTurn ? `\n\n**Current captain:** ${names.get(nextTurn.captainSignupId) ?? "Unknown"} — ${draftText(turn.name)}\nPick by typing a Minecraft IGN or Discord mention.` : ""}`;
   const teams = paginate(
     view.teams.map((team) => ({

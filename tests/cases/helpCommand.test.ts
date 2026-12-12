@@ -86,28 +86,72 @@ test("/help lists all reviewed executable player paths from the actual registry"
   handler.loadCommands();
   const i = createChatInputInteraction("U1", { strings: {} }) as any;
   await handler.helpCommand.execute(i);
-  const fields = i.replies.find((r: any) => r.type === "reply")?.payload
-    ?.embeds?.[0]?.toJSON().fields ?? [];
+  const fields =
+    i.replies
+      .find((r: any) => r.type === "reply")
+      ?.payload?.embeds?.[0]?.toJSON().fields ?? [];
   assert(
-    fields.find((field: any) => field.name === "Utilities")?.value.includes(
-      "**/game-request** — Generate a formatted game request to send to Shotbow hosts"
-    ),
+    fields
+      .find((field: any) => field.name === "Utilities")
+      ?.value.includes(
+        "**/game-request** — Generate a formatted game request to send to Shotbow hosts"
+      ),
     "External host request template is described accurately under utilities"
   );
   const paths = fields.flatMap((field: any) =>
     [...field.value.matchAll(/\*\*\/([^*]+)\*\*/g)].map((m: any) => m[1])
   );
   const expected = [
-    "ask", "website", "wiki", "shotbow", "maps",
-    "register", "unregister", "registered", "sign up", "sign edit",
-    "sign view", "sign withdraw", "spectate", "need", "game-request",
-    "captainnominate", "class ban", "class bans", "team list", "teamless",
-    "plan make", "missing", "mvp vote", "forfeit",
-    "profile", "profilecreate", "stats", "history", "leaderboards", "titles", "wrapped",
-    "season view", "season status", "igns", "name history", "nickname", "punished",
-    "vc create", "vc delete", "vc lock", "vc unlock", "vc add", "vc remove",
-    "vc limit", "vc info", "timestamp", "coinflip", "game scenario guide",
-    "game scenario open", "game scenario report-class",
+    "ask",
+    "website",
+    "wiki",
+    "shotbow",
+    "maps",
+    "register",
+    "unregister",
+    "registered",
+    "sign up",
+    "sign edit",
+    "sign view",
+    "sign withdraw",
+    "spectate",
+    "need",
+    "game-request",
+    "captainnominate",
+    "class ban",
+    "class bans",
+    "team list",
+    "teamless",
+    "plan make",
+    "missing",
+    "mvp vote",
+    "forfeit",
+    "profile",
+    "profilecreate",
+    "stats",
+    "history",
+    "leaderboards",
+    "titles",
+    "wrapped",
+    "season view",
+    "season status",
+    "igns",
+    "name history",
+    "nickname",
+    "punished",
+    "vc create",
+    "vc delete",
+    "vc lock",
+    "vc unlock",
+    "vc add",
+    "vc remove",
+    "vc limit",
+    "vc info",
+    "timestamp",
+    "coinflip",
+    "game scenario guide",
+    "game scenario open",
+    "game scenario report-class",
   ];
   assert(
     JSON.stringify(paths.sort()) === JSON.stringify(expected.sort()),
@@ -117,11 +161,23 @@ test("/help lists all reviewed executable player paths from the actual registry"
   const organiser = createChatInputInteraction("U2", {
     strings: { scope: "organiser" },
   }) as any;
-  organiser.followUp = async (payload: any) => { organiser.replies.push({ type: "followUp", payload }); };
+  organiser.followUp = async (payload: any) => {
+    organiser.replies.push({ type: "followUp", payload });
+  };
   await handler.helpCommand.execute(organiser);
-  const description = organiser.replies.flatMap((r: any) => r.payload?.embeds ?? [])
-    .map((embed: any) => embed.toJSON().description ?? "").join("\n");
-  for (const name of ["team generate", "season configure", "game scenario cancel", "event-game announce", "event-game registered", "event-game result", "event-game stats"]) {
+  const description = organiser.replies
+    .flatMap((r: any) => r.payload?.embeds ?? [])
+    .map((embed: any) => embed.toJSON().description ?? "")
+    .join("\n");
+  for (const name of [
+    "team generate",
+    "season configure",
+    "game scenario cancel",
+    "event-game announce",
+    "event-game registered",
+    "event-game result",
+    "event-game stats",
+  ]) {
     assert(description.includes(`/${name} —`), `Includes organiser /${name}`);
   }
   for (const name of expected) {
@@ -133,22 +189,61 @@ test("global command contexts allow bot DMs by default and hide guild-only opera
   const handler = new CommandHandler();
   handler.loadCommands();
   const expected = [
-    "ask", "coinflip", "game-request", "help", "history", "leaderboards", "maps", "name",
-    "profile", "profilecreate", "season", "shotbow", "stats", "timestamp",
-    "titles", "website", "wiki", "wrapped",
+    "ask",
+    "coinflip",
+    "game-request",
+    "help",
+    "history",
+    "leaderboards",
+    "maps",
+    "name",
+    "profile",
+    "profilecreate",
+    "season",
+    "shotbow",
+    "stats",
+    "timestamp",
+    "titles",
+    "website",
+    "wiki",
+    "wrapped",
   ];
-  const dmCommands = handler.commands.filter((command) => {
-    const global = serializeCommand(command, false);
-    assert("contexts" in global && global.contexts?.includes(InteractionContextType.Guild), command.name + " missing guild context");
-    assert(!global.contexts?.includes(InteractionContextType.PrivateChannel), command.name + " exposes group DMs");
-    const dev = serializeCommand(command, true);
-    assert(!("contexts" in dev), command.name + " sends contexts in guild registration");
-    return global.contexts?.includes(InteractionContextType.BotDM);
-  }).map((command) => command.name);
-  assert(JSON.stringify(dmCommands.sort()) === JSON.stringify(expected.sort()), "Unexpected DM command registry: " + dmCommands.join(", "));
-  const future = { ...makeCmd("future-command", "New command", ""), data: new SlashCommandBuilder().setName("future-command").setDescription("New command") };
+  const dmCommands = handler.commands
+    .filter((command) => {
+      const global = serializeCommand(command, false);
+      assert(
+        "contexts" in global &&
+          global.contexts?.includes(InteractionContextType.Guild),
+        command.name + " missing guild context"
+      );
+      assert(
+        !global.contexts?.includes(InteractionContextType.PrivateChannel),
+        command.name + " exposes group DMs"
+      );
+      const dev = serializeCommand(command, true);
+      assert(
+        !("contexts" in dev),
+        command.name + " sends contexts in guild registration"
+      );
+      return global.contexts?.includes(InteractionContextType.BotDM);
+    })
+    .map((command) => command.name);
+  assert(
+    JSON.stringify(dmCommands.sort()) === JSON.stringify(expected.sort()),
+    "Unexpected DM command registry: " + dmCommands.join(", ")
+  );
+  const future = {
+    ...makeCmd("future-command", "New command", ""),
+    data: new SlashCommandBuilder()
+      .setName("future-command")
+      .setDescription("New command"),
+  };
   const global = serializeCommand(future, false);
-  assert("contexts" in global && global.contexts?.includes(InteractionContextType.BotDM), "New commands default to DM enabled");
+  assert(
+    "contexts" in global &&
+      global.contexts?.includes(InteractionContextType.BotDM),
+    "New commands default to DM enabled"
+  );
 });
 
 test("/help in bot DMs lists available commands and only read-only season paths", async () => {
@@ -159,10 +254,24 @@ test("/help in bot DMs lists available commands and only read-only season paths"
   await handler.helpCommand.execute(i);
   const fields = i.replies[0].payload.embeds[0].toJSON().fields ?? [];
   const text = fields.map((field: any) => field.value).join("\n");
-  for (const name of ["name history", "shotbow", "stats", "season view", "season status", "game-request"]) {
+  for (const name of [
+    "name history",
+    "shotbow",
+    "stats",
+    "season view",
+    "season status",
+    "game-request",
+  ]) {
     assert(text.includes(`**/${name}**`), "Missing DM path: " + name);
   }
-  for (const name of ["register", "nickname", "punished", "igns", "game request", "season configure"]) {
+  for (const name of [
+    "register",
+    "nickname",
+    "punished",
+    "igns",
+    "game request",
+    "season configure",
+  ]) {
     assert(!text.includes(`**/${name}**`), "Unexpected DM path: " + name);
   }
 });
@@ -170,23 +279,49 @@ test("/help in bot DMs lists available commands and only read-only season paths"
 test("/help paginates large registries without dropping commands or exceeding Discord limits", async () => {
   for (const scope of ["user", "organiser"] as const) {
     const commands = Array.from({ length: 180 }, (_, n) =>
-      makeCmd(`command-${n}`, "Description ".repeat(8), scope === "organiser" ? "PermissionsUtil.hasRole()" : ""));
+      makeCmd(
+        `command-${n}`,
+        "Description ".repeat(8),
+        scope === "organiser" ? "PermissionsUtil.hasRole()" : ""
+      )
+    );
     const pages: any[] = [];
-    const send = async (payload: any) => { pages.push(payload.embeds[0]); };
+    const send = async (payload: any) => {
+      pages.push(payload.embeds[0]);
+    };
     await new HelpCommand(() => commands).execute({
       options: { getString: () => scope },
       reply: send,
       followUp: send,
     } as any);
     assert(pages.length > 1, "Large registry is paginated");
-    const text = pages.map((page) => {
-      const data = page.toJSON();
-      assert(page.length <= 6000 && (data.description?.length ?? 0) <= 4096, "Embed limits");
-      assert((data.fields ?? []).length <= 25 && (data.fields ?? []).every((field: any) => field.value.length <= 1024), "Field limits");
-      return [data.description, ...(data.fields ?? []).map((field: any) => field.value)].join("\n");
-    }).join("\n");
+    const text = pages
+      .map((page) => {
+        const data = page.toJSON();
+        assert(
+          page.length <= 6000 && (data.description?.length ?? 0) <= 4096,
+          "Embed limits"
+        );
+        assert(
+          (data.fields ?? []).length <= 25 &&
+            (data.fields ?? []).every(
+              (field: any) => field.value.length <= 1024
+            ),
+          "Field limits"
+        );
+        return [
+          data.description,
+          ...(data.fields ?? []).map((field: any) => field.value),
+        ].join("\n");
+      })
+      .join("\n");
     for (const command of commands) {
-      assert(text.includes(scope === "user" ? `**/${command.name}**` : `/${command.name} —`), "No omitted command");
+      assert(
+        text.includes(
+          scope === "user" ? `**/${command.name}**` : `/${command.name} —`
+        ),
+        "No omitted command"
+      );
     }
   }
 });

@@ -193,14 +193,13 @@ test("Game channel pre-flight passes when team roles are isolated and bot can op
         allow: { has: (permission: bigint) => permission === P.ViewChannel },
       });
     for (const key of ["redTeamVC", "blueTeamVC"]) {
-      fixture.channels.get(key)!.permissionOverwrites.cache.set(
-        fixture.roles.gameNotify,
-        {
+      fixture.channels
+        .get(key)!
+        .permissionOverwrites.cache.set(fixture.roles.gameNotify, {
           id: fixture.roles.gameNotify,
           type: OverwriteType.Role,
           allow: { has: (permission: bigint) => permission === P.ViewChannel },
-        }
-      );
+        });
     }
     const report = await GameChannelPreflight.run(fixture.guild);
     assert(report.ok, formatGameChannelPreflight(report));
@@ -346,7 +345,10 @@ test("Voice visibility is not an isolation leak, but extra Connect allows are", 
     assertEqual(report.issues.length, 2, "Both Connect leaks are detected");
     const summary = formatGameChannelPreflight(report);
     assert(summary.includes("🔵 **Blue team voice:**"), "Blue issues use blue");
-    assert(!summary.includes("🔴 **Blue team voice:**"), "No wrong team colour");
+    assert(
+      !summary.includes("🔴 **Blue team voice:**"),
+      "No wrong team colour"
+    );
   } finally {
     fixture.restore();
   }
@@ -367,10 +369,22 @@ test("Common channel and team voice visibility warnings use Game Notify, not @ev
     assert(report.ok, "Missing visibility is advisory");
     assertEqual(report.issues.length, 2, "Only actual missing player access");
     const summary = formatGameChannelPreflight(report);
-    assert(summary.includes("0 permission/setup issue(s) and 2 warning(s)"), "Warning-only report counts warnings");
-    assert(summary.includes("⚠️ **Announcements:** Game Notify role"), "Common channel warning identifies player role");
-    assert(summary.includes("🔴 **Red team voice:** Game Notify role"), "Red team warning uses red");
-    assert(!summary.includes("@everyone cannot view"), "No public visibility warning");
+    assert(
+      summary.includes("0 permission/setup issue(s) and 2 warning(s)"),
+      "Warning-only report counts warnings"
+    );
+    assert(
+      summary.includes("⚠️ **Announcements:** Game Notify role"),
+      "Common channel warning identifies player role"
+    );
+    assert(
+      summary.includes("🔴 **Red team voice:** Game Notify role"),
+      "Red team warning uses red"
+    );
+    assert(
+      !summary.includes("@everyone cannot view"),
+      "No public visibility warning"
+    );
   } finally {
     fixture.restore();
   }
@@ -588,28 +602,38 @@ test("An announcement preview cannot silently change rating rules at confirmatio
   let sends = 0;
   game.reset();
   try {
-    GameChannelPreflight.run = async () => ({ issues: [], checked: 0 } as any);
+    GameChannelPreflight.run = async () => ({ issues: [], checked: 0 }) as any;
     Channels.announcements = {
       isSendable: () => true,
-      send: async () => { sends++; throw new Error("Unexpected publication"); },
+      send: async () => {
+        sends++;
+        throw new Error("Unexpected publication");
+      },
     } as any;
     for (const relaxed of [false, true]) {
       game.isRelaxedSeason = relaxed;
       game.isDoubleElo = !relaxed;
       game.announcementPreviewMessage = { id: "season-preview" } as any;
-      SeasonService.requireActiveSeason = async () => ({
-        id: "successor", type: relaxed ? SeasonType.RANKED : SeasonType.RELAXED,
-      } as any);
+      SeasonService.requireActiveSeason = async () =>
+        ({
+          id: "successor",
+          type: relaxed ? SeasonType.RANKED : SeasonType.RELAXED,
+        }) as any;
       await command.handleButtonPress({
         message: game.announcementPreviewMessage,
         customId: "announcement-confirm-noping",
         guild: fixture.guild,
         user: { id: "organiser-user" },
         deferReply: async () => {},
-        editReply: async (value: string) => { responses.push(value); },
+        editReply: async (value: string) => {
+          responses.push(value);
+        },
       } as any);
       assert(!game.announced, "Stale preview never creates a live game");
-      assert(responses.at(-1)?.includes("season rating rules changed"), "Organiser must recreate the preview");
+      assert(
+        responses.at(-1)?.includes("season rating rules changed"),
+        "Organiser must recreate the preview"
+      );
     }
     assertEqual(sends, 0, "No Discord announcement or ping is published");
   } finally {
@@ -692,7 +716,9 @@ test("/announce check is organiser-only and confirmation warns without blocking 
       game.announcementPreviewMessage = { id: "preview" } as any;
       await command.handleButtonPress({
         message: game.announcementPreviewMessage,
-        reply: async (payload: any) => { response.push(payload.content); },
+        reply: async (payload: any) => {
+          response.push(payload.content);
+        },
         customId: ping
           ? "announcement-confirm-ping"
           : "announcement-confirm-noping",

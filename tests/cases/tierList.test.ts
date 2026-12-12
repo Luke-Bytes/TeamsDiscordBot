@@ -219,7 +219,10 @@ test("Tier dossiers exclude explicitly unrated Double Elo games but retain legac
   const updated = find(buildAllSeasonTierDossiers(data), "ace");
   assert(original.stats.doubleEloGames > 0, "Legacy Double Elo games retained");
   assert(updated.stats.doubleEloGames === 0, "Unrated Double Elo excluded");
-  assert(updated.gamesPlayed === original.gamesPlayed, "Participation unchanged");
+  assert(
+    updated.gamesPlayed === original.gamesPlayed,
+    "Participation unchanged"
+  );
 });
 
 test("All-season tier dossiers aggregate seasons and keep one-game players provisional", () => {
@@ -2041,7 +2044,10 @@ test("Tier-list final command announces the phase switch clearly", async () => {
   // This is a Discord phase-switch test, not an Ollama integration test.
   // Explicitly mock final review and verdict to keep the suite offline.
   command.tierJudge = {
-    reviewFinalTier: async () => ({ source: "fallback", reason: "offline test" }),
+    reviewFinalTier: async () => ({
+      source: "fallback",
+      reason: "offline test",
+    }),
     finalVerdict: async () => ({ source: "fallback", reason: "offline test" }),
   };
   const state = command.manager.start(
@@ -2081,7 +2087,10 @@ test("Tier-list final command labels the completed final image", async () => {
   config.tierList = { image: { enabled: false } };
   const command = new TierListCommand() as any;
   command.tierJudge = {
-    reviewFinalTier: async () => ({ source: "fallback", reason: "offline test" }),
+    reviewFinalTier: async () => ({
+      source: "fallback",
+      reason: "offline test",
+    }),
     finalVerdict: async () => ({ source: "fallback", reason: "offline test" }),
   };
   const state = command.manager.start(
@@ -2317,7 +2326,10 @@ test("Tier-list final completion posts full and confidence-filtered images", asy
   const sent: any[] = [];
   const previousFetch = globalThis.fetch;
   globalThis.fetch = async (input) => {
-    assert(new URL(String(input)).hostname === "mc-heads.net", "Only avatar requests are expected");
+    assert(
+      new URL(String(input)).hostname === "mc-heads.net",
+      "Only avatar requests are expected"
+    );
     return new Response(null, { status: 404 });
   };
 
@@ -2392,7 +2404,10 @@ test("Tier-list final completion skips filtered image when no limited-sample pla
   const sent: any[] = [];
   const previousFetch = globalThis.fetch;
   globalThis.fetch = async (input) => {
-    assert(new URL(String(input)).hostname === "mc-heads.net", "Only avatar requests are expected");
+    assert(
+      new URL(String(input)).hostname === "mc-heads.net",
+      "Only avatar requests are expected"
+    );
     return new Response(null, { status: 404 });
   };
 

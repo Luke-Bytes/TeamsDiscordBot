@@ -36,11 +36,14 @@ const SAFE_ROUTES = new Set([
 const safeRoute = (route: string) =>
   SAFE_ROUTES.has(route) ? route.replace(/ /g, "_") : "[redacted-route]";
 const safeMethod = (method: string) =>
-  typeof method === "string" && /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/i.test(method)
+  typeof method === "string" &&
+  /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/i.test(method)
     ? method.toUpperCase()
     : "unknown";
 const safeScope = (scope: unknown) =>
-  scope === "user" || scope === "shared" || scope === "global" ? scope : "unknown";
+  scope === "user" || scope === "shared" || scope === "global"
+    ? scope
+    : "unknown";
 const number = (value: unknown) =>
   typeof value === "number" && Number.isFinite(value) && value >= 0
     ? Math.round(value)
@@ -67,8 +70,10 @@ export function attachDiscordRateLimitLogging(rest: Rest): void {
     const remaining = headerNumber(headers.get("X-RateLimit-Remaining"));
     // Positive remaining allowance alongside a route 429 suggests a
     // sublimit. This is an observed hint, not an internal handler timeout.
-    const sublimitHint = !global && typeof remaining === "number" && remaining > 0
-      ? retry : "unknown";
+    const sublimitHint =
+      !global && typeof remaining === "number" && remaining > 0
+        ? retry
+        : "unknown";
     console.warn(
       `event=discord.rate_limit kind=http_429 method=${safeMethod(request.method)} route=${safeRoute(request.route)} limit=${headerNumber(headers.get("X-RateLimit-Limit"))} retry_ms=${retry} reset_ms=${headerNumber(headers.get("X-RateLimit-Reset-After"), 1000)} global=${global} scope=${scope} sublimit_hint_ms=${sublimitHint}`
     );

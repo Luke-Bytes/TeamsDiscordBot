@@ -97,7 +97,11 @@ export default class SeasonRecapCommand implements Command {
 
     const previous = this.pendingByUser.get(interaction.user.id);
     if (previous) this.pendingByMessage.delete(previous.messageId);
-    const pending = { userId: interaction.user.id, messageId: message.id, recap };
+    const pending = {
+      userId: interaction.user.id,
+      messageId: message.id,
+      recap,
+    };
     this.pendingByMessage.set(message.id, pending);
     this.pendingByUser.set(interaction.user.id, pending);
   }
@@ -144,7 +148,10 @@ export default class SeasonRecapCommand implements Command {
         published++;
       }
     } catch (error) {
-      console.error(`Season recap publication failed after ${published} confirmed block(s); manual review required before retrying.`, error);
+      console.error(
+        `Season recap publication failed after ${published} confirmed block(s); manual review required before retrying.`,
+        error
+      );
       await interaction.editReply({
         content: `⚠️ Season ${pending.recap.seasonNumber} recap publishing stopped. ${published} of ${pending.recap.blocks.length} block(s) confirmed sent (the failed send may also have succeeded). Check announcements before publishing again; this confirmation cannot be retried.`,
         components: [],

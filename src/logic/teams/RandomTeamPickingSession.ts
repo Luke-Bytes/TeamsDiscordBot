@@ -19,7 +19,10 @@ import { Team } from "@prisma/client";
 import { EloUtil } from "../../util/EloUtil";
 import { escapeIgn } from "../../util/Utils";
 import { addPlayerListFields } from "../../util/PlayerListFields";
-import { bestEffortPresentation, withObsoleteMessageGuard } from "../../util/DiscordFailures";
+import {
+  bestEffortPresentation,
+  withObsoleteMessageGuard,
+} from "../../util/DiscordFailures";
 
 export class RandomTeamPickingSession extends TeamPickingSession {
   state: TeamPickingSessionState = "inProgress";
@@ -75,7 +78,9 @@ export class RandomTeamPickingSession extends TeamPickingSession {
       BLUE: [...game.teams.BLUE],
       UNDECIDED: [...game.teams.UNDECIDED],
     };
-    const captains = new Map(game.getPlayers().map((p) => [p.discordSnowflake, Boolean(p.captain)]));
+    const captains = new Map(
+      game.getPlayers().map((p) => [p.discordSnowflake, Boolean(p.captain)])
+    );
     try {
       game.createTeams(this.mode);
       this.proposedTeams = {
@@ -150,16 +155,23 @@ export class RandomTeamPickingSession extends TeamPickingSession {
         const currentPlayers = game.getPlayers();
         if (currentPlayers.length < 2) {
           await interaction.reply({
-            content: "Too few players remain to finalize these teams. Cancel and generate again.",
+            content:
+              "Too few players remain to finalize these teams. Cancel and generate again.",
             flags: MessageFlags.Ephemeral,
           });
           return;
         }
-        const currentIds = new Set(currentPlayers.map((p) => p.discordSnowflake));
+        const currentIds = new Set(
+          currentPlayers.map((p) => p.discordSnowflake)
+        );
         const assigned = new Set<string>();
         const takeCurrent = (players: PlayerInstance[]) =>
           players.filter((p) => {
-            if (!currentIds.has(p.discordSnowflake) || assigned.has(p.discordSnowflake)) return false;
+            if (
+              !currentIds.has(p.discordSnowflake) ||
+              assigned.has(p.discordSnowflake)
+            )
+              return false;
             assigned.add(p.discordSnowflake);
             return true;
           });
@@ -168,7 +180,9 @@ export class RandomTeamPickingSession extends TeamPickingSession {
           BLUE: takeCurrent(this.proposedTeams.BLUE),
           UNDECIDED: takeCurrent(this.proposedTeams.UNDECIDED),
         };
-        nextTeams.UNDECIDED.push(...currentPlayers.filter((p) => !assigned.has(p.discordSnowflake)));
+        nextTeams.UNDECIDED.push(
+          ...currentPlayers.filter((p) => !assigned.has(p.discordSnowflake))
+        );
 
         if (!nextTeams.RED.length || !nextTeams.BLUE.length) {
           await interaction.reply({
@@ -190,8 +204,11 @@ export class RandomTeamPickingSession extends TeamPickingSession {
           });
         }
         game.changeHowTeamsDecided(
-          this.mode === "random" ? "RANDOMISED" :
-          this.mode === "elo" ? "ELO" : "BALANCE"
+          this.mode === "random"
+            ? "RANDOMISED"
+            : this.mode === "elo"
+              ? "ELO"
+              : "BALANCE"
         );
         this.state = "finalized";
         if (this.embedMessage) {
@@ -215,15 +232,22 @@ export class RandomTeamPickingSession extends TeamPickingSession {
         // Keep the last visible proposal if acknowledgement or editing fails.
         await interaction.update({});
         if (this.embedMessage) {
-          await withObsoleteMessageGuard("edit", this.embedMessage, async () => {
-            const message = await this.embedMessage!.edit({ embeds, components });
-            this.proposedTeams = {
-              RED: [...simulatedTeams.RED],
-              BLUE: [...simulatedTeams.BLUE],
-              UNDECIDED: [],
-            };
-            return message;
-          });
+          await withObsoleteMessageGuard(
+            "edit",
+            this.embedMessage,
+            async () => {
+              const message = await this.embedMessage!.edit({
+                embeds,
+                components,
+              });
+              this.proposedTeams = {
+                RED: [...simulatedTeams.RED],
+                BLUE: [...simulatedTeams.BLUE],
+                UNDECIDED: [],
+              };
+              return message;
+            }
+          );
         }
         break;
       }
@@ -329,11 +353,18 @@ export class RandomTeamPickingSession extends TeamPickingSession {
         (p) => p.discordSnowflake !== discordSnowflake
       );
     }
-    if (this.redCaptain?.discordSnowflake === discordSnowflake) this.redCaptain = undefined;
-    if (this.blueCaptain?.discordSnowflake === discordSnowflake) this.blueCaptain = undefined;
+    if (this.redCaptain?.discordSnowflake === discordSnowflake)
+      this.redCaptain = undefined;
+    if (this.blueCaptain?.discordSnowflake === discordSnowflake)
+      this.blueCaptain = undefined;
     if (this.state === "inProgress" && this.embedMessage) {
       await withObsoleteMessageGuard("edit", this.embedMessage, () =>
-        this.embedMessage!.edit(this.createTeamGenerateEmbed(GameInstance.getInstance(), this.proposedTeams))
+        this.embedMessage!.edit(
+          this.createTeamGenerateEmbed(
+            GameInstance.getInstance(),
+            this.proposedTeams
+          )
+        )
       );
     }
   }
@@ -343,7 +374,9 @@ export class RandomTeamPickingSession extends TeamPickingSession {
     // A preview made no live-game changes. Cancellation must not restore a
     // stale snapshot over registrations/departures that occurred meanwhile.
     if (typeof this.embedMessage?.delete === "function") {
-      await withObsoleteMessageGuard("delete", this.embedMessage, () => this.embedMessage!.delete());
+      await withObsoleteMessageGuard("delete", this.embedMessage, () =>
+        this.embedMessage!.delete()
+      );
     }
   }
 }

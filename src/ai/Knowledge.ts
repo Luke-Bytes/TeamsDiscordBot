@@ -604,7 +604,9 @@ export function asksAboutFwVocabulary(question: string): boolean {
   // not to the unrelated APL programming language or other domains.
   const apl =
     /\bapl\b/i.test(question) &&
-    (/\b(?:fw|friendly wars|annihilation|anni|shotbow|clans?)\b/i.test(question) ||
+    (/\b(?:fw|friendly wars|annihilation|anni|shotbow|clans?)\b/i.test(
+      question
+    ) ||
       /^(?:what (?:does |means? (?:the acronym )?|is (?:the acronym )?)|meaning of )(?:the acronym )?apl(?: stand for| mean)?[?.!]?$/i.test(
         question.trim()
       ));
@@ -680,7 +682,10 @@ export function retrieveApprovedKnowledge(
     !/\bteam nexus\b/i.test(question);
   const selfQuestion = /\b(my|mine)\b/i.test(question);
   const organiserWalkthrough = asksForOrganiserWalkthrough(question);
-  const announcementMapPoll = /\b(?:map|maps)\b/i.test(question) && /\b(?:poll|vote|voting)\b/i.test(question) && /\b(?:announcement|announce|end|close|finish)\b/i.test(question);
+  const announcementMapPoll =
+    /\b(?:map|maps)\b/i.test(question) &&
+    /\b(?:poll|vote|voting)\b/i.test(question) &&
+    /\b(?:announcement|announce|end|close|finish)\b/i.test(question);
   const tacticalClassQuestion =
     /\b(?:kits?|classes?|builds?)\b/i.test(question) &&
     /\b(?:rush(?:ing|ers?|es|ed)?|defend(?:ing|ers?|s|ed)?|defen[sc]e)\b/i.test(
@@ -719,7 +724,8 @@ export function retrieveApprovedKnowledge(
       // Live status questions need the command, not historical wiki excerpts.
       if (
         shotbowStatusQuestion &&
-        chunk.heading === "Is Shotbow online? Server status and player count `/shotbow`"
+        chunk.heading ===
+          "Is Shotbow online? Server status and player count `/shotbow`"
       )
         score += 40;
       // Scenario-specific rules take priority over ordinary draft and registration guides.
@@ -749,7 +755,13 @@ export function retrieveApprovedKnowledge(
         chunk.heading === "Annihilation tournament champions and runners-up"
       )
         score += 35;
-      if (announcementMapPoll && ["Map choice and voting", "Map poll never appears or does not finish"].includes(chunk.heading))
+      if (
+        announcementMapPoll &&
+        [
+          "Map choice and voting",
+          "Map poll never appears or does not finish",
+        ].includes(chunk.heading)
+      )
         score += 35;
       // Generic end-to-end questions should lead with the complete approved
       // workflow, not unrelated fragments mentioning "game" or "start".

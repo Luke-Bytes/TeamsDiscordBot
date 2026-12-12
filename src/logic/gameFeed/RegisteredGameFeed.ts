@@ -16,7 +16,9 @@ export function formatPlayerList(
   return `\`\`\`\n${list}\n\`\`\``;
 }
 
-const createRegisteredPlayersFeed = async (): Promise<EmbedBuilder> => {
+// Keep this payload compatible with DiscordGameRecovery; the slash command uses
+// the same builder to prevent its roster presentation from drifting.
+export const registeredPlayersEmbed = (): EmbedBuilder => {
   const game = CurrentGameManager.getCurrentGame();
   const teams: ("UNDECIDED" | "RED" | "BLUE")[] = ["UNDECIDED", "RED", "BLUE"];
   const lateSignups = game.lateSignups;
@@ -33,29 +35,35 @@ const createRegisteredPlayersFeed = async (): Promise<EmbedBuilder> => {
     .setTitle(`Registered Players (${regularPlayers.length})`)
     .setColor(0x00ae86);
 
-  if (allPlayers.length > 0) {
+  if (regularPlayers.length > 0) {
     embed.setDescription(formatPlayerList(regularPlayers, 4096));
   } else {
-    embed.setDescription("No players have registered yet.");
+    embed.setDescription(
+      latePlayers.length ? "No players" : "No players have registered yet."
+    );
   }
 
   if (latePlayers.length > 0) {
-    addPlayerListFields(embed, [{
-      name: `Late Signups (${latePlayers.length})`,
-      entries: latePlayers.map((p) => p.ignUsed ?? "Unknown Player"),
-      codeBlock: true,
-    }]);
+    addPlayerListFields(embed, [
+      {
+        name: `Late Signups (${latePlayers.length})`,
+        entries: latePlayers.map((p) => p.ignUsed ?? "Unknown Player"),
+        codeBlock: true,
+      },
+    ]);
   }
 
   return embed;
 };
 
 export const addRegisteredPlayersFeed = async (
-  channel: TextChannel
+  channel: TextChannel,
+  messageId?: string
 ): Promise<void> => {
   gameFeed.addFeedMessage(
     channel,
     "registeredPlayers",
-    createRegisteredPlayersFeed
+    async () => registeredPlayersEmbed(),
+    messageId
   );
 };

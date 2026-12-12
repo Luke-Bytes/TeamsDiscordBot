@@ -22,13 +22,13 @@ The scenario should be heartwarming, not a popularity contest or a way to public
 A roster of 20 includes these choices:
 
 | Player | Private preference |
-| --- | --- |
-| Alex | Blake |
-| Blake | Alex |
-| Casey | Dana |
-| Dana | No preference |
-| Emi | Fin |
-| Fin | Emi |
+| ------ | ------------------ |
+| Alex   | Blake              |
+| Blake  | Alex               |
+| Casey  | Dana               |
+| Dana   | No preference      |
+| Emi    | Fin                |
+| Fin    | Emi                |
 
 **Alex + Blake** and **Emi + Fin** form eligible pairs. **Casey → Dana** is unreciprocated and creates no obligation. The algorithm groups the two mutual pairs where possible, distributes singles, and shows Elo/size balance before committing.
 
@@ -50,7 +50,7 @@ Optionally add a configurable "prioritise pair preservation" versus "prioritise 
 - Public: "Partners in Crime: Choose one teammate privately by HH:MM. Both players must choose each other to form a duo. Preferences are requests, not guarantees."
 - Private: search/select eligible registered name; "No preference", review and submit. Show "Your choice is saved; the other player is **not notified**."
 - At lock: if two choices are mutual, privately tell both players "You formed a duo!" (do not disclose unilateral crush-style selections).
-- Reveal: normal RED/BLUE roster, perhaps a "Dynamic Duos" section listing *consenting and honoured* pairs.
+- Reveal: normal RED/BLUE roster, perhaps a "Dynamic Duos" section listing _consenting and honoured_ pairs.
 - Organiser preview: team Elo, player counts, pair fulfilment count, any exceptions. Avoid showing raw unilateral nominations.
 
 ## Dropouts and late signups
@@ -80,5 +80,5 @@ A related but **separate** scenario could let consenting players nominate an opp
 
 - Should pair preservation outweigh a moderate Elo difference, and by how much?
 - Should the duo reveal be opt-in separately from the preference itself? (Recommended: yes.)
-- Is selecting from *all* registered players preferable, or should a player be shown a private random shortlist with search?
+- Is selecting from _all_ registered players preferable, or should a player be shown a private random shortlist with search?
 - Should the bot allow pre-existing captain pairs to remain together? (Recommended: no; one captain per team.)

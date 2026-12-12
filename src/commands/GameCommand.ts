@@ -28,12 +28,25 @@ import {
   TeamPlanSource,
 } from "../util/PlanUtil";
 import CaptainPlanDMManager from "../logic/CaptainPlanDMManager";
-import { discordErrorCode, fetchGuildMember, fetchGuildMembers } from "../util/DiscordFailures";
+import {
+  discordErrorCode,
+  fetchGuildMember,
+  fetchGuildMembers,
+} from "../util/DiscordFailures";
 import { syncTeamRole } from "../util/TeamRoleSync";
 import TeamCommand from "./TeamCommand";
-import { configureHexPool, reportUnavailableClass } from "../logic/scenarios/classHex/ClassHex";
+import {
+  configureHexPool,
+  reportUnavailableClass,
+} from "../logic/scenarios/classHex/ClassHex";
 import { scenarioDashboard } from "../logic/scenarios/ScenarioDashboard";
-import { scenarioGuide, GUIDE_MENU_ID, GUIDE_OPEN_ID, handleScenarioGuideMenu, handleScenarioGuideButton } from "../logic/scenarios/ScenarioGuide";
+import {
+  scenarioGuide,
+  GUIDE_MENU_ID,
+  GUIDE_OPEN_ID,
+  handleScenarioGuideMenu,
+  handleScenarioGuideButton,
+} from "../logic/scenarios/ScenarioGuide";
 import { clearScenarioInformation } from "../logic/scenarios/ScenarioAnnouncementInformation";
 import { deliverScenarioAction } from "../logic/scenarios/ScenarioPromptDelivery";
 import { Channels } from "../Channels";
@@ -73,7 +86,9 @@ export function createGameStartPrompt(content = "Start game?") {
     components: [
       new ActionRowBuilder<ButtonBuilder>().addComponents(
         new ButtonBuilder()
-          .setCustomId(`${GAME_START_BUTTON_ID}:${GameInstance.getInstance().getLifecycleToken()}`)
+          .setCustomId(
+            `${GAME_START_BUTTON_ID}:${GameInstance.getInstance().getLifecycleToken()}`
+          )
           .setLabel("Start Game")
           .setStyle(ButtonStyle.Success)
       ),
@@ -89,7 +104,9 @@ export default class GameCommand implements Command {
       sub.setName("start").setDescription("Move players to team vcs")
     )
     .addSubcommand((sub) =>
-      sub.setName("diagnostics").setDescription("Organiser-only, read-only game status")
+      sub
+        .setName("diagnostics")
+        .setDescription("Organiser-only, read-only game status")
     )
     .addSubcommand((sub) =>
       sub
@@ -102,18 +119,75 @@ export default class GameCommand implements Command {
         .setDescription("Save the game results and clean up")
     )
     .addSubcommandGroup((group) =>
-      group.setName("scenario").setDescription("Friendly Wars scenarios")
-        .addSubcommand((sub) => sub.setName("guide").setDescription("Browse all Friendly Wars scenarios"))
-        .addSubcommand((sub) => sub.setName("status").setDescription("Organiser scenario activation status"))
-        .addSubcommand((sub) => sub.setName("start").setDescription("Start the next eligible scenario stage")
-          .addStringOption((option) => option.setName("stage").setDescription("Stage ID (optional)").setRequired(false)))
-        .addSubcommand((sub) => sub.setName("resume").setDescription("Resume a scenario paused for organiser review"))
-        .addSubcommand((sub) => sub.setName("open").setDescription("Open your private scenario interaction or resend to a player")
-          .addUserOption((option) => option.setName("user").setDescription("Organiser only: send a private prompt to this player").setRequired(false)))
-        .addSubcommand((sub) => sub.setName("pool").setDescription("Organiser: approve the Cursed Classes pool")
-          .addStringOption((option) => option.setName("classes").setDescription("At least three valid classes, comma-separated").setRequired(true)))
-        .addSubcommand((sub) => sub.setName("report-class").setDescription("Report that your assigned cursed class is unavailable"))
-        .addSubcommand((sub) => sub.setName("cancel").setDescription("Organiser: cancel the selected scenario before match start"))
+      group
+        .setName("scenario")
+        .setDescription("Friendly Wars scenarios")
+        .addSubcommand((sub) =>
+          sub
+            .setName("guide")
+            .setDescription("Browse all Friendly Wars scenarios")
+        )
+        .addSubcommand((sub) =>
+          sub
+            .setName("status")
+            .setDescription("Organiser scenario activation status")
+        )
+        .addSubcommand((sub) =>
+          sub
+            .setName("start")
+            .setDescription("Start the next eligible scenario stage")
+            .addStringOption((option) =>
+              option
+                .setName("stage")
+                .setDescription("Stage ID (optional)")
+                .setRequired(false)
+            )
+        )
+        .addSubcommand((sub) =>
+          sub
+            .setName("resume")
+            .setDescription("Resume a scenario paused for organiser review")
+        )
+        .addSubcommand((sub) =>
+          sub
+            .setName("open")
+            .setDescription(
+              "Open your private scenario interaction or resend to a player"
+            )
+            .addUserOption((option) =>
+              option
+                .setName("user")
+                .setDescription(
+                  "Organiser only: send a private prompt to this player"
+                )
+                .setRequired(false)
+            )
+        )
+        .addSubcommand((sub) =>
+          sub
+            .setName("pool")
+            .setDescription("Organiser: approve the Cursed Classes pool")
+            .addStringOption((option) =>
+              option
+                .setName("classes")
+                .setDescription("At least three valid classes, comma-separated")
+                .setRequired(true)
+            )
+        )
+        .addSubcommand((sub) =>
+          sub
+            .setName("report-class")
+            .setDescription(
+              "Report that your assigned cursed class is unavailable"
+            )
+        )
+        .addSubcommand((sub) =>
+          sub
+            .setName("cancel")
+            .setDescription(
+              "Organiser: cancel the selected scenario before match start"
+            )
+        )
     );
 
   name = "game";
@@ -125,7 +199,11 @@ export default class GameCommand implements Command {
   }
 
   get buttonIds(): string[] {
-    return [GUIDE_OPEN_ID, GAME_START_BUTTON_ID, ...this.captainPlanDMManager.buttonIds];
+    return [
+      GUIDE_OPEN_ID,
+      GAME_START_BUTTON_ID,
+      ...this.captainPlanDMManager.buttonIds,
+    ];
   }
 
   public selectMenuIds = [GUIDE_MENU_ID];
@@ -146,52 +224,103 @@ export default class GameCommand implements Command {
       const token = game.getLifecycleToken();
       const revision = game.scenarios.controlRevision;
       const assertCurrent = () => {
-        if (token !== game.getLifecycleToken() || revision !== game.scenarios.controlRevision)
+        if (
+          token !== game.getLifecycleToken() ||
+          revision !== game.scenarios.controlRevision
+        )
           throw new Error("The scenario has changed. Run the command again.");
       };
       const gameGuild = Channels.gameFeed?.guild ?? Channels.teamPicking?.guild;
-      if (!interaction.guild || (gameGuild && interaction.guild.id !== gameGuild.id)) {
-        await interaction.reply({ content: "Use this scenario command in the current game server.", flags: MessageFlags.Ephemeral });
+      if (
+        !interaction.guild ||
+        (gameGuild && interaction.guild.id !== gameGuild.id)
+      ) {
+        await interaction.reply({
+          content: "Use this scenario command in the current game server.",
+          flags: MessageFlags.Ephemeral,
+        });
         return;
       }
       if (subCommand === "open") {
         const target = interaction.options.getUser?.("user");
         if (target && target.id !== interaction.user.id) {
           const guild = interaction.guild;
-          const member = guild ? await fetchGuildMember(guild, interaction.user.id).catch(() => undefined) : undefined;
-          if (!guild || (Channels.gameFeed?.guild && guild.id !== Channels.gameFeed.guild.id) ||
-              !PermissionsUtil.hasRole(member ?? undefined, "organiserRole")) {
-            await interaction.reply({ content: "Only organisers can resend another player's prompt.", flags: MessageFlags.Ephemeral });
+          const member = guild
+            ? await fetchGuildMember(guild, interaction.user.id).catch(
+                () => undefined
+              )
+            : undefined;
+          if (
+            !guild ||
+            (Channels.gameFeed?.guild &&
+              guild.id !== Channels.gameFeed.guild.id) ||
+            !PermissionsUtil.hasRole(member ?? undefined, "organiserRole")
+          ) {
+            await interaction.reply({
+              content: "Only organisers can resend another player's prompt.",
+              flags: MessageFlags.Ephemeral,
+            });
             return;
           }
           await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-          if (token !== game.getLifecycleToken() || revision !== game.scenarios.controlRevision) {
-            await interaction.editReply("The scenario has changed. Run the command again.");
+          if (
+            token !== game.getLifecycleToken() ||
+            revision !== game.scenarios.controlRevision
+          ) {
+            await interaction.editReply(
+              "The scenario has changed. Run the command again."
+            );
             return;
           }
           // A targeted resend result could reveal DM eligibility or a secret mission-claim role.
           if (game.scenarios.selectedId === "the-impostors") {
-            await interaction.editReply("For The Impostors, ask everyone to use /game scenario open privately. Individual resends are unavailable to protect secret roles.");
+            await interaction.editReply(
+              "For The Impostors, ask everyone to use /game scenario open privately. Individual resends are unavailable to protect secret roles."
+            );
             return;
           }
-          const outcome = await deliverScenarioAction(game, target.id, interaction.client);
-          await interaction.editReply(outcome === "delivered" ? "Private prompt sent to the player." :
-            outcome === "failed" ? "DM delivery failed. Ask the player to use /game scenario open in the server." :
-            "No eligible interaction is currently available for that player.");
+          const outcome = await deliverScenarioAction(
+            game,
+            target.id,
+            interaction.client
+          );
+          await interaction.editReply(
+            outcome === "delivered"
+              ? "Private prompt sent to the player."
+              : outcome === "failed"
+                ? "DM delivery failed. Ask the player to use /game scenario open in the server."
+                : "No eligible interaction is currently available for that player."
+          );
           return;
         }
-        if (!interaction.guild || (Channels.gameFeed?.guild && interaction.guild.id !== Channels.gameFeed.guild.id) || !game.getPlayers().some((p) => p.discordSnowflake === interaction.user.id)) {
-          await interaction.reply({ content: "You must be registered in the current game to open a private scenario interaction.", flags: MessageFlags.Ephemeral });
+        if (
+          !interaction.guild ||
+          (Channels.gameFeed?.guild &&
+            interaction.guild.id !== Channels.gameFeed.guild.id) ||
+          !game
+            .getPlayers()
+            .some((p) => p.discordSnowflake === interaction.user.id)
+        ) {
+          await interaction.reply({
+            content:
+              "You must be registered in the current game to open a private scenario interaction.",
+            flags: MessageFlags.Ephemeral,
+          });
           return;
         }
         const prompt = await game.scenarios.reopenAction(interaction.user.id);
         if (!prompt) {
-          await interaction.reply({ content: "There’s nothing for you to fill in right now. Register first if you haven’t already, and keep an eye on the game feed.", flags: MessageFlags.Ephemeral });
+          await interaction.reply({
+            content:
+              "There’s nothing for you to fill in right now. Register first if you haven’t already, and keep an eye on the game feed.",
+            flags: MessageFlags.Ephemeral,
+          });
           return;
         }
         try {
           await interaction.reply({ ...prompt, flags: MessageFlags.Ephemeral });
-          if (token === game.getLifecycleToken()) game.scenarios.markPromptDelivered(interaction.user.id);
+          if (token === game.getLifecycleToken())
+            game.scenarios.markPromptDelivered(interaction.user.id);
         } catch (error) {
           game.scenarios.markPromptFailed(interaction.user.id);
           throw error;
@@ -201,35 +330,79 @@ export default class GameCommand implements Command {
       if (subCommand === "report-class") {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         try {
-          const report = async () => { assertCurrent(); return reportUnavailableClass(game, interaction.user.id); };
-          const result = TeamCommand.instance ? await TeamCommand.instance.runRosterOperation(report) : await report();
+          const report = async () => {
+            assertCurrent();
+            return reportUnavailableClass(game, interaction.user.id);
+          };
+          const result = TeamCommand.instance
+            ? await TeamCommand.instance.runRosterOperation(report)
+            : await report();
           await interaction.editReply(result);
-          await DiscordUtil.sendMessage("gameFeed", "⚠️ Cursed Classes availability has been challenged. Organisers must resolve it before game start.");
+          await DiscordUtil.sendMessage(
+            "gameFeed",
+            "⚠️ Cursed Classes availability has been challenged. Organisers must resolve it before game start."
+          );
         } catch (error) {
-          await interaction.editReply(error instanceof Error ? error.message : "Could not report class availability.");
+          await interaction.editReply(
+            error instanceof Error
+              ? error.message
+              : "Could not report class availability."
+          );
         }
         return;
       }
       let organiser = false;
       try {
-        organiser = PermissionsUtil.hasRole((await fetchGuildMember(interaction.guild, interaction.user.id)) ?? undefined, "organiserRole");
-      } catch { /* Deny if membership cannot be verified. */ }
+        organiser = PermissionsUtil.hasRole(
+          (await fetchGuildMember(interaction.guild, interaction.user.id)) ??
+            undefined,
+          "organiserRole"
+        );
+      } catch {
+        /* Deny if membership cannot be verified. */
+      }
       if (!organiser) {
-        await interaction.reply({ content: "Only organisers have permission to manage scenarios.", flags: MessageFlags.Ephemeral });
+        await interaction.reply({
+          content: "Only organisers have permission to manage scenarios.",
+          flags: MessageFlags.Ephemeral,
+        });
         return;
       }
       if (subCommand === "pool") {
         try {
           const configure = async () => {
             assertCurrent();
-            return configureHexPool(game, interaction.options.getString("classes", true), interaction.user.id);
+            return configureHexPool(
+              game,
+              interaction.options.getString("classes", true),
+              interaction.user.id
+            );
           };
-          const classes = TeamCommand.instance ? await TeamCommand.instance.runRosterOperation(configure) : await configure();
-          await interaction.reply({ content: `Reviewed Cursed Classes pool saved: ${classes.join(", ")}. Assignments open automatically once teams and captains are ready.`, flags: MessageFlags.Ephemeral });
-          if (token === game.getLifecycleToken() && game.hasFinalizedPlayableTeams() && game.getCaptainOfTeam("RED") && game.getCaptainOfTeam("BLUE"))
-            await game.scenarios.activateType("on_teams_finalized", interaction.guild);
+          const classes = TeamCommand.instance
+            ? await TeamCommand.instance.runRosterOperation(configure)
+            : await configure();
+          await interaction.reply({
+            content: `Reviewed Cursed Classes pool saved: ${classes.join(", ")}. Assignments open automatically once teams and captains are ready.`,
+            flags: MessageFlags.Ephemeral,
+          });
+          if (
+            token === game.getLifecycleToken() &&
+            game.hasFinalizedPlayableTeams() &&
+            game.getCaptainOfTeam("RED") &&
+            game.getCaptainOfTeam("BLUE")
+          )
+            await game.scenarios.activateType(
+              "on_teams_finalized",
+              interaction.guild
+            );
         } catch (error) {
-          await interaction.reply({ content: error instanceof Error ? error.message : "Cannot approve class pool.", flags: MessageFlags.Ephemeral });
+          await interaction.reply({
+            content:
+              error instanceof Error
+                ? error.message
+                : "Cannot approve class pool.",
+            flags: MessageFlags.Ephemeral,
+          });
         }
         return;
       }
@@ -239,37 +412,70 @@ export default class GameCommand implements Command {
           const cancel = async () => {
             assertCurrent();
             if (game.getGameStartStatus() !== "idle" || game.isFinished)
-              throw new Error("Scenario cancellation is only available before match start.");
+              throw new Error(
+                "Scenario cancellation is only available before match start."
+              );
             if (TeamCommand.instance?.isTeamPickingSessionActive())
-              throw new Error("Cancel the active team-picking preview/session first.");
+              throw new Error(
+                "Cancel the active team-picking preview/session first."
+              );
             const previous = game.scenarios.definition?.name;
             if (!previous) throw new Error("No scenario to cancel.");
             await game.scenarios.cancel();
             return previous;
           };
-          const previous = TeamCommand.instance ? await TeamCommand.instance.runRosterOperation(cancel) : await cancel();
+          const previous = TeamCommand.instance
+            ? await TeamCommand.instance.runRosterOperation(cancel)
+            : await cancel();
           await clearScenarioInformation(game, token, previous);
-          await DiscordUtil.sendMessage("gameFeed", `⚠️ An organiser cancelled ${previous}. Existing finalized teams remain unchanged.`);
-          await interaction.editReply("Scenario cancelled. Check current teams, captains and roles before starting.");
+          await DiscordUtil.sendMessage(
+            "gameFeed",
+            `⚠️ An organiser cancelled ${previous}. Existing finalized teams remain unchanged.`
+          );
+          await interaction.editReply(
+            "Scenario cancelled. Check current teams, captains and roles before starting."
+          );
         } catch (error) {
-          await interaction.editReply(error instanceof Error ? error.message : "Cancellation failed.");
+          await interaction.editReply(
+            error instanceof Error ? error.message : "Cancellation failed."
+          );
         }
         return;
       }
       if (subCommand === "status") {
-        await interaction.reply({ ...scenarioDashboard(game), flags: MessageFlags.Ephemeral });
+        await interaction.reply({
+          ...scenarioDashboard(game),
+          flags: MessageFlags.Ephemeral,
+        });
         return;
       }
       if (subCommand === "resume") {
         try {
-          const resume = async () => { assertCurrent(); return game.scenarios.resumeAfterReview(interaction.guild ?? undefined); };
-          if (TeamCommand.instance) await TeamCommand.instance.runRosterOperation(resume);
+          const resume = async () => {
+            assertCurrent();
+            return game.scenarios.resumeAfterReview(
+              interaction.guild ?? undefined
+            );
+          };
+          if (TeamCommand.instance)
+            await TeamCommand.instance.runRosterOperation(resume);
           else await resume();
-          await interaction.reply({ content: game.scenarios.selectedId === "peoples-captains" && game.scenarios.snapshot()?.data.slate
-            ? "Election resumed with the same ballots and votes. Players can use /game scenario open for fresh controls. Check status for the voting deadline or manual close."
-            : "Scenario resumed for organiser-controlled recovery. Timers and old prompts were not replayed. Inspect status and start an eligible stage manually.", flags: MessageFlags.Ephemeral });
+          await interaction.reply({
+            content:
+              game.scenarios.selectedId === "peoples-captains" &&
+              game.scenarios.snapshot()?.data.slate
+                ? "Election resumed with the same ballots and votes. Players can use /game scenario open for fresh controls. Check status for the voting deadline or manual close."
+                : "Scenario resumed for organiser-controlled recovery. Timers and old prompts were not replayed. Inspect status and start an eligible stage manually.",
+            flags: MessageFlags.Ephemeral,
+          });
         } catch (error) {
-          await interaction.reply({ content: error instanceof Error ? error.message : "Cannot resume scenario.", flags: MessageFlags.Ephemeral });
+          await interaction.reply({
+            content:
+              error instanceof Error
+                ? error.message
+                : "Cannot resume scenario.",
+            flags: MessageFlags.Ephemeral,
+          });
         }
         return;
       }
@@ -277,9 +483,18 @@ export default class GameCommand implements Command {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         try {
           assertCurrent();
-          await interaction.editReply(await game.scenarios.startNextManualTrigger(interaction.options.getString("stage") ?? undefined, interaction.guild!));
+          await interaction.editReply(
+            await game.scenarios.startNextManualTrigger(
+              interaction.options.getString("stage") ?? undefined,
+              interaction.guild!
+            )
+          );
         } catch (error) {
-          await interaction.editReply(error instanceof Error ? error.message : "Scenario stage could not start.");
+          await interaction.editReply(
+            error instanceof Error
+              ? error.message
+              : "Scenario stage could not start."
+          );
         }
         return;
       }
@@ -302,7 +517,9 @@ export default class GameCommand implements Command {
           await interaction.deferReply();
           try {
             const attempt = await this.startGameWithRosterLock(
-              guild, interaction.client, gameInstance
+              guild,
+              interaction.client,
+              gameInstance
             );
             await interaction.editReply(
               typeof attempt !== "string"
@@ -314,9 +531,11 @@ export default class GameCommand implements Command {
           } catch (error) {
             console.error("Error starting the game:", error);
             await interaction.editReply({
-              content: error instanceof Error && error.message.startsWith("Game start blocked:")
-              ? error.message
-              : "Failed to start the game. Some Discord operations may have succeeded; check roles and channels before retrying.",
+              content:
+                error instanceof Error &&
+                error.message.startsWith("Game start blocked:")
+                  ? error.message
+                  : "Failed to start the game. Some Discord operations may have succeeded; check roles and channels before retrying.",
             });
           }
         }
@@ -335,10 +554,14 @@ export default class GameCommand implements Command {
           return;
         }
         const hasScenarioRuntime = gameInstance.scenarios.hasRuntime;
-        const retryOrdinaryEnd = gameInstance.endWorkflowStatus === "failed" &&
-          (!hasScenarioRuntime || !gameInstance.scenarios.runtimeShutdownBlock());
+        const retryOrdinaryEnd =
+          gameInstance.endWorkflowStatus === "failed" &&
+          (!hasScenarioRuntime ||
+            !gameInstance.scenarios.runtimeShutdownBlock());
         if (gameInstance.endWorkflowStatus === "failed" && !retryOrdinaryEnd) {
-          await interaction.reply("Game end is incomplete. Resolve scenario cleanup first, then retry /game end.");
+          await interaction.reply(
+            "Game end is incomplete. Resolve scenario cleanup first, then retry /game end."
+          );
           return;
         }
         if (gameInstance.isFinished && !retryOrdinaryEnd) {
@@ -363,7 +586,8 @@ export default class GameCommand implements Command {
         }
         if (gameInstance.getGameStartStatus() !== "started") {
           await interaction.reply({
-            content: "This game has not started yet. Start the game before using `/game end`, or cancel the announcement if appropriate.",
+            content:
+              "This game has not started yet. Start the game before using `/game end`, or cancel the announcement if appropriate.",
           });
           return;
         }
@@ -377,11 +601,20 @@ export default class GameCommand implements Command {
         gameInstance.endWorkflowStatus = "running";
         const finishOrdinaryEnd = async () => {
           assertCurrent();
-          await movePlayersToTeamPickingAfterGameEnd(guild, startedAt, assertCurrent, token);
+          await movePlayersToTeamPickingAfterGameEnd(
+            guild,
+            startedAt,
+            assertCurrent,
+            token
+          );
           assertCurrent();
           const movementEndedAt = performance.now();
 
-          await captureTeamPlansFromChannels(guild, gameInstance, assertCurrent);
+          await captureTeamPlansFromChannels(
+            guild,
+            gameInstance,
+            assertCurrent
+          );
           assertCurrent();
 
           const config = ConfigManager.getConfig();
@@ -405,14 +638,19 @@ export default class GameCommand implements Command {
 
           assertCurrent();
           gameInstance.calculateMeanEloAndExpectedScore();
-          console.info(`event=game.end game=${token} outcome=succeeded post_voice_ms=${Math.round(performance.now() - movementEndedAt)} duration_ms=${Math.round(performance.now() - startedAt)}`);
+          console.info(
+            `event=game.end game=${token} outcome=succeeded post_voice_ms=${Math.round(performance.now() - movementEndedAt)} duration_ms=${Math.round(performance.now() - startedAt)}`
+          );
         };
         try {
           if (hasScenarioRuntime && !retryOrdinaryEnd) {
             await interaction.deferReply();
             const end = async () => {
               assertCurrent();
-              if (gameInstance.isFinished || gameInstance.getGameStartStatus() !== "started")
+              if (
+                gameInstance.isFinished ||
+                gameInstance.getGameStartStatus() !== "started"
+              )
                 throw new Error("That game has changed or already ended.");
               gameInstance.endTime ??= new Date();
               gameInstance.isFinished = true;
@@ -421,43 +659,69 @@ export default class GameCommand implements Command {
                 await finishOrdinaryEnd();
                 // If initial scenario processing failed but an organiser later
                 // stopped it and the continuation succeeded, allow reconciliation.
-                if (token === gameInstance.getLifecycleToken() && gameInstance.endWorkflowStatus === "failed")
+                if (
+                  token === gameInstance.getLifecycleToken() &&
+                  gameInstance.endWorkflowStatus === "failed"
+                )
                   gameInstance.endWorkflowStatus = "idle";
               });
             };
-            if (TeamCommand.instance) await TeamCommand.instance.runRosterOperation(end);
+            if (TeamCommand.instance)
+              await TeamCommand.instance.runRosterOperation(end);
             else await end();
           } else {
             gameInstance.endTime ??= new Date();
             gameInstance.isFinished = true;
-            await interaction.reply("Moving players back to team picking and starting MVP votes..");
+            await interaction.reply(
+              "Moving players back to team picking and starting MVP votes.."
+            );
             await finishOrdinaryEnd();
           }
         } catch (error) {
-          if (token === gameInstance.getLifecycleToken() && gameInstance.isFinished) {
+          if (
+            token === gameInstance.getLifecycleToken() &&
+            gameInstance.isFinished
+          ) {
             gameInstance.endWorkflowStatus = "failed";
           }
-          console.error(`event=game.end game=${token} outcome=failed error_type=${error instanceof Error ? error.name : "unknown"}`);
-          await DiscordUtil.reply(interaction, token !== gameInstance.getLifecycleToken()
-            ? "That game has changed. No further end operations were submitted."
-            : hasScenarioRuntime
-              ? "Unable to finish the scenario end workflow. Inspect scenario status and retry /game end after reconciliation."
-              : "Game end is incomplete. Inspect the failure and retry /game end before shutdown.", true);
+          console.error(
+            `event=game.end game=${token} outcome=failed error_type=${error instanceof Error ? error.name : "unknown"}`
+          );
+          await DiscordUtil.reply(
+            interaction,
+            token !== gameInstance.getLifecycleToken()
+              ? "That game has changed. No further end operations were submitted."
+              : hasScenarioRuntime
+                ? "Unable to finish the scenario end workflow. Inspect scenario status and retry /game end after reconciliation."
+                : "Game end is incomplete. Inspect the failure and retry /game end before shutdown.",
+            true
+          );
           return;
         } finally {
-          if (token === gameInstance.getLifecycleToken() && gameInstance.endWorkflowStatus === "running")
+          if (
+            token === gameInstance.getLifecycleToken() &&
+            gameInstance.endWorkflowStatus === "running"
+          )
             gameInstance.endWorkflowStatus = "idle";
         }
-        if (hasScenarioRuntime && !retryOrdinaryEnd && token === gameInstance.getLifecycleToken())
-          await interaction.editReply("Match ended. Check the game feed for scenario discussion or cleanup.");
+        if (
+          hasScenarioRuntime &&
+          !retryOrdinaryEnd &&
+          token === gameInstance.getLifecycleToken()
+        )
+          await interaction.editReply(
+            "Match ended. Check the game feed for scenario discussion or cleanup."
+          );
         break;
       }
 
-      case "shutdown":
+      case "shutdown": {
         if (gameInstance.endWorkflowStatus !== "idle") {
-          await interaction.reply(gameInstance.endWorkflowStatus === "running"
-            ? "Game end is still in progress. Wait for it to complete before shutdown."
-            : "Game end is incomplete. An organiser must inspect the failed workflow before shutdown.");
+          await interaction.reply(
+            gameInstance.endWorkflowStatus === "running"
+              ? "Game end is still in progress. Wait for it to complete before shutdown."
+              : "Game end is incomplete. An organiser must inspect the failed workflow before shutdown."
+          );
           return;
         }
         if (!gameInstance.gameWinner) {
@@ -481,7 +745,10 @@ export default class GameCommand implements Command {
         }
         const runtimeBlock = gameInstance.scenarios.runtimeShutdownBlock();
         if (runtimeBlock) {
-          await interaction.reply({ content: runtimeBlock, flags: MessageFlags.Ephemeral });
+          await interaction.reply({
+            content: runtimeBlock,
+            flags: MessageFlags.Ephemeral,
+          });
           return;
         }
         const shutdownToken = gameInstance.getLifecycleToken();
@@ -489,13 +756,16 @@ export default class GameCommand implements Command {
         gameInstance.isRestarting = true;
         try {
           await interaction.reply(
-            gameInstance.noElo || gameInstance.organiserNoElo || gameInstance.isRelaxedSeason
+            gameInstance.noElo ||
+              gameInstance.organiserNoElo ||
+              gameInstance.isRelaxedSeason
               ? "Game ended! No Elo changes this game."
               : "Game ended! Calculating Elo and cleaning up channels."
           );
         } catch (error) {
           // No cleanup was submitted; an acknowledgement failure is retryable.
-          if (gameInstance.getLifecycleToken() === shutdownToken) gameInstance.isRestarting = false;
+          if (gameInstance.getLifecycleToken() === shutdownToken)
+            gameInstance.isRestarting = false;
           throw error;
         }
         try {
@@ -503,7 +773,9 @@ export default class GameCommand implements Command {
           // Queued commands can verify the game lifecycle after cleanup completes.
           const shutdown = async () => {
             if (gameInstance.getLifecycleToken() !== shutdownToken) {
-              console.warn(`event=match.cleanup game=${shutdownMatchId} outcome=skipped reason=lifecycle_changed`);
+              console.warn(
+                `event=match.cleanup game=${shutdownMatchId} outcome=skipped reason=lifecycle_changed`
+              );
               return;
             }
             await cleanUpAfterGame(guild);
@@ -514,18 +786,20 @@ export default class GameCommand implements Command {
             await shutdown();
           }
         } catch (error) {
-          console.error(`event=match.cleanup game=${shutdownMatchId} outcome=failed stage=save-or-cleanup error_type=${error instanceof Error ? error.name : "unknown"}`);
+          console.error(
+            `event=match.cleanup game=${shutdownMatchId} outcome=failed stage=save-or-cleanup error_type=${error instanceof Error ? error.name : "unknown"}`
+          );
           // Block new announcements in this process as well as on restart
           // (where persisted PENDING cleanup is discovered at startup).
           MatchRecoveryGate.block(
             `Match ${shutdownMatchId} shutdown is unresolved`
           );
           await interaction.editReply({
-            content:
-              `⚠️ Shutdown incomplete for match ${shutdownMatchId}. Do not restart or start another game automatically. An organiser must inspect persistence and Discord cleanup before recovery.`,
+            content: `⚠️ Shutdown incomplete for match ${shutdownMatchId}. Do not restart or start another game automatically. An organiser must inspect persistence and Discord cleanup before recovery.`,
           });
         }
         break;
+      }
 
       default:
         await interaction.reply("Invalid subcommand.");
@@ -537,39 +811,62 @@ export default class GameCommand implements Command {
     client: Client,
     game: GameInstance,
     buttonId?: string
-  ): Promise<"acquired" | "inProgress" | "alreadyStarted" | ReturnType<typeof createSmallTeamStartPrompt>> {
+  ): Promise<
+    | "acquired"
+    | "inProgress"
+    | "alreadyStarted"
+    | ReturnType<typeof createSmallTeamStartPrompt>
+  > {
     const attemptStart = async () => {
       const normalId = `${GAME_START_BUTTON_ID}:${game.getLifecycleToken()}`;
-      if (buttonId && buttonId !== normalId && !buttonId.startsWith(`${normalId}:small:`))
-        throw new Error("Game start blocked: That start-game button belongs to an old game.");
+      if (
+        buttonId &&
+        buttonId !== normalId &&
+        !buttonId.startsWith(`${normalId}:small:`)
+      )
+        throw new Error(
+          "Game start blocked: That start-game button belongs to an old game."
+        );
       // Validate under the same lock as team confirmation and registration.
       if (game.getGameStartStatus() === "idle") {
         if (!game.announced)
           throw new Error("Game start blocked: No game has been announced.");
         if (TeamCommand.instance?.isTeamPickingSessionActive())
-          throw new Error("Game start blocked: Complete or cancel the active team-picking session first.");
+          throw new Error(
+            "Game start blocked: Complete or cancel the active team-picking session first."
+          );
         if (!game.hasFinalizedPlayableTeams())
-          throw new Error("Game start blocked: Finalise teams with at least one player on both RED and BLUE. For manually assembled teams, use /fix-game finalise.");
+          throw new Error(
+            "Game start blocked: Finalise teams with at least one player on both RED and BLUE. For manually assembled teams, use /fix-game finalise."
+          );
         if (hasSmallTeam(game) && buttonId !== smallTeamStartId(game))
           return createSmallTeamStartPrompt(game);
         if (!hasSmallTeam(game) && buttonId?.startsWith(`${normalId}:small:`))
-          return createGameStartPrompt("Team sizes have changed. Review the current teams before starting.");
+          return createGameStartPrompt(
+            "Team sizes have changed. Review the current teams before starting."
+          );
       }
       game.scenarios.prepareRuntime(guild);
       const scenarioBlock = game.scenarios.startBlock();
-      if (scenarioBlock) throw new Error(`Game start blocked: ${scenarioBlock}`);
+      if (scenarioBlock)
+        throw new Error(`Game start blocked: ${scenarioBlock}`);
       if (game.organiserNoElo && game.isDoubleElo)
-        throw new Error("Game start blocked: No Elo conflicts with Double Elo. Correct the announcement settings.");
+        throw new Error(
+          "Game start blocked: No Elo conflicts with Double Elo. Correct the announcement settings."
+        );
       const attempt = game.tryBeginGameStart();
       const token = game.getLifecycleToken();
       if (attempt !== "acquired") {
-        console.info(`event=game.start game=${token} outcome=skipped reason=${attempt}`);
+        console.info(
+          `event=game.start game=${token} outcome=skipped reason=${attempt}`
+        );
         return attempt;
       }
       const startedAt = Date.now();
       console.info(`event=game.start game=${token} outcome=started`);
       try {
-        if (game.scenarios.hasRuntime) await game.scenarios.beforeRuntimeStart();
+        if (game.scenarios.hasRuntime)
+          await game.scenarios.beforeRuntimeStart();
         await this.runGameStartWorkflow(guild, client, game);
         if (game.getLifecycleToken() !== token) {
           throw new Error("The game changed during the start workflow.");
@@ -577,14 +874,25 @@ export default class GameCommand implements Command {
         game.completeGameStart();
         game.liveStartedAt = new Date();
         if (game.scenarios.hasRuntime) await game.scenarios.runtimeStarted();
-        console.info(`event=game.start game=${token} outcome=succeeded duration_ms=${Date.now() - startedAt}`);
+        console.info(
+          `event=game.start game=${token} outcome=succeeded duration_ms=${Date.now() - startedAt}`
+        );
         return "acquired" as const;
       } catch (error) {
-        if (game.getLifecycleToken() === token && game.getGameStartStatus() !== "started") {
-          try { if (game.scenarios.hasRuntime) await game.scenarios.runtimeStartFailed(); }
-          finally { game.releaseGameStart(); }
+        if (
+          game.getLifecycleToken() === token &&
+          game.getGameStartStatus() !== "started"
+        ) {
+          try {
+            if (game.scenarios.hasRuntime)
+              await game.scenarios.runtimeStartFailed();
+          } finally {
+            game.releaseGameStart();
+          }
         }
-        console.error(`event=game.start game=${token} outcome=failed duration_ms=${Date.now() - startedAt} error_type=${error instanceof Error ? error.name : "unknown"}`);
+        console.error(
+          `event=game.start game=${token} outcome=failed duration_ms=${Date.now() - startedAt} error_type=${error instanceof Error ? error.name : "unknown"}`
+        );
         throw error;
       }
     };
@@ -610,13 +918,19 @@ export default class GameCommand implements Command {
       ].map((player) => player.discordSnowflake)
     );
 
-    console.info(`event=game.members.validate game=${gameInstance.getLifecycleToken()} duration_ms=${Date.now() - memberFetchStarted} players=${memberCache.size}`);
+    console.info(
+      `event=game.members.validate game=${gameInstance.getLifecycleToken()} duration_ms=${Date.now() - memberFetchStarted} players=${memberCache.size}`
+    );
     const voiceStart = Date.now();
     const voice = await assignTeamVCAfterPicking(guild, memberCache);
-    console.info(`event=game.voice.assign game=${gameInstance.getLifecycleToken()} outcome=succeeded duration_ms=${Date.now() - voiceStart} players=${activePlayerCount} moved=${voice.moved} skipped=${voice.skipped}`);
+    console.info(
+      `event=game.voice.assign game=${gameInstance.getLifecycleToken()} outcome=succeeded duration_ms=${Date.now() - voiceStart} players=${activePlayerCount} moved=${voice.moved} skipped=${voice.skipped}`
+    );
     const rolesStart = Date.now();
     const roles = await assignTeamRolesAfterPicking(guild, memberCache);
-    console.info(`event=game.roles.assign game=${gameInstance.getLifecycleToken()} outcome=succeeded duration_ms=${Date.now() - rolesStart} players=${activePlayerCount} changed=${roles.changed} avoided=${roles.avoided}`);
+    console.info(
+      `event=game.roles.assign game=${gameInstance.getLifecycleToken()} outcome=succeeded duration_ms=${Date.now() - rolesStart} players=${activePlayerCount} changed=${roles.changed} avoided=${roles.avoided}`
+    );
 
     if (gameInstance.noElo) {
       const noEloMessage = gameInstance.isRelaxedSeason
@@ -715,18 +1029,26 @@ export default class GameCommand implements Command {
   }
 
   async handleButtonPress(interaction: ButtonInteraction) {
-    if (interaction.customId === GUIDE_OPEN_ID || interaction.customId.startsWith(`${GUIDE_OPEN_ID}:`)) {
+    if (
+      interaction.customId === GUIDE_OPEN_ID ||
+      interaction.customId.startsWith(`${GUIDE_OPEN_ID}:`)
+    ) {
       await handleScenarioGuideButton(interaction);
       return;
     }
-    if (interaction.customId === GAME_START_BUTTON_ID ||
-        interaction.customId.startsWith(`${GAME_START_BUTTON_ID}:`)) {
+    if (
+      interaction.customId === GAME_START_BUTTON_ID ||
+      interaction.customId.startsWith(`${GAME_START_BUTTON_ID}:`)
+    ) {
       await this.handleStartButton(interaction);
       return;
     }
     // Confirmations and roster changes must agree on which plan and recipients
     // are current. Acknowledge the button before waiting for the roster lock.
-    if (interaction.customId.startsWith("plan-confirm") && TeamCommand.instance) {
+    if (
+      interaction.customId.startsWith("plan-confirm") &&
+      TeamCommand.instance
+    ) {
       const token = GameInstance.getInstance().getLifecycleToken();
       await interaction.deferUpdate().catch(() => {});
       await TeamCommand.instance.runRosterOperation(async () => {
@@ -751,10 +1073,13 @@ export default class GameCommand implements Command {
     interaction: ButtonInteraction
   ): Promise<void> {
     const expectedId = `${GAME_START_BUTTON_ID}:${GameInstance.getInstance().getLifecycleToken()}`;
-    if (interaction.customId !== expectedId &&
-        !interaction.customId.startsWith(`${expectedId}:small:`)) {
+    if (
+      interaction.customId !== expectedId &&
+      !interaction.customId.startsWith(`${expectedId}:small:`)
+    ) {
       await interaction.reply({
-        content: "This start-game button belongs to an old or unverified game. Use the current prompt or /game start.",
+        content:
+          "This start-game button belongs to an old or unverified game. Use the current prompt or /game start.",
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -778,22 +1103,31 @@ export default class GameCommand implements Command {
     });
     try {
       const attempt = await this.startGameWithRosterLock(
-        interaction.guild, interaction.client, gameInstance, interaction.customId
+        interaction.guild,
+        interaction.client,
+        gameInstance,
+        interaction.customId
       );
       await interaction.editReply(
-        typeof attempt !== "string" ? attempt : {
-          content: attempt === "acquired"
-            ? "Game will begin soon! Roles assigned and players moved to VCs."
-            : this.getStartRejectionMessage(attempt),
-          components: [],
-        }
+        typeof attempt !== "string"
+          ? attempt
+          : {
+              content:
+                attempt === "acquired"
+                  ? "Game will begin soon! Roles assigned and players moved to VCs."
+                  : this.getStartRejectionMessage(attempt),
+              components: [],
+            }
       );
     } catch (error) {
       console.error("Error starting the game:", error);
       await interaction.editReply(
-        createGameStartPrompt(error instanceof Error && error.message.startsWith("Game start blocked:")
-          ? error.message
-          : "Failed to start the game. Some Discord operations may have succeeded; check roles and channels before retrying.")
+        createGameStartPrompt(
+          error instanceof Error &&
+            error.message.startsWith("Game start blocked:")
+            ? error.message
+            : "Failed to start the game. Some Discord operations may have succeeded; check roles and channels before retrying."
+        )
       );
     }
   }
@@ -917,8 +1251,10 @@ export async function assignTeamVCAfterPicking(
   // avoid queuing the other team or sleeping between successful requests.
   for (const team of ["RED", "BLUE"] as const) {
     const started = performance.now();
-    const vcId = team === "RED" ? config.channels.redTeamVC : config.channels.blueTeamVC;
-    const roleId = team === "RED" ? config.roles.redTeamRole : config.roles.blueTeamRole;
+    const vcId =
+      team === "RED" ? config.channels.redTeamVC : config.channels.blueTeamVC;
+    const roleId =
+      team === "RED" ? config.roles.redTeamRole : config.roles.blueTeamRole;
     const counts = { moved: 0, skipped: 0, failed: 0 };
     let first: number | undefined;
     let last: number | undefined;
@@ -926,10 +1262,23 @@ export async function assignTeamVCAfterPicking(
     const errors: unknown[] = [];
     for (const player of gameInstance.getPlayersOfTeam(team)) {
       try {
-        const member = await getCachedMember(guild, cache, player.discordSnowflake);
-        if (!member) throw new Error(`Cannot move departed player ${player.discordSnowflake}`);
+        const member = await getCachedMember(
+          guild,
+          cache,
+          player.discordSnowflake
+        );
+        if (!member)
+          throw new Error(
+            `Cannot move departed player ${player.discordSnowflake}`
+          );
         // moveToVC checks the live voice state immediately before submitting.
-        const result = await DiscordUtil.moveToVC(guild, vcId, roleId, player.discordSnowflake, member);
+        const result = await DiscordUtil.moveToVC(
+          guild,
+          vcId,
+          roleId,
+          player.discordSnowflake,
+          member
+        );
         if (result === "moved") {
           const now = performance.now();
           first ??= now;
@@ -942,13 +1291,21 @@ export async function assignTeamVCAfterPicking(
         errors.push(error);
       }
     }
-    const ms = (value: number | undefined) => value === undefined ? "none" : Math.round(value);
-    console.info(`event=game.start.voice.group game=${gameInstance.getLifecycleToken()} team=${team} moved=${counts.moved} skipped=${counts.skipped} failed=${counts.failed} first_move_ms=${ms(first === undefined ? undefined : first - started)} span_ms=${ms(first === undefined || last === undefined ? undefined : last - first)} max_gap_ms=${ms(maxGap)} duration_ms=${ms(performance.now() - started)}`);
+    const ms = (value: number | undefined) =>
+      value === undefined ? "none" : Math.round(value);
+    console.info(
+      `event=game.start.voice.group game=${gameInstance.getLifecycleToken()} team=${team} moved=${counts.moved} skipped=${counts.skipped} failed=${counts.failed} first_move_ms=${ms(first === undefined ? undefined : first - started)} span_ms=${ms(first === undefined || last === undefined ? undefined : last - first)} max_gap_ms=${ms(maxGap)} duration_ms=${ms(performance.now() - started)}`
+    );
     totals.moved += counts.moved;
     totals.skipped += counts.skipped;
     if (errors.length) {
-      console.error(`[game-start] voice changes partially applied team=${team} lifecycle=${gameInstance.getLifecycleToken()}`, errors);
-      throw new Error(`Game start voice assignment incomplete team=${team} failed=${errors.length}; inspect Discord before retry`);
+      console.error(
+        `[game-start] voice changes partially applied team=${team} lifecycle=${gameInstance.getLifecycleToken()}`,
+        errors
+      );
+      throw new Error(
+        `Game start voice assignment incomplete team=${team} failed=${errors.length}; inspect Discord before retry`
+      );
     }
   }
   console.log("Finished assigning players to team voice channels.");
@@ -965,15 +1322,29 @@ export async function assignTeamRolesAfterPicking(
   const counts = { changed: 0, avoided: 0 };
   for (const team of ["RED", "BLUE"] as const) {
     const players = gameInstance.getPlayersOfTeam(team);
-    const correctRole = team === "RED" ? config.roles.redTeamRole : config.roles.blueTeamRole;
-    const wrongRole = team === "RED" ? config.roles.blueTeamRole : config.roles.redTeamRole;
+    const correctRole =
+      team === "RED" ? config.roles.redTeamRole : config.roles.blueTeamRole;
+    const wrongRole =
+      team === "RED" ? config.roles.blueTeamRole : config.roles.redTeamRole;
     for (let i = 0; i < players.length; i += 5) {
-      const results = await Promise.allSettled(players.slice(i, i + 5).map(async (player) => {
-        const member = await getCachedMember(guild, cache, player.discordSnowflake);
-        if (!member) throw new Error(`Cannot assign game role to departed member ${player.discordSnowflake}`);
-        await syncTeamRole(member, correctRole, wrongRole, counts);
-      }));
-      const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+      const results = await Promise.allSettled(
+        players.slice(i, i + 5).map(async (player) => {
+          const member = await getCachedMember(
+            guild,
+            cache,
+            player.discordSnowflake
+          );
+          if (!member)
+            throw new Error(
+              `Cannot assign game role to departed member ${player.discordSnowflake}`
+            );
+          await syncTeamRole(member, correctRole, wrongRole, counts);
+        })
+      );
+      const failure = results.find(
+        (result): result is PromiseRejectedResult =>
+          result.status === "rejected"
+      );
       if (failure) throw failure.reason;
     }
   }
@@ -994,7 +1365,8 @@ export async function movePlayersToTeamPickingAfterGameEnd(
   const totals = { eligible: 0, moved: 0, skipped: 0, failed: 0 };
   let firstMove: number | undefined;
   let missingSources = 0;
-  const ms = (value: number | undefined) => value === undefined ? "none" : Math.round(value);
+  const ms = (value: number | undefined) =>
+    value === undefined ? "none" : Math.round(value);
 
   // The installed REST manager serializes requests in the shared member PATCH
   // bucket. Submit each move immediately after the previous acknowledgement,
@@ -1002,7 +1374,8 @@ export async function movePlayersToTeamPickingAfterGameEnd(
   // A request can still wait inside REST after this check.
   for (const team of ["BLUE", "RED"] as const) {
     assertCurrent();
-    const source = team === "BLUE" ? config.channels.blueTeamVC : config.channels.redTeamVC;
+    const source =
+      team === "BLUE" ? config.channels.blueTeamVC : config.channels.redTeamVC;
     const channel = guild.channels.cache.get(source);
     const groupStartedAt = performance.now();
     const counts = { eligible: 0, moved: 0, skipped: 0, failed: 0 };
@@ -1016,7 +1389,11 @@ export async function movePlayersToTeamPickingAfterGameEnd(
       counts.eligible = members.length;
       for (const member of members) {
         assertCurrent();
-        if (source === destination || attempted.has(member.id) || member.voice.channelId !== source) {
+        if (
+          source === destination ||
+          attempted.has(member.id) ||
+          member.voice.channelId !== source
+        ) {
           counts.skipped++;
           continue;
         }
@@ -1031,14 +1408,21 @@ export async function movePlayersToTeamPickingAfterGameEnd(
           counts.moved++;
         } catch (error) {
           counts.failed++;
-          console.warn(`event=game.end.voice.move game=${gameToken} outcome=failed team=${team} member=${member.id} error_code=${discordErrorCode(error) ?? "unknown"}`);
+          console.warn(
+            `event=game.end.voice.move game=${gameToken} outcome=failed team=${team} member=${member.id} error_code=${discordErrorCode(error) ?? "unknown"}`
+          );
         }
       }
     }
-    for (const key of Object.keys(counts) as (keyof typeof counts)[]) totals[key] += counts[key];
-    console.info(`event=game.end.voice.group game=${gameToken} team=${team} available=${available} eligible=${counts.eligible} moved=${counts.moved} skipped=${counts.skipped} failed=${counts.failed} first_move_ms=${ms(first === undefined ? undefined : first - groupStartedAt)} span_ms=${ms(first === undefined || last === undefined ? undefined : last - first)} max_gap_ms=${ms(maxGap)} duration_ms=${ms(performance.now() - groupStartedAt)}`);
+    for (const key of Object.keys(counts) as (keyof typeof counts)[])
+      totals[key] += counts[key];
+    console.info(
+      `event=game.end.voice.group game=${gameToken} team=${team} available=${available} eligible=${counts.eligible} moved=${counts.moved} skipped=${counts.skipped} failed=${counts.failed} first_move_ms=${ms(first === undefined ? undefined : first - groupStartedAt)} span_ms=${ms(first === undefined || last === undefined ? undefined : last - first)} max_gap_ms=${ms(maxGap)} duration_ms=${ms(performance.now() - groupStartedAt)}`
+    );
   }
-  console.info(`event=game.end.voice game=${gameToken} outcome=${totals.failed || missingSources ? "partial" : "succeeded"} missing_sources=${missingSources} eligible=${totals.eligible} moved=${totals.moved} skipped=${totals.skipped} failed=${totals.failed} first_move_ms=${ms(firstMove === undefined ? undefined : firstMove - workflowStartedAt)} duration_ms=${ms(performance.now() - startedAt)}`);
+  console.info(
+    `event=game.end.voice game=${gameToken} outcome=${totals.failed || missingSources ? "partial" : "succeeded"} missing_sources=${missingSources} eligible=${totals.eligible} moved=${totals.moved} skipped=${totals.skipped} failed=${totals.failed} first_move_ms=${ms(firstMove === undefined ? undefined : firstMove - workflowStartedAt)} duration_ms=${ms(performance.now() - startedAt)}`
+  );
 }
 
 async function buildMemberCache(
@@ -1058,7 +1442,8 @@ async function buildMemberCache(
     const result = results.get(id);
     if (!result) throw new Error(`Cannot verify game member ${id}`);
     if (result.status === "rejected") throw result.reason;
-    if (!result.value) throw new Error(`Cannot start game: member ${id} left the server.`);
+    if (!result.value)
+      throw new Error(`Cannot start game: member ${id} left the server.`);
     cache.set(id, result.value);
   }
 

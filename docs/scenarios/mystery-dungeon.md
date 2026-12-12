@@ -4,7 +4,7 @@
 
 ## Fantasy / promise
 
-Make joining a Friendly War feel like the opening of *Pokémon Mystery Dungeon*: players answer five lighthearted "what would you do?" questions, discover a playful Annihilation personality and then learn which team they belong on. It should produce surprise and conversation, **not** diagnose anyone's personality or rank their skill.
+Make joining a Friendly War feel like the opening of _Pokémon Mystery Dungeon_: players answer five lighthearted "what would you do?" questions, discover a playful Annihilation personality and then learn which team they belong on. It should produce surprise and conversation, **not** diagnose anyone's personality or rank their skill.
 
 The quiz shapes team composition but **does not deterministically sort one personality onto RED and another onto BLUE**. Competitive balance remains important.
 
@@ -20,7 +20,7 @@ The quiz shapes team composition but **does not deterministically sort one perso
 4. At the deadline, classify respondents, build two size-balanced teams with a reasonable Elo gap, then prefer a mix of archetypes on each side. An unanswered quiz produces **Unclassified** and is still included in matchmaking.
 5. Show the organiser an Elo/player-count preview and the number of archetypes per team. They can confirm or cancel/recalculate if the roster changed. Do not let them "reroll" endlessly without seeing the consequences.
 6. Once teams are locked, reveal players grouped by RED/BLUE with their personality labels. Afterwards, choose a suitable captain **within each team**, subject to normal captain/organiser permissions and player consent.
-7. Optional flavour: suggest 1–2 *playstyles/classes* per archetype. This is **not** a forced class rule and should never imply that someone must play a particular class.
+7. Optional flavour: suggest 1–2 _playstyles/classes_ per archetype. This is **not** a forced class rule and should never imply that someone must play a particular class.
 
 ## Question bank
 
@@ -33,7 +33,7 @@ Scoring: +1 to the matching archetype for each selected answer. Highest score wi
 ## Allocation / balancing
 
 - Build from the frozen registered roster, including Unclassified players. Do not make quiz participation a condition for playing.
-- Hard constraints: every roster member exactly once; team sizes differ by at most one; one valid captain per side *after* allocation.
+- Hard constraints: every roster member exactly once; team sizes differ by at most one; one valid captain per side _after_ allocation.
 - Soft goals: small Elo difference; spread archetypes across sides where possible. Expose both goals in the preview.
 - Suggested v1 optimisation: start from an existing Elo-balanced proposal; swap pairs of players across teams if the change improves archetype variety **without materially worsening** Elo balance. Make the threshold configurable/reviewable, not a hidden promise of mathematical optimality.
 - A team may still have mostly one archetype if the roster composition forces it. Never guarantee otherwise.

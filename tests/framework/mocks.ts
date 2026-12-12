@@ -92,14 +92,20 @@ export class FakeGuild {
   id = "guild-1";
   roles = { everyone: { id: this.id } } as any;
   members = {
-    fetch: async (input?: string | { user: string | string[]; force?: boolean; time?: number }) => {
+    fetch: async (
+      input?:
+        | string
+        | { user: string | string[]; force?: boolean; time?: number }
+    ) => {
       if (input === undefined) return new Map(this._members);
       const id = typeof input === "string" ? input : input.user;
       if (Array.isArray(id)) {
-        return new Map(id.flatMap((user) => {
-          const member = this._members.get(user);
-          return member ? [[user, member] as const] : [];
-        }));
+        return new Map(
+          id.flatMap((user) => {
+            const member = this._members.get(user);
+            return member ? [[user, member] as const] : [];
+          })
+        );
       }
       const member = this._members.get(id);
       if (!member)

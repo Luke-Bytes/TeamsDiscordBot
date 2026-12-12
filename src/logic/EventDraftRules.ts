@@ -21,7 +21,9 @@ export function validateDraftOrder(
     new Set(order).size !== order.length ||
     teamIds.some((id) => !order.includes(id))
   )
-    throw new EventRequestError("Specify every team exactly once (2–16 teams).");
+    throw new EventRequestError(
+      "Specify every team exactly once (2–16 teams)."
+    );
 }
 
 /** Capacities count playing captains but never non-playing captains. */
@@ -34,7 +36,9 @@ export function balancedDraftCapacities(
     !Number.isSafeInteger(playingParticipants) ||
     playingParticipants < teamIds.length
   )
-    throw new EventRequestError("Not enough playing participants for every team.");
+    throw new EventRequestError(
+      "Not enough playing participants for every team."
+    );
   const base = Math.floor(playingParticipants / teamIds.length);
   const remainder = playingParticipants % teamIds.length;
   return new Map(
@@ -109,7 +113,8 @@ export function spentDraftSlots(
       cursor,
       (id) => spent.get(id)! < (capacities.get(id) ?? 0)
     );
-    if (!turn) throw new EventRequestError("Invalid persisted draft turn sequence.");
+    if (!turn)
+      throw new EventRequestError("Invalid persisted draft turn sequence.");
     spent.set(turn.teamId, spent.get(turn.teamId)! + 1);
     cursor = turn.cursor + 1;
   }
@@ -129,14 +134,16 @@ export function resolveDraftIdentifier<T extends DraftRosterIdentity>(
   identifier: string
 ): T {
   const input = identifier.trim();
-  if (!input) throw new EventRequestError("Enter a Minecraft IGN or Discord mention.");
+  if (!input)
+    throw new EventRequestError("Enter a Minecraft IGN or Discord mention.");
   const mention = getUserIdFromMention(input);
   const matches = roster.filter((row) =>
     mention
       ? row.discordUserId === mention
       : row.minecraftUsername.toLowerCase() === input.toLowerCase()
   );
-  if (!matches.length) throw new EventRequestError("Player not found in this event.");
+  if (!matches.length)
+    throw new EventRequestError("Player not found in this event.");
   if (matches.length !== 1)
     throw new EventRequestError("Ambiguous player; use a Discord mention.");
   return matches[0];
@@ -169,13 +176,17 @@ export function validateCaptains(context: EventDraftContext) {
         !roster.some((r) => r.id === m.signupId && r.status === "CONFIRMED")
     )
   )
-    throw new EventRequestError("Draft membership or captain is no longer valid.");
+    throw new EventRequestError(
+      "Draft membership or captain is no longer valid."
+    );
   for (const team of teams) {
     if (
       memberships.filter((m) => m.teamId === team.id && m.kind !== "PLAYER")
         .length !== 1
     )
-      throw new EventRequestError("Every team must have exactly one confirmed captain.");
+      throw new EventRequestError(
+        "Every team must have exactly one confirmed captain."
+      );
   }
 }
 

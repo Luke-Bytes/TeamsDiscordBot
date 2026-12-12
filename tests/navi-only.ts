@@ -1,14 +1,17 @@
-import "./framework/offlineEnvironment";
-import "./framework/offlinePrisma";
-import "./cases/aiAssistant.test";
-import "./cases/aiAskImprovements.test";
-import "./cases/aiAnswerQuality.test";
-import "./cases/aiPerformanceShortlist.test";
-import "./cases/aiHttpRetry.test";
-import "./cases/aiHistoricalState.test";
-import "./cases/aiKnowledgeQc.test";
-import "./cases/naviPrompt.test";
-import { runAll } from "./framework/test";
+// Historical standalone entry: delegate to the same scope registry as the CLI.
+// Run from the repository root, just like tests/run-tests.js.
+import { spawnSync } from "node:child_process";
+import path from "node:path";
 
-// Targeted offline AI suite; no unmocked network or production services.
-void runAll();
+const child = spawnSync(
+  process.execPath,
+  [
+    path.resolve(process.cwd(), "tests/run-tests.js"),
+    "--scope",
+    "navi",
+    ...process.argv.slice(2),
+  ],
+  { stdio: "inherit" }
+);
+if (child.error) throw child.error;
+process.exitCode = child.status ?? 1;

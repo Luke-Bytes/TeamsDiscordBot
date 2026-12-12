@@ -15,12 +15,28 @@ export type ScenarioPhase =
   | "completed"
   | "needs_review"
   | "cancelled";
-export type ScenarioStage = "registration" | "captains" | "teams" | "draft" | "pre-game";
+export type ScenarioStage =
+  | "registration"
+  | "captains"
+  | "teams"
+  | "draft"
+  | "pre-game";
 export type ScenarioRole = "participant" | "captain" | "organiser";
 export type ScenarioTriggerType =
-  | "on_registration" | "before_game_start" | "on_captains_ready"
-  | "on_teams_finalized" | "on_draft_start" | "manual";
-export type ScenarioTriggerStatus = "pending" | "scheduled" | "running" | "active" | "completed" | "missed" | "failed";
+  | "on_registration"
+  | "before_game_start"
+  | "on_captains_ready"
+  | "on_teams_finalized"
+  | "on_draft_start"
+  | "manual";
+export type ScenarioTriggerStatus =
+  | "pending"
+  | "scheduled"
+  | "running"
+  | "active"
+  | "completed"
+  | "missed"
+  | "failed";
 
 export interface ScenarioTriggerPolicy {
   id: string;
@@ -60,8 +76,12 @@ export interface ScenarioPrivatePrompt {
 }
 
 export type ScenarioValue =
-  | null | boolean | number | string
-  | ScenarioValue[] | { [key: string]: ScenarioValue };
+  | null
+  | boolean
+  | number
+  | string
+  | ScenarioValue[]
+  | { [key: string]: ScenarioValue };
 
 export interface ScenarioAction {
   id: string;
@@ -102,22 +122,48 @@ export interface ScenarioCapabilities {
 export interface ScenarioImplementation {
   validateConfig?(config: ScenarioState["config"]): void;
   /** Prerequisite failures do not consume a scheduled/manual trigger. */
-  validateTrigger?(game: GameInstance, policy: ScenarioTriggerPolicy): string | null;
+  validateTrigger?(
+    game: GameInstance,
+    policy: ScenarioTriggerPolicy
+  ): string | null;
   onAnnounced?(game: GameInstance, state: ScenarioState): Promise<void> | void;
-  onRegistrationChanged?(game: GameInstance, userId: string, joined: boolean): Promise<void> | void;
+  onRegistrationChanged?(
+    game: GameInstance,
+    userId: string,
+    joined: boolean
+  ): Promise<void> | void;
   /** Called with a server-issued owner-bound action ID; render, never publish publicly. */
-  registrationPrompt?(game: GameInstance, userId: string, customId: string): Promise<ScenarioPrivatePrompt> | ScenarioPrivatePrompt;
+  registrationPrompt?(
+    game: GameInstance,
+    userId: string,
+    customId: string
+  ): Promise<ScenarioPrivatePrompt> | ScenarioPrivatePrompt;
   /** Render a live, owner-bound multi-step action after each choice or on reopen. */
-  renderAction?(game: GameInstance, action: ScenarioAction, customId: string): Promise<ScenarioPrivatePrompt> | ScenarioPrivatePrompt;
+  renderAction?(
+    game: GameInstance,
+    action: ScenarioAction,
+    customId: string
+  ): Promise<ScenarioPrivatePrompt> | ScenarioPrivatePrompt;
   /** One invocation per stage, guarded by the shared roster/recovery lock. */
-  activateTrigger?(game: GameInstance, policy: ScenarioTriggerPolicy, rosterIds: readonly string[]): Promise<void> | void;
+  activateTrigger?(
+    game: GameInstance,
+    policy: ScenarioTriggerPolicy,
+    rosterIds: readonly string[]
+  ): Promise<void> | void;
   onTeamsFinalized?(game: GameInstance): Promise<void> | void;
   /** Explicit opt-in: live/post-game state is not part of preparation actions. */
   createRuntime?(game: GameInstance, guild: Guild): ScenarioRuntimeSession;
   /** Authenticated organiser confirmation runs outside the activation roster lock. */
   approveResult?(game: GameInstance, guild: Guild): Promise<void>;
-  validateAction?(game: GameInstance, action: ScenarioAction, value: ScenarioValue): void;
-  onActionSubmitted?(game: GameInstance, action: ScenarioAction): Promise<void> | void;
+  validateAction?(
+    game: GameInstance,
+    action: ScenarioAction,
+    value: ScenarioValue
+  ): void;
+  onActionSubmitted?(
+    game: GameInstance,
+    action: ScenarioAction
+  ): Promise<void> | void;
   /** True only when the editor has saved a complete response. */
   isActionComplete?(game: GameInstance, action: ScenarioAction): boolean;
   /** Optional actions are never chased by automated reminders. */

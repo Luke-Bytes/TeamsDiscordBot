@@ -283,7 +283,9 @@ test("Finalization accept updates teams and finalizes game", async () => {
       BLUE: [blueCaptain],
       UNDECIDED: [...undecided, redPlayers[1], bluePlayers[1]],
     },
-    getPlayers() { return Object.values(this.teams).flat(); },
+    getPlayers() {
+      return Object.values(this.teams).flat();
+    },
     getCaptainOfTeam: (team: string) =>
       team === "RED" ? redCaptain : blueCaptain,
     changeHowTeamsDecided: () => {},
@@ -339,30 +341,33 @@ test("Finalization accept updates teams and finalizes game", async () => {
   session.embedMessage = { delete: async () => {} } as any;
 
   try {
-  await session.handleInteraction(interaction as any);
+    await session.handleInteraction(interaction as any);
 
-  assert(deferred.length === 1, "Interaction should defer update");
-  assertEqual(fakeGame.teams.RED.length, redPlayers.length, "Red team copied");
-  assertEqual(
-    fakeGame.teams.BLUE.length,
-    bluePlayers.length,
-    "Blue team copied"
-  );
-  assertEqual(
-    session.getState(),
-    "finalized",
-    "Session state set to finalized after accept"
-  );
-  assert(
-    channelMessages.some((msg) => /Teams have been finalised/i.test(msg)),
-    "Confirmation message should be sent"
-  );
-  assert(
-    finalizeEditPayloads.length === 1 &&
-      finalizeEditPayloads[0].components.length === 0,
-    "Finalize message buttons removed"
-  );
-
+    assert(deferred.length === 1, "Interaction should defer update");
+    assertEqual(
+      fakeGame.teams.RED.length,
+      redPlayers.length,
+      "Red team copied"
+    );
+    assertEqual(
+      fakeGame.teams.BLUE.length,
+      bluePlayers.length,
+      "Blue team copied"
+    );
+    assertEqual(
+      session.getState(),
+      "finalized",
+      "Session state set to finalized after accept"
+    );
+    assert(
+      channelMessages.some((msg) => /Teams have been finalised/i.test(msg)),
+      "Confirmation message should be sent"
+    );
+    assert(
+      finalizeEditPayloads.length === 1 &&
+        finalizeEditPayloads[0].components.length === 0,
+      "Finalize message buttons removed"
+    );
   } finally {
     (ConfigManager as any).getConfig = originalConfig;
     (CurrentGameManager as any).getCurrentGame = originalGet;

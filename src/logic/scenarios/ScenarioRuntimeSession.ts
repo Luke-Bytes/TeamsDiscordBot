@@ -11,7 +11,11 @@ export interface ScenarioRuntimeSession {
   winnerReported(): Promise<void>;
   end(continueOrdinaryEnd: () => Promise<void>): Promise<void>;
   open(actorId: string): ScenarioPrivatePrompt | null;
-  apply(customId: string, actorId: string, value: ScenarioValue): ScenarioPrivatePrompt;
+  apply(
+    customId: string,
+    actorId: string,
+    value: ScenarioValue
+  ): ScenarioPrivatePrompt;
   delivered(actorId: string): void;
   rosterChanged(): Promise<void>;
   invalidate(): void;

@@ -9,6 +9,11 @@ coverage
 logs
 backups
 
+# Git-ignored local runtime state, configuration and research workspace.
+/.runtime/
+/config.json
+/docs/rating-system/
+
 .env
 .env.*
 !.env.sample

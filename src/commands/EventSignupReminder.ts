@@ -41,16 +41,21 @@ export function signupAttemptUser(
 export async function remindIncompleteEventSignups(
   i: ChatInputCommandInteraction
 ): Promise<string> {
-  if (!i.guild || !i.guildId) throw new EventRequestError("Use this in the event server.");
+  if (!i.guild || !i.guildId)
+    throw new EventRequestError("Use this in the event server.");
   const guildId = i.guildId;
   const event = await eventService.get(guildId);
   if (!event.openedAt || !["OPEN", "CLOSED"].includes(event.state))
-    throw new EventRequestError("The current event is not accepting applications.");
+    throw new EventRequestError(
+      "The current event is not accepting applications."
+    );
 
   const channelId = ConfigManager.getConfig().channels.eventSignUps;
   const channel = channelId ? await i.guild.channels.fetch(channelId) : null;
   if (!channel?.isTextBased() || !channel.isSendable())
-    throw new EventRequestError("The configured event sign-up channel is unavailable.");
+    throw new EventRequestError(
+      "The configured event sign-up channel is unavailable."
+    );
   if (
     !channel
       .permissionsFor(i.client.user)

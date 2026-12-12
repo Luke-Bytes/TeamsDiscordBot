@@ -198,11 +198,12 @@ export default class LeaderboardsCommand implements Command {
     userId: string,
     seasonNumberArg?: number
   ) {
-    const season = seasonNumberArg !== undefined
-      ? await prismaClient.season.findUnique({
-          where: { number: seasonNumberArg },
-        })
-      : await SeasonService.requireActiveSeason();
+    const season =
+      seasonNumberArg !== undefined
+        ? await prismaClient.season.findUnique({
+            where: { number: seasonNumberArg },
+          })
+        : await SeasonService.requireActiveSeason();
     if (!season)
       throw new Error(
         `Season #${seasonNumberArg} not found. Is this an alternate timeline?`
@@ -247,12 +248,17 @@ export default class LeaderboardsCommand implements Command {
               where: { discordSnowflake: userId },
               select: { id: true },
             });
-            const own = player && (await tx.playerStats.findUnique({
-              where: {
-                playerId_seasonId: { playerId: player.id, seasonId: season.id },
-              },
-              select: { id: true, elo: true },
-            }));
+            const own =
+              player &&
+              (await tx.playerStats.findUnique({
+                where: {
+                  playerId_seasonId: {
+                    playerId: player.id,
+                    seasonId: season.id,
+                  },
+                },
+                select: { id: true, elo: true },
+              }));
             if (own) {
               currentPlace = await tx.playerStats.count({
                 where: {
@@ -382,7 +388,11 @@ export default class LeaderboardsCommand implements Command {
         await this.clearObsoleteControls(interaction);
       }
 
-      if (!isBotDirectMessage(interaction) && interaction.channelId !== Channels.botCommands?.id && leaderboardMessage.id) {
+      if (
+        !isBotDirectMessage(interaction) &&
+        interaction.channelId !== Channels.botCommands?.id &&
+        leaderboardMessage.id
+      ) {
         const messageId = leaderboardMessage.id;
         const channel = interaction.channel;
         const timer = setTimeout(async () => {
@@ -393,21 +403,25 @@ export default class LeaderboardsCommand implements Command {
             this.removeMessageSession(messageId);
           } catch (error) {
             if (isUnknownMessage(error)) this.removeMessageSession(messageId);
-            else console.error(
-              `Failed to delete leaderboard message code=${discordErrorCode(error) ?? "other"}`
-            );
+            else
+              console.error(
+                `Failed to delete leaderboard message code=${discordErrorCode(error) ?? "other"}`
+              );
           }
         }, 2 * 60_000);
         timer.unref?.();
       }
     } catch (error) {
       if (this.userStates.get(key) === session) this.userStates.delete(key);
-      console.error(`Error fetching leaderboards code=${discordErrorCode(error) ?? "other"}`);
+      console.error(
+        `Error fetching leaderboards code=${discordErrorCode(error) ?? "other"}`
+      );
       if (isUnknownMessage(error)) return;
       const content =
         error instanceof Error &&
         (error.message === "No active season found. Use /season start first." ||
-          error.message === `Season #${seasonNumber} not found. Is this an alternate timeline?`)
+          error.message ===
+            `Season #${seasonNumber} not found. Is this an alternate timeline?`)
           ? `❌ ${error.message}`
           : "❌ An error occurred while fetching the leaderboards. Please try again later.";
       if (interaction.deferred || interaction.replied) {

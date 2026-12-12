@@ -8,169 +8,57 @@ on:
     branches:
       - "*"
 
+permissions:
+  contents: read
+
 jobs:
-  # Job 1: Install Dependencies
-  install-dependencies:
+  validate:
     runs-on: windows-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v3
+        uses: actions/checkout@v4
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v3
+      - name: Set up Node.js and npm download cache
+        uses: actions/setup-node@v4
         with:
-          node-version: "18.x"
+          # The locked sharp and rimraf versions no longer support Node 18.
+          node-version: "22.x"
+          cache: npm
+          cache-dependency-path: package-lock.json
 
-      - name: Cache node_modules
-        uses: actions/cache@v3
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-node-${{ hashFiles('package-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-node-
-
-      - name: Install dependencies
+      - name: Install locked dependencies
         run: npm ci
+        env:
+          # The production build explicitly generates the Prisma client.
+          PRISMA_SKIP_POSTINSTALL_GENERATE: "true"
 
-  # Job 2: Run ESLint
-  run-eslint:
-    runs-on: windows-latest
-    needs: install-dependencies
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v3
+      - name: Prepare offline configuration
+        id: prepare
+        shell: pwsh
+        run: Copy-Item -LiteralPath config.sample.json -Destination config.json
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v3
-        with:
-          node-version: "18.x"
-
-      - name: Restore node_modules cache
-        uses: actions/cache@v3
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-node-${{ hashFiles('package-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-node-
-
-      - name: Run ESLint
-        run: npm run lint
-
-  # Job 3: Check Prettier
-  check-prettier:
-    runs-on: windows-latest
-    needs: install-dependencies
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v3
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v3
-        with:
-          node-version: "18.x"
-
-      - name: Restore node_modules cache
-        uses: actions/cache@v3
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-node-${{ hashFiles('package-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-node-
-
-      - name: Check Prettier
+      # Keep diagnostics independent: a failed check must not skip the others.
+      # The preparation step is a prerequisite for every validation step.
+      - name: Check formatting
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: npm run check-format
 
-  # Job 4: Run Build
-  run-build:
-    runs-on: windows-latest
-    needs: install-dependencies
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v3
+      - name: Run ESLint (read-only)
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: npm exec --no -- eslint .
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v3
-        with:
-          node-version: "18.x"
-
-      - name: Restore node_modules cache
-        uses: actions/cache@v3
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-node-${{ hashFiles('package-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-node-
-
-      - name: Create mock config.json
-        run: |
-          echo '{
-            "key1": "mockValue1",
-            "key2": "mockValue2"
-          }' > config.json
-
-      - name: Run build
+      - name: Generate Prisma client and build production bundle
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: npm run build
 
-  # Job 5: Run Tests
-  run-tests:
-    runs-on: windows-latest
-    needs: install-dependencies
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v3
+      - name: Check TypeScript (full, uncached)
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: npm exec --no -- tsc --noEmit --incremental false
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v3
-        with:
-          node-version: "18.x"
+      - name: Run full offline regression suite
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: npm run tests -- --scope all
 
-      - name: Restore node_modules cache
-        uses: actions/cache@v3
-        with:
-          path: node_modules
-          key: ${{ runner.os }}-node-${{ hashFiles('package-lock.json') }}
-          restore-keys: |
-            ${{ runner.os }}-node-
-
-      - name: Ensure config.json exists for tests
-        shell: pwsh
-        run: |
-          $root = $env:GITHUB_WORKSPACE
-          $sample = Join-Path $root 'config.sample.json'
-          $dest = Join-Path $root 'config.json'
-          if (Test-Path -LiteralPath $sample) {
-            Copy-Item -LiteralPath $sample -Destination $dest -Force
-          } else {
-            $cfg = @{
-              season = 1
-              mvpBonus = 5
-              captainBonus = 5
-              underdogMultiplier = 1.5
-              roles = @{
-                blueTeamRole = ""
-                redTeamRole = ""
-                captainRole = ""
-                organiserRole = ""
-              }
-              channels = @{
-                registration = ""
-                announcements = ""
-                gameFeed = ""
-                botCommands = ""
-                teamPickingVC = ""
-                teamPickingChat = ""
-                redTeamVC = ""
-                blueTeamVC = ""
-                redTeamChat = ""
-                blueTeamChat = ""
-              }
-              dev = @{
-                enabled = $false
-                guildId = ""
-              }
-            }
-            $cfg | ConvertTo-Json -Depth 5 | Set-Content -Path $dest -Encoding utf8
-          }
-
-      - name: Run tests
-        run: npm run tests
+      - name: Test validation and performance tooling
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: npm run tests:tooling

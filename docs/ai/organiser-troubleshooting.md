@@ -1,6 +1,6 @@
 # Navi organiser live-game troubleshooting scenarios
 
-These are reviewed *human actions*, not Navi operations. Before recommending a mutation, use the organiser's current-game overview and, when relevant, roster/draft, targeted Discord or exact-match persisted-result diagnostic. Prefer the relevant slash command over speculative fixes. Every process observation is local; Discord message existence, REST role membership, gateway voice cache and durable database checkpoints are separate evidence. If a diagnostic is unavailable, state unknown instead of asserting success or failure. These instructions do not authorize a user; organiser checks run afresh.
+These are reviewed _human actions_, not Navi operations. Before recommending a mutation, use the organiser's current-game overview and, when relevant, roster/draft, targeted Discord or exact-match persisted-result diagnostic. Prefer the relevant slash command over speculative fixes. Every process observation is local; Discord message existence, REST role membership, gateway voice cache and durable database checkpoints are separate evidence. If a diagnostic is unavailable, state unknown instead of asserting success or failure. These instructions do not authorize a user; organiser checks run afresh.
 
 ## Announcement preview exists but was not published
 

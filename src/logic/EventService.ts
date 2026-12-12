@@ -123,7 +123,8 @@ export function validateEventAnswers(
       value === undefined ||
       (typeof value === "string" ? !value.trim() : value.length === 0);
     if (empty) {
-      if (q.required) throw new EventRequestError(`Answer required: ${q.label}`);
+      if (q.required)
+        throw new EventRequestError(`Answer required: ${q.label}`);
       continue;
     }
     if (q.type === "MULTI_CHOICE") {
@@ -153,7 +154,10 @@ export class EventService {
   }
   private lock = lockEvent;
   async create(guildId: string, createdBy: string, input: EventInput) {
-    const normalized = { ...input, capacity: effectiveEventCapacity(input.capacity) };
+    const normalized = {
+      ...input,
+      capacity: effectiveEventCapacity(input.capacity),
+    };
     this.validateMetadata(normalized);
     return this.db.standaloneEvent.create({
       data: { ...normalized, guildId, createdBy, questions: [] },
@@ -199,7 +203,12 @@ export class EventService {
         throw new EventRequestError("Invalid event date.");
   }
   async update(guildId: string, eventId: string, patch: Partial<EventInput>) {
-    patch = { ...patch, ...(patch.capacity !== undefined ? { capacity: effectiveEventCapacity(patch.capacity) } : {}) };
+    patch = {
+      ...patch,
+      ...(patch.capacity !== undefined
+        ? { capacity: effectiveEventCapacity(patch.capacity) }
+        : {}),
+    };
     this.validateMetadata(patch);
     return this.transaction(async (tx) => {
       const event = await this.lock(tx, guildId, eventId);
@@ -214,7 +223,9 @@ export class EventService {
             where: { eventId, status: "CONFIRMED" },
           }))
       )
-        throw new EventRequestError("Capacity cannot be below the confirmed count.");
+        throw new EventRequestError(
+          "Capacity cannot be below the confirmed count."
+        );
       const updated = await tx.standaloneEvent.update({
         where: { id: eventId },
         data: patch,
@@ -227,7 +238,9 @@ export class EventService {
     return this.transaction(async (tx) => {
       const event = await this.lock(tx, guildId, eventId);
       if (event.state !== "DRAFT" || event.openedAt)
-        throw new EventRequestError("Only unopened draft events can be deleted.");
+        throw new EventRequestError(
+          "Only unopened draft events can be deleted."
+        );
       const current = await tx.eventGuildState.findUnique({
         where: { guildId },
       });
@@ -319,7 +332,9 @@ export class EventService {
           where: { id: state.currentEventId },
         });
         if (current && current.state !== "FINISHED")
-          throw new EventRequestError("Finish the current event before opening another.");
+          throw new EventRequestError(
+            "Finish the current event before opening another."
+          );
       }
       await tx.eventGuildState.update({
         where: { guildId },
@@ -435,7 +450,9 @@ export class EventService {
     if (!username) throw new EventUsernameRequired();
     username = username.trim();
     if (!MojangAPI.validateUsername(username))
-      throw new EventRequestError("Enter a valid Minecraft username (up to 16 letters, numbers or underscores).");
+      throw new EventRequestError(
+        "Enter a valid Minecraft username (up to 16 letters, numbers or underscores)."
+      );
     // Fresh verification is intentional: a cached name may have a new owner.
     const uuid = await MojangAPI.usernameToUUID(username, true);
     if (!MojangAPI.validUUID(uuid))
@@ -446,7 +463,9 @@ export class EventService {
       player?.primaryMinecraftAccount &&
       player.primaryMinecraftAccount.toLowerCase() !== uuid.toLowerCase()
     )
-      throw new EventRequestError("You already have a different linked Minecraft account.");
+      throw new EventRequestError(
+        "You already have a different linked Minecraft account."
+      );
     const owner = await this.db.player.findFirst({
       where: {
         OR: RegistrationIdentity.ownershipConditions(uuid),
@@ -463,7 +482,8 @@ export class EventService {
     return {
       uuid: player?.primaryMinecraftAccount || uuid,
       username:
-        player?.primaryMinecraftAccount?.toLowerCase() === uuid.toLowerCase() && player.latestIGN
+        player?.primaryMinecraftAccount?.toLowerCase() === uuid.toLowerCase() &&
+        player.latestIGN
           ? player.latestIGN
           : username,
     };
@@ -518,14 +538,21 @@ export class EventService {
         where: { eventId_discordUserId: { eventId, discordUserId: userId } },
       });
       if (signup?.status !== "RESERVE")
-        throw new EventRequestError("That player does not have a reserve sign-up.");
+        throw new EventRequestError(
+          "That player does not have a reserve sign-up."
+        );
       const capacity = effectiveEventCapacity(event.capacity);
       let capacityIncreasedTo: number | null = null;
       if (capacity !== null) {
-        const confirmed = await tx.eventSignup.count({ where: { eventId, status: "CONFIRMED" } });
+        const confirmed = await tx.eventSignup.count({
+          where: { eventId, status: "CONFIRMED" },
+        });
         if (confirmed >= capacity) {
           capacityIncreasedTo = confirmed + 1;
-          await tx.standaloneEvent.update({ where: { id: eventId }, data: { capacity: capacityIncreasedTo } });
+          await tx.standaloneEvent.update({
+            where: { id: eventId },
+            data: { capacity: capacityIncreasedTo },
+          });
         }
       }
       const promoted = await tx.eventSignup.update({
@@ -549,9 +576,14 @@ export class EventService {
     application: EventApplication
   ) {
     const identity = await this.identity(userId, application.minecraftUsername);
-    if (application.expectedMinecraftUUID !== undefined &&
-        identity.uuid.toLowerCase() !== application.expectedMinecraftUUID.toLowerCase())
-      throw new EventRequestError("The verified Minecraft account changed. Restart the form.");
+    if (
+      application.expectedMinecraftUUID !== undefined &&
+      identity.uuid.toLowerCase() !==
+        application.expectedMinecraftUUID.toLowerCase()
+    )
+      throw new EventRequestError(
+        "The verified Minecraft account changed. Restart the form."
+      );
     return RegistrationIdentity.serializeMutation(() =>
       this.transaction(async (tx) => {
         const event = await this.lock(tx, guildId, eventId);
@@ -561,7 +593,9 @@ export class EventService {
         if (current?.currentEventId !== eventId)
           throw new EventRequestError("This is no longer the current event.");
         if (!["OPEN", "CLOSED"].includes(event.state))
-          throw new EventRequestError("This event is not accepting applications.");
+          throw new EventRequestError(
+            "This event is not accepting applications."
+          );
         if (
           !application.acceptedTerms ||
           application.formRevision !== event.formRevision
@@ -573,7 +607,9 @@ export class EventService {
           application.draftDisclosureVersion !== undefined &&
           application.draftDisclosureVersion !== EVENT_DRAFT_DISCLOSURE_VERSION
         )
-          throw new EventRequestError("Review and accept the current event draft disclosure.");
+          throw new EventRequestError(
+            "Review and accept the current event draft disclosure."
+          );
         validateEventAnswers(eventQuestions(event), application.answers);
         const owner = await tx.player.findFirst({
           where: {
@@ -590,7 +626,8 @@ export class EventService {
         });
         if (
           player?.primaryMinecraftAccount &&
-          player.primaryMinecraftAccount.toLowerCase() !== identity.uuid.toLowerCase()
+          player.primaryMinecraftAccount.toLowerCase() !==
+            identity.uuid.toLowerCase()
         )
           throw new EventRequestError(
             "Your linked Minecraft account changed; restart the form."
@@ -598,7 +635,8 @@ export class EventService {
         // Event registration must never overwrite a linked player's current
         // name. Only initialise the identity if the account is not linked yet.
         const username =
-          player?.primaryMinecraftAccount?.toLowerCase() === identity.uuid.toLowerCase() && player.latestIGN
+          player?.primaryMinecraftAccount?.toLowerCase() ===
+            identity.uuid.toLowerCase() && player.latestIGN
             ? player.latestIGN
             : identity.username;
         const uuid = player?.primaryMinecraftAccount || identity.uuid;
@@ -687,10 +725,20 @@ export class EventService {
       // Capture the assignment under the same revision lock before removing it.
       const membership = await tx.eventTeamMembership.findUnique({
         where: { eventId_signupId: { eventId, signupId: signup.id } },
-        include: { team: { select: { eventId: true, discordTextChannelId: true, deletedAt: true } } },
+        include: {
+          team: {
+            select: {
+              eventId: true,
+              discordTextChannelId: true,
+              deletedAt: true,
+            },
+          },
+        },
       });
-      const withdrawnTeam = membership?.team?.eventId === eventId && !membership.team.deletedAt
-        ? membership.team.discordTextChannelId : null;
+      const withdrawnTeam =
+        membership?.team?.eventId === eventId && !membership.team.deletedAt
+          ? membership.team.discordTextChannelId
+          : null;
       await withdrawFromEventDraftLocked(tx, event, signup.id);
       const result = await tx.eventSignup.update({
         where: { id: signup.id },
@@ -718,7 +766,11 @@ export class EventService {
     });
     if (!event) throw new EventRequestError("Event not found in this server.");
     if (!["OPEN", "CLOSED"].includes(event.state)) return;
-    if (effectiveEventCapacity(event.capacity) === null && !promotionLimit(event, 0)) return;
+    if (
+      effectiveEventCapacity(event.capacity) === null &&
+      !promotionLimit(event, 0)
+    )
+      return;
 
     // A read-only preflight avoids incrementing the event revision on every
     // idle tick. Eligibility is recalculated under the existing lock below.

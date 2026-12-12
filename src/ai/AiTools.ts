@@ -3,7 +3,11 @@ import type { MentionedPlayer } from "./AiPlayerReferences";
 import { prismaClient } from "../database/prismaClient";
 import { SeasonService } from "../database/SeasonService";
 import { getSavedPlayerCareerStats } from "../logic/PlayerCareerStats";
-import { getStatisticalRanking, rankingProperties, validRankArgs } from "./StatisticalRankings";
+import {
+  getStatisticalRanking,
+  rankingProperties,
+  validRankArgs,
+} from "./StatisticalRankings";
 import { getPlayerPerformanceShortlist } from "./PlayerPerformanceShortlist";
 import { AiFunctionTool } from "./AiProvider";
 import {
@@ -58,8 +62,14 @@ export const AI_TOOLS: AiFunctionTool[] = [
     type: "function",
     function: {
       name: "get_statistical_ranking",
-      description: "Complete unofficial FW statistical ranking (top/bottom or exact individual position). For a named player set ign; for the caller set self=true, never invent their IGN. Default career across Ranked and Relaxed, except Elo defaults to current Ranked season. Use explicit scope=current/previous/season with season number for historical season; seasonType optionally narrows career. Filters are inclusive; fewer than N means max=N-1. Captain metrics exclude non-captains. Rates include sample sizes and population averages; ties share rank, tied is total tie size. Streaks are within seasons. Not an official leaderboard, external archive or skill ranking. For two-player comparisons add compareIgn to self=true or ign; both positions share one population. Report joint ranks, rate samples and population. Never invent thresholds; measured low rates do not establish poor skill.",
-      parameters: { type: "object", properties: rankingProperties, required: ["metric"], additionalProperties: false },
+      description:
+        "Complete unofficial FW statistical ranking (top/bottom or exact individual position). For a named player set ign; for the caller set self=true, never invent their IGN. Default career across Ranked and Relaxed, except Elo defaults to current Ranked season. Use explicit scope=current/previous/season with season number for historical season; seasonType optionally narrows career. Filters are inclusive; fewer than N means max=N-1. Captain metrics exclude non-captains. Rates include sample sizes and population averages; ties share rank, tied is total tie size. Streaks are within seasons. Not an official leaderboard, external archive or skill ranking. For two-player comparisons add compareIgn to self=true or ign; both positions share one population. Report joint ranks, rate samples and population. Never invent thresholds; measured low rates do not establish poor skill.",
+      parameters: {
+        type: "object",
+        properties: rankingProperties,
+        required: ["metric"],
+        additionalProperties: false,
+      },
     },
   },
   {
@@ -217,7 +227,8 @@ export const AI_TOOLS: AiFunctionTool[] = [
     type: "function",
     function: {
       name: "get_my_win_rate_rank",
-      description: "Your linked player’s unofficial win-rate position in one FW season (active by default). All players with at least one completed game, exact ratio, shared ranks for ties. Not the official Elo/activity leaderboard or career ranking. State games played and population.",
+      description:
+        "Your linked player’s unofficial win-rate position in one FW season (active by default). All players with at least one completed game, exact ratio, shared ranks for ties. Not the official Elo/activity leaderboard or career ranking. State games played and population.",
       parameters: {
         type: "object",
         properties: { season: { type: "integer", minimum: 1, maximum: 10000 } },
@@ -701,7 +712,9 @@ function publicSeason(season: {
     rolloverDeadline: season.rolloverDeadline?.toISOString() ?? null,
     scheduledFirstRollover: season.firstRolloverAt?.toISOString() ?? null,
     deadlineIsEstimated:
-      !season.firstRolloverAt && !season.scheduledEndAt && Boolean(season.rolloverDeadline),
+      !season.firstRolloverAt &&
+      !season.scheduledEndAt &&
+      Boolean(season.rolloverDeadline),
   };
 }
 
@@ -966,15 +979,36 @@ export async function executeAiTool(
         select: { playerId: true, wins: true, losses: true },
         take: 10001,
       });
-      const scope = { season: season.number, type: season.type ?? SeasonType.RANKED };
-      if (rows.length > 10000) return { status: "population_too_large", ...scope };
+      const scope = {
+        season: season.number,
+        type: season.type ?? SeasonType.RANKED,
+      };
+      if (rows.length > 10000)
+        return { status: "population_too_large", ...scope };
       const own = rows.find((row) => row.playerId === player.id);
       if (!own) return { status: "no_stats", ...scope };
       const gamesPlayed = own.wins + own.losses;
       if (gamesPlayed === 0) return { status: "no_games", ...scope };
       const eligible = rows.filter((row) => row.wins + row.losses > 0);
-      const rank = 1 + eligible.filter((row) => BigInt(row.wins) * BigInt(gamesPlayed) > BigInt(own.wins) * BigInt(row.wins + row.losses)).length;
-      return { status: "ok", ...scope, rank, population: eligible.length, wins: own.wins, losses: own.losses, gamesPlayed, winRatePercent: Number((100 * own.wins / gamesPlayed).toFixed(1)), ranking: "unofficial season win rate; ties share rank; all players with completed games" };
+      const rank =
+        1 +
+        eligible.filter(
+          (row) =>
+            BigInt(row.wins) * BigInt(gamesPlayed) >
+            BigInt(own.wins) * BigInt(row.wins + row.losses)
+        ).length;
+      return {
+        status: "ok",
+        ...scope,
+        rank,
+        population: eligible.length,
+        wins: own.wins,
+        losses: own.losses,
+        gamesPlayed,
+        winRatePercent: Number(((100 * own.wins) / gamesPlayed).toFixed(1)),
+        ranking:
+          "unofficial season win rate; ties share rank; all players with completed games",
+      };
     }
     case "get_my_stats": {
       const player = await prismaClient.player.findUnique({

@@ -144,7 +144,7 @@ test("large event draft displays preserve every player and obey Discord limits w
     assertEqual(p.pool.join(""), "(none)", "Inactive draft hides answers");
     if (status !== "INVALIDATED") {
       assert(
-        p.header.includes(status),
+        p.header.includes(status === "CANCELLED" ? "Cancelled" : "Completed"),
         "Terminal state supersedes previous invalidation"
       );
       assert(

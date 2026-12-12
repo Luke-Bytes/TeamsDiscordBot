@@ -299,7 +299,9 @@ test("Team generate blocked when announcement cancelled", () =>
       assert(
         i.deferred &&
           i.replies.filter((r: any) => r.type === "reply").length === 0 &&
-          String(reply?.payload?.content || "").includes("has not been announced"),
+          String(reply?.payload?.content || "").includes(
+            "has not been announced"
+          ),
         "Blocked after one deferred acknowledgement when announcement cancelled"
       );
     } finally {
@@ -345,7 +347,9 @@ test("Massregister during active session does not duplicate players", () =>
       const records = newIds.map((id, index) => {
         const ign = `NEW${index + 1}`;
         return {
-          id: `db-${id}`, discordSnowflake: id, latestIGN: ign,
+          id: `db-${id}`,
+          discordSnowflake: id,
+          latestIGN: ign,
           primaryMinecraftAccount: String(index + 1).padStart(32, "0"),
           minecraftAccounts: [ign],
         };
@@ -354,12 +358,15 @@ test("Massregister during active session does not duplicate players", () =>
         records.find((row) => row.latestIGN === where.latestIGN) ?? null;
       db.player.byDiscordSnowflake = async (id: string) =>
         records.find((row) => row.discordSnowflake === id) ?? null;
-      db.player.update = async () => { throw new Error("Unchanged identity must not be written"); };
+      db.player.update = async () => {
+        throw new Error("Unchanged identity must not be written");
+      };
       db.season = { findFirst: async () => ({ id: "mass-season" }) };
       db.playerStats = { findUnique: async () => ({ elo: 1000 }) };
       db.playerPunishment = { findFirst: async () => null };
       MojangAPI.uuidToUsername = async (uuid) =>
-        records.find((row) => row.primaryMinecraftAccount === uuid)?.latestIGN ?? null;
+        records.find((row) => row.primaryMinecraftAccount === uuid)
+          ?.latestIGN ?? null;
 
       const mass = new MassRegisterCommand();
       const massInteraction = createChatInputInteraction(organiser.id, {
@@ -372,9 +379,14 @@ test("Massregister during active session does not duplicate players", () =>
       massInteraction.guild = guild;
       massInteraction.member = guild.members.cache.get(organiser.id);
       await mass.execute(massInteraction);
-      assert(massInteraction.replies.some((reply: any) =>
-        reply.type === "editReply" && String(reply.payload).includes("Registered (2)")),
-        "Both known players actually register");
+      assert(
+        massInteraction.replies.some(
+          (reply: any) =>
+            reply.type === "editReply" &&
+            String(reply.payload).includes("Registered (2)")
+        ),
+        "Both known players actually register"
+      );
 
       await runConfirm(teamCmd, "random-team-accept", guild);
 

@@ -22,29 +22,78 @@ import { executeAiTool } from "../../src/ai/AiTools";
 
 test("Navi personal season win-rate rank complete population ties and exact scope", async () => {
   const ranked = await season(391);
-  const relaxed = await db.season.create({ data: { number: 392, type: "RELAXED", isActive: false, startDate: new Date("2026-01-01") } });
+  const relaxed = await db.season.create({
+    data: {
+      number: 392,
+      type: "RELAXED",
+      isActive: false,
+      startDate: new Date("2026-01-01"),
+    },
+  });
   const players = Array.from({ length: 60 }, (_, i) => ({
-    id: "navi-rank-" + i, discordSnowflake: String(200000000000000000n + BigInt(i)),
-    minecraftAccounts: [], latestIGN: "NaviRank" + i,
+    id: "navi-rank-" + i,
+    discordSnowflake: String(200000000000000000n + BigInt(i)),
+    minecraftAccounts: [],
+    latestIGN: "NaviRank" + i,
   }));
   await db.player.createMany({ data: players });
   const rankedRows = players.map((p, i) => ({
-    playerId: p.id, seasonId: ranked.id,
+    playerId: p.id,
+    seasonId: ranked.id,
     wins: i === 0 ? 2 : i === 1 ? 4 : i < 21 ? 9 : i === 59 ? 0 : 1,
     losses: i === 0 ? 1 : i === 1 ? 2 : i < 21 ? 1 : i === 59 ? 0 : 9,
     elo: i === 0 ? 2500 : 1000,
   }));
   await db.playerStats.createMany({ data: rankedRows });
-  await db.playerStats.createMany({ data: rankedRows.map((row, i) => ({ ...row, seasonId: relaxed.id, wins: i === 0 ? 1 : 0, losses: i === 0 ? 0 : 2 })) });
-  const caller = { guildId: "integration", discordUserId: players[0].discordSnowflake, verifyMembership: async () => ({ member: true, organiser: false }) };
-  const result = await executeAiTool("get_my_win_rate_rank", '{"season":391}', caller) as Record<string, unknown>;
-  equal([result.status, result.rank, result.population, result.winRatePercent, result.type], ["ok", 20, 59, 66.7, "RANKED"], "Exact full-population rank, not Elo");
-  const tie = await executeAiTool("get_my_win_rate_rank", '{"season":391}', { ...caller, discordUserId: players[1].discordSnowflake }) as Record<string, unknown>;
+  await db.playerStats.createMany({
+    data: rankedRows.map((row, i) => ({
+      ...row,
+      seasonId: relaxed.id,
+      wins: i === 0 ? 1 : 0,
+      losses: i === 0 ? 0 : 2,
+    })),
+  });
+  const caller = {
+    guildId: "integration",
+    discordUserId: players[0].discordSnowflake,
+    verifyMembership: async () => ({ member: true, organiser: false }),
+  };
+  const result = (await executeAiTool(
+    "get_my_win_rate_rank",
+    '{"season":391}',
+    caller
+  )) as Record<string, unknown>;
+  equal(
+    [
+      result.status,
+      result.rank,
+      result.population,
+      result.winRatePercent,
+      result.type,
+    ],
+    ["ok", 20, 59, 66.7, "RANKED"],
+    "Exact full-population rank, not Elo"
+  );
+  const tie = (await executeAiTool("get_my_win_rate_rank", '{"season":391}', {
+    ...caller,
+    discordUserId: players[1].discordSnowflake,
+  })) as Record<string, unknown>;
   equal(tie.rank, 20, "Different sample sizes share an exact-ratio rank");
-  const zero = await executeAiTool("get_my_win_rate_rank", '{"season":391}', { ...caller, discordUserId: players[59].discordSnowflake }) as Record<string, unknown>;
+  const zero = (await executeAiTool("get_my_win_rate_rank", '{"season":391}', {
+    ...caller,
+    discordUserId: players[59].discordSnowflake,
+  })) as Record<string, unknown>;
   equal(zero.status, "no_games", "Zero-game players are not ranked");
-  const other = await executeAiTool("get_my_win_rate_rank", '{"season":392}', caller) as Record<string, unknown>;
-  equal([other.rank, other.population, other.type], [1, 60, "RELAXED"], "Relaxed season has its own statistical population");
+  const other = (await executeAiTool(
+    "get_my_win_rate_rank",
+    '{"season":392}',
+    caller
+  )) as Record<string, unknown>;
+  equal(
+    [other.rank, other.population, other.type],
+    [1, 60, "RELAXED"],
+    "Relaxed season has its own statistical population"
+  );
 });
 
 test("leaderboards ranked relaxed tie breaks and pagination", async () => {
@@ -360,12 +409,23 @@ test("season concurrent bootstrap rollover deferral and stale closure", async ()
       "Delayed announcement uses current season type and limits"
     );
     const customEnd = new Date(Date.now() + 86_400_000);
-    await SeasonService.configure({ scheduledEndAt: customEnd, gameLimit: null });
+    await SeasonService.configure({
+      scheduledEndAt: customEnd,
+      gameLimit: null,
+    });
     const custom = await SeasonService.requireActiveSeason();
-    equal([custom.scheduledEndAt, custom.rolloverDeadline, custom.gameLimit], [customEnd, customEnd, null], "Date-only override persists in MongoDB");
+    equal(
+      [custom.scheduledEndAt, custom.rolloverDeadline, custom.gameLimit],
+      [customEnd, customEnd, null],
+      "Date-only override persists in MongoDB"
+    );
     await SeasonService.configure({ scheduledEndAt: null, gameLimit: 20 });
     const restored = await SeasonService.requireActiveSeason();
-    equal([restored.scheduledEndAt, restored.rolloverDeadline], [null, SeasonService.calculateDeadline(restored.startDate, 2)], "Clearing custom date restores calendar deadline");
+    equal(
+      [restored.scheduledEndAt, restored.rolloverDeadline],
+      [null, SeasonService.calculateDeadline(restored.startDate, 2)],
+      "Clearing custom date restores calendar deadline"
+    );
     // Legacy missing lifecycle state and scheduled rollover with active game.
     await db.$runCommandRaw({
       update: "Season",
@@ -431,35 +491,101 @@ test("season concurrent bootstrap rollover deferral and stale closure", async ()
 
 test("restore exact previous season safely and permit its successor number to be reused", async () => {
   GameInstance.getInstance().reset();
-  const latest = await db.season.findFirstOrThrow({ orderBy: { number: "desc" } });
+  const latest = await db.season.findFirstOrThrow({
+    orderBy: { number: "desc" },
+  });
   const previous = await season(latest.number + 1);
   const member = await player(99001);
   const stats = await db.playerStats.create({
     data: { playerId: member.id, seasonId: previous.id, elo: 1234, wins: 10 },
   });
   const original = Channels.announcements;
-  Channels.announcements = { send: async () => ({ id: "activation-message" }) } as any;
+  Channels.announcements = {
+    send: async () => ({ id: "activation-message" }),
+  } as any;
   try {
-    await SeasonService.configure({ scheduledEndAt: new Date(Date.now() + 86_400_000) });
-    const current = await SeasonService.closeActiveSeason("MANUAL", undefined, previous.id);
+    await SeasonService.configure({
+      scheduledEndAt: new Date(Date.now() + 86_400_000),
+    });
+    const current = await SeasonService.closeActiveSeason(
+      "MANUAL",
+      undefined,
+      previous.id
+    );
     const request = await SeasonService.previewActivation(previous.number);
     const unused = await db.playerStats.create({
       data: { playerId: member.id, seasonId: current.id, wins: 1 },
     });
     await rejects(SeasonService.activate(request), /non-default/);
-    equal((await SeasonService.requireActiveSeason()).id, current.id, "Rejected activation retains current season");
-    await db.playerStats.update({ where: { id: unused.id }, data: { wins: 0 } });
+    equal(
+      (await SeasonService.requireActiveSeason()).id,
+      current.id,
+      "Rejected activation retains current season"
+    );
+    await db.playerStats.update({
+      where: { id: unused.id },
+      data: { wins: 0 },
+    });
     const result = await SeasonService.activate(request);
-    equal([result.id, result.isActive, result.lifecycleState], [previous.id, true, "ACTIVE"], "Same previous season restored");
-    equal([result.gameLimit, result.monthLimit, result.firstRolloverAt, result.scheduledEndAt, result.rolloverDeadline, result.closureReason, result.successorSeasonId, result.closedAt, result.titlesProcessedAt, result.recapProcessedAt], Array(10).fill(null), "Closure and automatic rollover state cleared");
-    equal(await db.playerStats.findUnique({ where: { id: stats.id } }), stats, "Original Elo and stats untouched");
-    equal(await db.season.count({ where: { id: current.id } }), 0, "Unused successor removed");
-    equal(await db.playerStats.count({ where: { seasonId: current.id } }), 0, "Only baseline rows removed");
-    equal(await db.seasonAnnouncement.count({ where: { seasonId: { in: [previous.id, current.id] } } }), 0, "Obsolete delivery records removed");
-    equal(await SeasonService.evaluateRollover(false), { closed: false, pending: false }, "No immediate rollover");
+    equal(
+      [result.id, result.isActive, result.lifecycleState],
+      [previous.id, true, "ACTIVE"],
+      "Same previous season restored"
+    );
+    equal(
+      [
+        result.gameLimit,
+        result.monthLimit,
+        result.firstRolloverAt,
+        result.scheduledEndAt,
+        result.rolloverDeadline,
+        result.closureReason,
+        result.successorSeasonId,
+        result.closedAt,
+        result.titlesProcessedAt,
+        result.recapProcessedAt,
+      ],
+      Array(10).fill(null),
+      "Closure and automatic rollover state cleared"
+    );
+    equal(
+      await db.playerStats.findUnique({ where: { id: stats.id } }),
+      stats,
+      "Original Elo and stats untouched"
+    );
+    equal(
+      await db.season.count({ where: { id: current.id } }),
+      0,
+      "Unused successor removed"
+    );
+    equal(
+      await db.playerStats.count({ where: { seasonId: current.id } }),
+      0,
+      "Only baseline rows removed"
+    );
+    equal(
+      await db.seasonAnnouncement.count({
+        where: { seasonId: { in: [previous.id, current.id] } },
+      }),
+      0,
+      "Obsolete delivery records removed"
+    );
+    equal(
+      await SeasonService.evaluateRollover(false),
+      { closed: false, pending: false },
+      "No immediate rollover"
+    );
     await rejects(SeasonService.activate(request), /preceding/);
-    const again = await SeasonService.closeActiveSeason("MANUAL", undefined, previous.id);
-    equal(again.number, current.number, "Next rollover reuses the removed season number");
+    const again = await SeasonService.closeActiveSeason(
+      "MANUAL",
+      undefined,
+      previous.id
+    );
+    equal(
+      again.number,
+      current.number,
+      "Next rollover reuses the removed season number"
+    );
     await rejects(SeasonService.activate(request), /preceding/);
   } finally {
     Channels.announcements = original;

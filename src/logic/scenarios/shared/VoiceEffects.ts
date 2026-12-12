@@ -10,7 +10,7 @@ export const voiceEffects = {
   leaderless: { operation: "mute", durationMs: 2 * minute },
 } as const;
 export type VoiceEffectId = keyof typeof voiceEffects;
-export type VoiceOperation = typeof voiceEffects[VoiceEffectId]["operation"];
+export type VoiceOperation = (typeof voiceEffects)[VoiceEffectId]["operation"];
 
 export interface VoiceParticipant {
   id: string;
@@ -27,16 +27,29 @@ export function selectVoiceTargets(
   captainId?: string,
   random?: ScenarioRandom
 ): string[] {
-  const connected = participants.filter((p) => p.eligible && p.channelId === channelId);
+  const connected = participants.filter(
+    (p) => p.eligible && p.channelId === channelId
+  );
   const pool = connected.filter((p) => !p.serverMute && !p.serverDeaf);
   if (effect === "leaderless")
     return pool.some((p) => p.id === captainId) ? [captainId!] : [];
   if (connected.length < 2) return [];
   const count =
-    effect === "radio-silence" ? Math.max(1, Math.round(connected.length * 0.3)) :
-    effect === "blackout" ? Math.max(1, Math.round(connected.length * 0.2)) :
-    effect === "quarantine" ? (connected.length >= 10 ? 3 : 2) :
-    effect === "communications-split" ? Math.floor(connected.length / 2) : 1;
+    effect === "radio-silence"
+      ? Math.max(1, Math.round(connected.length * 0.3))
+      : effect === "blackout"
+        ? Math.max(1, Math.round(connected.length * 0.2))
+        : effect === "quarantine"
+          ? connected.length >= 10
+            ? 3
+            : 2
+          : effect === "communications-split"
+            ? Math.floor(connected.length / 2)
+            : 1;
   if (count > pool.length || count >= connected.length) return [];
-  return sampleDistinct(pool.map((p) => p.id), count, random);
+  return sampleDistinct(
+    pool.map((p) => p.id),
+    count,
+    random
+  );
 }

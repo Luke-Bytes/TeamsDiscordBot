@@ -7,9 +7,7 @@ import { SeasonService } from "../../src/database/SeasonService";
 import { answerAiQuestion } from "../../src/ai/AiAssistant";
 import { autoReadsForAsk } from "../../src/ai/AiAutoReads";
 import { AiCaller, executeAiTool } from "../../src/ai/AiTools";
-import {
-  retrieveApprovedKnowledge,
-} from "../../src/ai/Knowledge";
+import { retrieveApprovedKnowledge } from "../../src/ai/Knowledge";
 
 const caller: AiCaller = {
   guildId: "fw-test-guild",

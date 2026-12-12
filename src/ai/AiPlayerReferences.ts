@@ -24,7 +24,10 @@ export async function resolveAiPlayerReferences(
   caller: MentionedPlayer,
   lookup?: (discordUserId: string) => Promise<MentionedPlayer>
 ): Promise<{ question: string; error?: string }> {
-  const playerQuestion = /\b(?:same team as|same team with|teamed with)\b/i.test(question) || PLAYER_QUESTION.test(question) || /^<@!?\d{17,20}>[?]?$/.test(question.trim());
+  const playerQuestion =
+    /\b(?:same team as|same team with|teamed with)\b/i.test(question) ||
+    PLAYER_QUESTION.test(question) ||
+    /^<@!?\d{17,20}>[?]?$/.test(question.trim());
   if (
     playerQuestion &&
     /(?:^|[\s(])@(?!everyone\b|here\b)[a-z][a-z0-9_.-]{1,31}\b/i.test(question)
@@ -89,7 +92,11 @@ export async function resolveAiPlayerReferences(
       };
     // Explicit metric comparisons use the server-bound self argument instead
     // of turning the caller into a potentially ambiguous named lookup.
-    if (!/\b(?:win[ -]?rates?|captain (?:record|games|wins|losses)|mvps?|wins?|losses|elo|games played|streaks?)\b/i.test(resolved))
+    if (
+      !/\b(?:win[ -]?rates?|captain (?:record|games|wins|losses)|mvps?|wins?|losses|elo|games played|streaks?)\b/i.test(
+        resolved
+      )
+    )
       resolved = resolved.replace(/\b(?:me|myself)\b/gi, caller.ign);
   }
   return { question: resolved };

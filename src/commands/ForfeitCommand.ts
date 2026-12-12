@@ -26,8 +26,12 @@ export default class ForfeitCommand implements Command {
     interaction: ChatInputCommandInteraction
   ): Promise<void> {
     const game = CurrentGameManager.getCurrentGame();
-    if (!game?.announced || game.getGameStartStatus() !== "started" ||
-        game.isFinished || game.isRestarting) {
+    if (
+      !game?.announced ||
+      game.getGameStartStatus() !== "started" ||
+      game.isFinished ||
+      game.isRestarting
+    ) {
       await interaction.reply({
         content: "No game is currently in progress.",
       });
@@ -53,7 +57,9 @@ export default class ForfeitCommand implements Command {
 
     const team = isBlue ? Team.BLUE : Team.RED;
     if (game.getCaptainOfTeam(team)?.discordSnowflake !== interaction.user.id) {
-      await interaction.reply({ content: "Only the current game captain may forfeit for this team." });
+      await interaction.reply({
+        content: "Only the current game captain may forfeit for this team.",
+      });
       return;
     }
     const opponent = team === Team.BLUE ? Team.RED : Team.BLUE;
@@ -90,9 +96,14 @@ export default class ForfeitCommand implements Command {
     const id = interaction.customId;
     const game = CurrentGameManager.getCurrentGame();
     const match = /^forfeit_(confirm|cancel):([a-f0-9-]{36})$/.exec(id);
-    if (!match || match[2] !== game.getLifecycleToken() ||
-        !game.announced || game.getGameStartStatus() !== "started" ||
-        game.isFinished || game.isRestarting) {
+    if (
+      !match ||
+      match[2] !== game.getLifecycleToken() ||
+      !game.announced ||
+      game.getGameStartStatus() !== "started" ||
+      game.isFinished ||
+      game.isRestarting
+    ) {
       await interaction.reply({
         content: "This forfeit confirmation has expired.",
         flags: MessageFlags.Ephemeral,
@@ -133,8 +144,13 @@ export default class ForfeitCommand implements Command {
 
     await interaction.deferUpdate();
 
-    if (!game.announced || match[2] !== game.getLifecycleToken() ||
-        game.getGameStartStatus() !== "started" || game.isFinished || game.isRestarting) {
+    if (
+      !game.announced ||
+      match[2] !== game.getLifecycleToken() ||
+      game.getGameStartStatus() !== "started" ||
+      game.isFinished ||
+      game.isRestarting
+    ) {
       await interaction.editReply({
         content: "No game is currently in progress.",
         embeds: [],
@@ -145,11 +161,16 @@ export default class ForfeitCommand implements Command {
 
     let member;
     try {
-      if (!interaction.guild) throw new Error("No guild for forfeit confirmation");
+      if (!interaction.guild)
+        throw new Error("No guild for forfeit confirmation");
       member = await fetchGuildMember(interaction.guild, interaction.user.id);
     } catch (error) {
       console.error("Forfeit captain verification failed", error);
-      await interaction.editReply({ content: "Cannot verify captain membership with Discord right now.", embeds: [], components: [] });
+      await interaction.editReply({
+        content: "Cannot verify captain membership with Discord right now.",
+        embeds: [],
+        components: [],
+      });
       return;
     }
     if (!member || !PermissionsUtil.hasRole(member, "captainRole")) {
@@ -173,8 +194,15 @@ export default class ForfeitCommand implements Command {
     }
 
     const forfeitingTeam = isBlue ? Team.BLUE : Team.RED;
-    if (game.getCaptainOfTeam(forfeitingTeam)?.discordSnowflake !== interaction.user.id) {
-      await interaction.editReply({ content: "You are no longer the current captain of this team.", embeds: [], components: [] });
+    if (
+      game.getCaptainOfTeam(forfeitingTeam)?.discordSnowflake !==
+      interaction.user.id
+    ) {
+      await interaction.editReply({
+        content: "You are no longer the current captain of this team.",
+        embeds: [],
+        components: [],
+      });
       return;
     }
     const winnerTeam = forfeitingTeam === Team.BLUE ? Team.RED : Team.BLUE;

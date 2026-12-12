@@ -40,7 +40,9 @@ export function normalizeEventTeamName(name: string) {
 
 function validateCapacity(capacity: number | null | undefined) {
   if (capacity != null && (!Number.isInteger(capacity) || capacity < 1))
-    throw new EventRequestError("Playing capacity must be a positive whole number.");
+    throw new EventRequestError(
+      "Playing capacity must be a positive whole number."
+    );
 }
 
 export function isUnfinishedEventDraft(
@@ -71,7 +73,9 @@ export async function assertEventTeamsReadyToFinish(
   await assertNoActiveEventDraft(tx, event.id);
   if (
     !event.teamsConfirmedAt &&
-    (await tx.eventTeam.count({ where: { eventId: event.id, OR: [...activeTeam.OR] } }))
+    (await tx.eventTeam.count({
+      where: { eventId: event.id, OR: [...activeTeam.OR] },
+    }))
   )
     throw new EventRequestError("Confirm the event teams before finishing.");
 }
@@ -116,7 +120,9 @@ export class EventTeamService {
     return eventTransaction(this.db, async (tx) => {
       const event = await lockEvent(tx, guildId, eventId);
       if (!["OPEN", "CLOSED"].includes(event.state))
-        throw new EventRequestError("Teams can only be edited in active events.");
+        throw new EventRequestError(
+          "Teams can only be edited in active events."
+        );
       await assertNoActiveEventDraft(tx, eventId);
       return work(tx, event);
     });
@@ -149,7 +155,9 @@ export class EventTeamService {
     });
     if (!existing || existing.id === exceptId) return;
     if (!existing.deletedAt)
-      throw new EventRequestError("A team with that name already exists in this event.");
+      throw new EventRequestError(
+        "A team with that name already exists in this event."
+      );
     // Older tombstones may still hold the original normalized key.
     await tx.eventTeam.update({
       where: { id: existing.id },
@@ -180,10 +188,13 @@ export class EventTeamService {
       if (event.teamsConfirmedAt)
         throw new EventRequestError("Teams have already been confirmed.");
       if (
-        (await tx.eventTeam.count({ where: { eventId, OR: [...activeTeam.OR] } })) >=
-        MAX_EVENT_TEAMS
+        (await tx.eventTeam.count({
+          where: { eventId, OR: [...activeTeam.OR] },
+        })) >= MAX_EVENT_TEAMS
       )
-        throw new EventRequestError(`An event can have at most ${MAX_EVENT_TEAMS} teams.`);
+        throw new EventRequestError(
+          `An event can have at most ${MAX_EVENT_TEAMS} teams.`
+        );
       await this.requireUniqueName(tx, eventId, name.nameKey);
       return tx.eventTeam.create({
         data: { eventId, ...name, playingCapacity: input.playingCapacity },
@@ -206,7 +217,9 @@ export class EventTeamService {
       if (!event.teamsConfirmedAt && patch.playingCapacity != null) {
         const count = await this.playingCount(tx, eventId, teamId);
         if (count > patch.playingCapacity)
-          throw new EventRequestError("Capacity cannot be below the playing member count.");
+          throw new EventRequestError(
+            "Capacity cannot be below the playing member count."
+          );
       }
       return tx.eventTeam.update({
         where: { id: teamId },
@@ -250,7 +263,9 @@ export class EventTeamService {
       where: { id: signupId, eventId: team.eventId, status: "CONFIRMED" },
     });
     if (!signup)
-      throw new EventRequestError("Only confirmed event sign-ups can join teams.");
+      throw new EventRequestError(
+        "Only confirmed event sign-ups can join teams."
+      );
     if (kind !== "PLAYER") {
       const captain = await tx.eventTeamMembership.findFirst({
         where: {
@@ -260,9 +275,14 @@ export class EventTeamService {
           NOT: { signupId },
         },
       });
-      if (captain) throw new EventRequestError("This team already has a captain.");
+      if (captain)
+        throw new EventRequestError("This team already has a captain.");
     }
-    if (enforceCapacity && kind !== "NON_PLAYING_CAPTAIN" && team.playingCapacity != null) {
+    if (
+      enforceCapacity &&
+      kind !== "NON_PLAYING_CAPTAIN" &&
+      team.playingCapacity != null
+    ) {
       const count = await tx.eventTeamMembership.count({
         where: {
           eventId: team.eventId,
@@ -271,7 +291,8 @@ export class EventTeamService {
           NOT: { signupId },
         },
       });
-      if (count >= team.playingCapacity) throw new EventRequestError("This team is full.");
+      if (count >= team.playingCapacity)
+        throw new EventRequestError("This team is full.");
     }
   }
 
@@ -303,9 +324,14 @@ export class EventTeamService {
     const existing = await tx.eventTeamMembership.findUnique({
       where: { eventId_signupId: { eventId, signupId } },
     });
-    if (existing) throw new EventRequestError("This sign-up already belongs to a team.");
+    if (existing)
+      throw new EventRequestError("This sign-up already belongs to a team.");
     await this.validateAssignment(
-      tx, team, signupId, kind, !event.teamsConfirmedAt || !!draftRunId
+      tx,
+      team,
+      signupId,
+      kind,
+      !event.teamsConfirmedAt || !!draftRunId
     );
     const membership = await tx.eventTeamMembership.create({
       data: { eventId, teamId, signupId, kind, draftRunId },
@@ -319,13 +345,20 @@ export class EventTeamService {
       const existing = await tx.eventTeamMembership.findUnique({
         where: { eventId_signupId: { eventId, signupId } },
       });
-      if (!existing) throw new EventRequestError("This sign-up does not belong to a team.");
+      if (!existing)
+        throw new EventRequestError("This sign-up does not belong to a team.");
       const team = await this.requireTeam(tx, eventId, teamId);
       if (existing.teamId === teamId) return existing;
       if (existing.kind !== "PLAYER")
-        throw new EventRequestError("Remove the captain assignment before transferring.");
+        throw new EventRequestError(
+          "Remove the captain assignment before transferring."
+        );
       await this.validateAssignment(
-        tx, team, signupId, existing.kind, !event.teamsConfirmedAt
+        tx,
+        team,
+        signupId,
+        existing.kind,
+        !event.teamsConfirmedAt
       );
       const updated = await tx.eventTeamMembership.update({
         where: { id: existing.id },
@@ -353,7 +386,9 @@ export class EventTeamService {
         where: { eventId_signupId: { eventId, signupId } },
       });
       if (existing && existing.teamId !== teamId)
-        throw new EventRequestError("This sign-up already belongs to another team.");
+        throw new EventRequestError(
+          "This sign-up already belongs to another team."
+        );
       const previous = await tx.eventTeamMembership.findFirst({
         where: { eventId, teamId, kind: { not: "PLAYER" }, NOT: { signupId } },
       });
@@ -363,11 +398,16 @@ export class EventTeamService {
             where: { id: previous.id },
             data: { kind: "PLAYER" },
           });
-        else await tx.eventTeamMembership.delete({ where: { id: previous.id } });
+        else
+          await tx.eventTeamMembership.delete({ where: { id: previous.id } });
       }
       // A validation failure rolls back the outgoing captain change too.
       await this.validateAssignment(
-        tx, team, signupId, kind, !event.teamsConfirmedAt
+        tx,
+        team,
+        signupId,
+        kind,
+        !event.teamsConfirmedAt
       );
       const captain = existing
         ? await tx.eventTeamMembership.update({
@@ -378,7 +418,9 @@ export class EventTeamService {
             data: { eventId, teamId, signupId, kind },
           });
       await queueTeamRoleSync(
-        tx, eventId, previous ? [signupId, previous.signupId] : [signupId]
+        tx,
+        eventId,
+        previous ? [signupId, previous.signupId] : [signupId]
       );
       return captain;
     });
@@ -425,12 +467,18 @@ export class EventTeamService {
       confirmed !== signupIds.length ||
       teams.some((team) => team.memberships.some((m) => m.eventId !== eventId))
     )
-      throw new EventRequestError("Only confirmed event sign-ups can join teams.");
+      throw new EventRequestError(
+        "Only confirmed event sign-ups can join teams."
+      );
     for (const team of teams) {
       if (team.memberships.filter((m) => m.kind !== "PLAYER").length !== 1)
-        throw new EventRequestError("Every team must have exactly one captain.");
+        throw new EventRequestError(
+          "Every team must have exactly one captain."
+        );
       if (!team.memberships.some((m) => m.kind !== "NON_PLAYING_CAPTAIN"))
-        throw new EventRequestError("Every team must have at least one playing member.");
+        throw new EventRequestError(
+          "Every team must have at least one playing member."
+        );
     }
     await queueTeamRoleSync(tx, eventId, signupIds);
     return tx.standaloneEvent.update({

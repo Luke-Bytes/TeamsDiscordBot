@@ -1,3 +1,5 @@
+// Authoritative ordered offline suite. Register test modules with standalone
+// side-effect imports; test-scopes.js selects these before esbuild loads them.
 import "./framework/offlineEnvironment";
 import "./framework/offlinePrisma";
 import "./cases/eventPickingOwnership.test";

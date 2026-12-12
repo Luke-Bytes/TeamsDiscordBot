@@ -1,5 +1,10 @@
 import { AnniClass, AnniMap } from "@prisma/client";
-import { automaticRanking, automaticRankingComparison, isMetricRanking, legacySelfWinRateQuestion } from "./RankingIntent";
+import {
+  automaticRanking,
+  automaticRankingComparison,
+  isMetricRanking,
+  legacySelfWinRateQuestion,
+} from "./RankingIntent";
 
 /**
  * Conservative, server-chosen lookups for questions where a small model may
@@ -28,14 +33,27 @@ export function asksForTournamentMatchArchive(question: string): boolean {
   return (archiveCue && matchCue) || duel || mapHistory;
 }
 
-export function standalonePlayerCandidate(question: string): string | undefined {
+export function standalonePlayerCandidate(
+  question: string
+): string | undefined {
   const raw = question.trim().replace(/\?$/, "");
-  const q = (/^([A-Za-z0-9_]{3,16}) stats$/i.exec(raw) ??
-    /^stats (?:for )?([A-Za-z0-9_]{3,16})$/i.exec(raw) ??
-    /^show me ([A-Za-z0-9_]{3,16})['’]s stats$/i.exec(raw))?.[1] ?? raw;
+  const q =
+    (/^([A-Za-z0-9_]{3,16}) stats$/i.exec(raw) ??
+      /^stats (?:for )?([A-Za-z0-9_]{3,16})$/i.exec(raw) ??
+      /^show me ([A-Za-z0-9_]{3,16})['’]s stats$/i.exec(raw))?.[1] ?? raw;
   if (!/^[A-Za-z0-9_]{3,16}$/.test(q)) return undefined;
-  if (/^(?:hello|hey|hiya|hallo|sup|thanks|thankyou|meow|lol|lmao|help|stats|elo|navi|why|what|how|who|yes|nope|nice|okay|good|bad|anni|shotbow|minecraft|nexus|farmer|scout|coastal|canyon|andorra|skylands|hamlet)$/i.test(q)) return undefined;
-  if ([...Object.values(AnniClass), ...Object.values(AnniMap)].some((value) => value.toLowerCase() === q.toLowerCase())) return undefined;
+  if (
+    /^(?:hello|hey|hiya|hallo|sup|thanks|thankyou|meow|lol|lmao|help|stats|elo|navi|why|what|how|who|yes|nope|nice|okay|good|bad|anni|shotbow|minecraft|nexus|farmer|scout|coastal|canyon|andorra|skylands|hamlet)$/i.test(
+      q
+    )
+  )
+    return undefined;
+  if (
+    [...Object.values(AnniClass), ...Object.values(AnniMap)].some(
+      (value) => value.toLowerCase() === q.toLowerCase()
+    )
+  )
+    return undefined;
   return q;
 }
 
@@ -52,12 +70,29 @@ export function autoReadsForAsk(
       },
     ];
   const ranking = automaticRanking(q) ?? automaticRankingComparison(q);
-  if (ranking) return [{ name: "get_statistical_ranking", arguments: JSON.stringify(ranking) }];
+  if (ranking)
+    return [
+      { name: "get_statistical_ranking", arguments: JSON.stringify(ranking) },
+    ];
   // Complex metric rankings belong to the model, not a sampled shortlist or
   // the live-game detector. Preserve the established exact self season route.
   if (isMetricRanking(q) && !legacySelfWinRateQuestion(q)) return [];
-  const namedSeasonPosition = /^where (?:does|is) ([a-z0-9_]{3,16}) (?:rank|ranked|sit) (?:in )?(?:this season|current season|season (\d{1,4}))\??$/i.exec(q);
-  if (namedSeasonPosition) return [{ name: "get_player_stats", arguments: JSON.stringify({ ign: namedSeasonPosition[1], ...(namedSeasonPosition[2] ? { season: Number(namedSeasonPosition[2]) } : {}) }) }];
+  const namedSeasonPosition =
+    /^where (?:does|is) ([a-z0-9_]{3,16}) (?:rank|ranked|sit) (?:in )?(?:this season|current season|season (\d{1,4}))\??$/i.exec(
+      q
+    );
+  if (namedSeasonPosition)
+    return [
+      {
+        name: "get_player_stats",
+        arguments: JSON.stringify({
+          ign: namedSeasonPosition[1],
+          ...(namedSeasonPosition[2]
+            ? { season: Number(namedSeasonPosition[2]) }
+            : {}),
+        }),
+      },
+    ];
   // Organiser operational intent is selected by the server, not by the model.
   // Avoid all external checks for timeless command help or general chat.
   const operationalCue =
@@ -157,15 +192,45 @@ export function autoReadsForAsk(
   const season = /\bseason\s+(\d{1,4})\b/i.exec(q);
   const seasonArgs = season ? { season: Number(season[1]) } : {};
   if (legacySelfWinRateQuestion(q)) {
-    return [{ name: "get_my_win_rate_rank", arguments: JSON.stringify(seasonArgs) }];
+    return [
+      { name: "get_my_win_rate_rank", arguments: JSON.stringify(seasonArgs) },
+    ];
   }
-  const namedMetric = /\b(?:how many|what(?: was| is|'s)?)\b.{0,40}\b(?:mvps?|(?:losing|win(?:ning)?) streak|captain wins?)\b.{0,15}\b(?:for|does|did|has|of)\s+([a-z0-9_]{3,16})\b/i.exec(q);
-  const assessment = /^is\s+([a-z0-9_]{3,16})\s+(?:a\s+)?(?:(?:good|decent|strong)\s+(?:fw\s+)?player|worth drafting)\b/i.exec(q);
+  const namedMetric =
+    /\b(?:how many|what(?: was| is|'s)?)\b.{0,40}\b(?:mvps?|(?:losing|win(?:ning)?) streak|captain wins?)\b.{0,15}\b(?:for|does|did|has|of)\s+([a-z0-9_]{3,16})\b/i.exec(
+      q
+    );
+  const assessment =
+    /^is\s+([a-z0-9_]{3,16})\s+(?:a\s+)?(?:(?:good|decent|strong)\s+(?:fw\s+)?player|worth drafting)\b/i.exec(
+      q
+    );
   if (!season && !/\b(?:this|current|last) season\b/i.test(q)) {
-    if (namedMetric && !/^(?:i|you|they|the|this|my|he|she)$/i.test(namedMetric[1]))
-      return [{ name: "get_player_all_time_stats", arguments: JSON.stringify({ ign: namedMetric[1] }) }];
-    if (assessment && !/^(?:this|that|there|anni|minecraft|scout|he|she|it)$/i.test(assessment[1]))
-      return [ { name: "get_player_all_time_stats", arguments: JSON.stringify({ ign: assessment[1] }) }, { name: "get_player_stats", arguments: JSON.stringify({ ign: assessment[1] }) } ];
+    if (
+      namedMetric &&
+      !/^(?:i|you|they|the|this|my|he|she)$/i.test(namedMetric[1])
+    )
+      return [
+        {
+          name: "get_player_all_time_stats",
+          arguments: JSON.stringify({ ign: namedMetric[1] }),
+        },
+      ];
+    if (
+      assessment &&
+      !/^(?:this|that|there|anni|minecraft|scout|he|she|it)$/i.test(
+        assessment[1]
+      )
+    )
+      return [
+        {
+          name: "get_player_all_time_stats",
+          arguments: JSON.stringify({ ign: assessment[1] }),
+        },
+        {
+          name: "get_player_stats",
+          arguments: JSON.stringify({ ign: assessment[1] }),
+        },
+      ];
   }
   // Explicit season/Elo standings are factual rankings, not draft advice.
   const standingQuestion =
@@ -175,7 +240,9 @@ export function autoReadsForAsk(
     /\b(?:top|best|highest|leaders?|rank|players?|who|standings?|leaderboards?)\b/i.test(
       q
     ) &&
-    !/\b(?:pick|draft|choose|recommend|suggest|my|mine|me|i|win[ -]?rate)\b/i.test(q) &&
+    !/\b(?:pick|draft|choose|recommend|suggest|my|mine|me|i|win[ -]?rate)\b/i.test(
+      q
+    ) &&
     !/\b(?:all[- ]time|career|most wins?)\b/i.test(q) &&
     !/\b(?:fewer|less|under|below|more than|over|at least|minimum)\b.{0,30}\b(?:games?|matches?)\b/i.test(
       q
@@ -284,7 +351,9 @@ export function autoReadsForAsk(
     /\b(?:leaderboards?|rankings?|standings?)\b/i.test(q) &&
     /\b(?:who|where|what|position|place|rank|top|first|second|third|fourth|fifth|\d+(?:st|nd|rd|th))\b/i.test(
       q
-    ) && !/\b(?:win[ -]?rate|winning percentage)\b/i.test(q) && !/\b(?:i|me|my|mine)\b/i.test(q)
+    ) &&
+    !/\b(?:win[ -]?rate|winning percentage)\b/i.test(q) &&
+    !/\b(?:i|me|my|mine)\b/i.test(q)
   )
     return [{ name: "get_leaderboard", arguments: '{"limit":10}' }];
   const namedStats =

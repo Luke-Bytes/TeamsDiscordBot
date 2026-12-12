@@ -47,12 +47,16 @@ test("match generated teams cleanup recovery correction and game limit rollover"
   DiscordUtil.batchRemoveRoleFromMembers = async (_guild, roleId) => {
     effects.push(`role:${roleId}`);
     if (fail && roleId === config.roles.blueTeamRole)
-      throw Object.assign(new Error("Synthetic Discord role failure"), { code: 50013 });
+      throw Object.assign(new Error("Synthetic Discord role failure"), {
+        code: 50013,
+      });
   };
   DiscordUtil.batchMoveMembersToChannel = async (_guild, channelId) => {
     effects.push(`voice:${channelId}`);
     if (fail && channelId === config.channels.blueTeamVC)
-      throw Object.assign(new Error("Synthetic Discord voice failure"), { code: 50013 });
+      throw Object.assign(new Error("Synthetic Discord voice failure"), {
+        code: 50013,
+      });
   };
   DiscordUtil.cleanUpAllChannelMessages = async () => {
     effects.push("messages");
@@ -61,7 +65,11 @@ test("match generated teams cleanup recovery correction and game limit rollover"
     send: async (payload: any) => {
       if (payload?.embeds) {
         effects.push("leaderboard");
-        if (fail) throw Object.assign(new Error("Synthetic leaderboard delivery failure"), { code: 50013 });
+        if (fail)
+          throw Object.assign(
+            new Error("Synthetic leaderboard delivery failure"),
+            { code: 50013 }
+          );
       }
       effects.push("feed");
       return { id: "synthetic-feed" };
@@ -121,13 +129,22 @@ test("match generated teams cleanup recovery correction and game limit rollover"
       cleanUpAfterGame(guild),
       /cleanup requires operator reconciliation/
     );
-    equal(effects.filter((effect) => effect.startsWith("role:") || effect.startsWith("voice:")), [
-      `role:${config.roles.blueTeamRole}`,
-      `role:${config.roles.redTeamRole}`,
-      `voice:${config.channels.blueTeamVC}`,
-      `voice:${config.channels.redTeamVC}`,
-    ], "Each team cleanup attempted in order despite failures");
-    check(effects.includes("leaderboard"), "Optional leaderboard delivery attempted");
+    equal(
+      effects.filter(
+        (effect) => effect.startsWith("role:") || effect.startsWith("voice:")
+      ),
+      [
+        `role:${config.roles.blueTeamRole}`,
+        `role:${config.roles.redTeamRole}`,
+        `voice:${config.channels.blueTeamVC}`,
+        `voice:${config.channels.redTeamVC}`,
+      ],
+      "Each team cleanup attempted in order despite failures"
+    );
+    check(
+      effects.includes("leaderboard"),
+      "Optional leaderboard delivery attempted"
+    );
     check(effects.includes("messages"), "Later mandatory cleanup attempted");
     const saved = await db.game.findUniqueOrThrow({ where: { id } });
     equal(
@@ -180,13 +197,16 @@ test("match generated teams cleanup recovery correction and game limit rollover"
     const snapshot = async () => ({
       game: await db.game.findUniqueOrThrow({ where: { id } }),
       parts: await db.gameParticipation.findMany({
-        where: { gameId: id }, orderBy: { id: "asc" },
+        where: { gameId: id },
+        orderBy: { id: "asc" },
       }),
       history: await db.eloHistory.findMany({
-        where: { gameId: id }, orderBy: { id: "asc" },
+        where: { gameId: id },
+        orderBy: { id: "asc" },
       }),
       stats: await db.playerStats.findMany({
-        where: { seasonId: s.id }, orderBy: { id: "asc" },
+        where: { seasonId: s.id },
+        orderBy: { id: "asc" },
       }),
     });
     const originalResult = await snapshot();
@@ -205,18 +225,33 @@ test("match generated teams cleanup recovery correction and game limit rollover"
       commitTeamCorrection(failBeforeCommit, preview, moves, options),
       /Synthetic correction commit failure/
     );
-    equal(await snapshot(), originalResult, "Correction rollback preserves all records");
+    equal(
+      await snapshot(),
+      originalResult,
+      "Correction rollback preserves all records"
+    );
 
     // An unrelated stats change after preview must not be overwritten.
     const stat = originalResult.stats[0];
     await db.playerStats.update({
-      where: { id: stat.id }, data: { wins: { increment: 1 } },
+      where: { id: stat.id },
+      data: { wins: { increment: 1 } },
     });
     const changed = await snapshot();
-    await rejects(commitTeamCorrection(tx, preview, moves, options), /not confirmed/);
-    equal(await snapshot(), changed, "Stale correction preserves changed stats and roster");
+    await rejects(
+      commitTeamCorrection(tx, preview, moves, options),
+      /not confirmed/
+    );
+    equal(
+      await snapshot(),
+      changed,
+      "Stale correction preserves changed stats and roster"
+    );
     // Restore only our synthetic fixture to exercise the successful retry.
-    await db.playerStats.update({ where: { id: stat.id }, data: { wins: stat.wins } });
+    await db.playerStats.update({
+      where: { id: stat.id },
+      data: { wins: stat.wins },
+    });
     const refreshed = await tx((t) => loadTeamCorrection(t, moves, options));
     await commitTeamCorrection(tx, refreshed, moves, options);
     const parts = await db.gameParticipation.findMany({
@@ -273,7 +308,11 @@ test("match generated teams cleanup recovery correction and game limit rollover"
     );
     const history = await loadMatchHistory(blueId, s.id, s.type);
     equal(history.matches[0].result, "win", "History reflects corrected team");
-    equal(history.matches[0].eloChange, corrected.find((p) => p.playerId === blueId)!.elo - 1000, "History reflects corrected checkpoint");
+    equal(
+      history.matches[0].eloChange,
+      corrected.find((p) => p.playerId === blueId)!.elo - 1000,
+      "History reflects corrected checkpoint"
+    );
     await rejects(
       commitTeamCorrection(tx, preview, moves, options),
       /not confirmed/

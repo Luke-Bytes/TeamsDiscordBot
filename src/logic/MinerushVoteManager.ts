@@ -30,7 +30,9 @@ export class MinerushVoteManager extends EventEmitter<MinerushVoteManagerEvents>
 
     const answers = this.pollMessage.poll?.answers;
     if (!answers || answers.size === 0) {
-      console.info(`event=vote.minerush.finalize game=${gameId} outcome=skipped reason=no_answers`);
+      console.info(
+        `event=vote.minerush.finalize game=${gameId} outcome=skipped reason=no_answers`
+      );
       return;
     }
 
@@ -44,7 +46,9 @@ export class MinerushVoteManager extends EventEmitter<MinerushVoteManagerEvents>
     const answer = winningEntry[1]?.text === "Yes";
 
     this.emit("pollEnd", answer);
-    console.info(`event=vote.minerush.finalize game=${gameId} outcome=succeeded result=${answer} duration_ms=${Date.now() - startedAt}`);
+    console.info(
+      `event=vote.minerush.finalize game=${gameId} outcome=succeeded result=${answer} duration_ms=${Date.now() - startedAt}`
+    );
   }
 
   async startMinerushVote() {
@@ -56,7 +60,9 @@ export class MinerushVoteManager extends EventEmitter<MinerushVoteManagerEvents>
     }
     const deadline = new Date(gameStartTime.getTime() - 5 * 60 * 1000);
     if (deadline.getTime() <= Date.now() + 1000) {
-      console.warn("Minerush vote window has expired or is too short; poll not opened.");
+      console.warn(
+        "Minerush vote window has expired or is too short; poll not opened."
+      );
       return;
     }
 
@@ -81,16 +87,24 @@ export class MinerushVoteManager extends EventEmitter<MinerushVoteManagerEvents>
         },
       });
       if (this.closed) {
-        await this.pollMessage.delete().catch((error) => console.error("Failed to remove cancelled minerush poll:", error));
+        await this.pollMessage
+          .delete()
+          .catch((error) =>
+            console.error("Failed to remove cancelled minerush poll:", error)
+          );
         this.pollMessage = undefined;
         return;
       }
       if (deadline.getTime() <= Date.now() + 1000) {
         await this.finalizeVotes();
       } else {
-        Scheduler.schedule("minerushVote", async () => {
-          await this.finalizeVotes();
-        }, deadline);
+        Scheduler.schedule(
+          "minerushVote",
+          async () => {
+            await this.finalizeVotes();
+          },
+          deadline
+        );
       }
     } finally {
       this.starting = false;
@@ -113,9 +127,11 @@ export class MinerushVoteManager extends EventEmitter<MinerushVoteManagerEvents>
     Scheduler.cancel("minerushVote");
     if (this.pollMessage) {
       console.info("Minerush voting has been ended.");
-      await this.pollMessage.poll?.end().catch((error) =>
-        console.error("Unable to stop minerush poll on Discord:", error)
-      );
+      await this.pollMessage.poll
+        ?.end()
+        .catch((error) =>
+          console.error("Unable to stop minerush poll on Discord:", error)
+        );
     }
   }
 }

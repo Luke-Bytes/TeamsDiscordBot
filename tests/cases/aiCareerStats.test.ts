@@ -8,7 +8,10 @@ import {
   permittedAiTools,
 } from "../../src/ai/AiTools";
 import { autoReadsForAsk } from "../../src/ai/AiAutoReads";
-import { answerAiQuestion, needsVerifiedServerData } from "../../src/ai/AiAssistant";
+import {
+  answerAiQuestion,
+  needsVerifiedServerData,
+} from "../../src/ai/AiAssistant";
 
 const caller: AiCaller = {
   guildId: "offline-fw",
@@ -149,21 +152,40 @@ test("Career tools reuse saved seasonal totals and completed-match achievements 
       "All achievements require a saved finished match"
     );
     const selfOverview = await answerAiQuestion({
-      question: "stats", caller, organiser: false, knowledge: [],
-      infer: async () => { throw new Error("Bare stats should not need a model"); },
+      question: "stats",
+      caller,
+      organiser: false,
+      knowledge: [],
+      infer: async () => {
+        throw new Error("Bare stats should not need a model");
+      },
     });
-    assert(selfOverview.kind === "deterministic" &&
-      selfOverview.text.includes("Your FW career") &&
-      selfOverview.text.includes("60 games") && selfOverview.text.includes("70%") &&
-      !selfOverview.text.includes("peak"), "Bare stats use exact career records with no inference");
+    assert(
+      selfOverview.kind === "deterministic" &&
+        selfOverview.text.includes("Your FW career") &&
+        selfOverview.text.includes("60 games") &&
+        selfOverview.text.includes("70%") &&
+        !selfOverview.text.includes("peak"),
+      "Bare stats use exact career records with no inference"
+    );
     const overview = await answerAiQuestion({
-      question: "backmobe", caller, organiser: false, knowledge: [],
-      infer: async () => { throw new Error("Standalone verified player should not need a model"); },
+      question: "backmobe",
+      caller,
+      organiser: false,
+      knowledge: [],
+      infer: async () => {
+        throw new Error("Standalone verified player should not need a model");
+      },
     });
-    assert(overview.kind === "deterministic" && overview.text.includes("Backmobe") &&
-      overview.text.includes("60 games") && overview.text.includes("42 wins") &&
-      overview.text.includes("8 MVPs") && overview.text.includes("70%"),
-      "Verified case-insensitive standalone IGN yields a consistent career overview without inference");
+    assert(
+      overview.kind === "deterministic" &&
+        overview.text.includes("Backmobe") &&
+        overview.text.includes("60 games") &&
+        overview.text.includes("42 wins") &&
+        overview.text.includes("8 MVPs") &&
+        overview.text.includes("70%"),
+      "Verified case-insensitive standalone IGN yields a consistent career overview without inference"
+    );
   } finally {
     prismaClient.player.findUnique = oldSelf;
     prismaClient.player.findMany = oldNamed;

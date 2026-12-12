@@ -7,7 +7,11 @@ export interface MaskedHistoryRow {
   team: string;
   captain: boolean;
   mvp: boolean;
-  game: { winner: string; endTime: Date; settings: { map: string } | null } | null;
+  game: {
+    winner: string;
+    endTime: Date;
+    settings: { map: string } | null;
+  } | null;
 }
 type Counts = { games: number; wins: number };
 type CaptainIds = { RED: string; BLUE: string };
@@ -30,13 +34,17 @@ function winBand(c: Counts): string {
 
 /** Return all joint highest rates with a meaningful sample and positive record. */
 function bestRates<K>(counts: Map<K, Counts>): K[] {
-  const eligible = [...counts].filter(([, c]) =>
-    c.games >= MIN_SAMPLE && c.wins * 5 >= c.games * 3);
+  const eligible = [...counts].filter(
+    ([, c]) => c.games >= MIN_SAMPLE && c.wins * 5 >= c.games * 3
+  );
   const best: K[] = [];
   let top: Counts | undefined;
   for (const [key, c] of eligible) {
     const cmp = top ? c.wins * top.games - top.wins * c.games : 1;
-    if (cmp > 0) { best.length = 0; top = c; }
+    if (cmp > 0) {
+      best.length = 0;
+      top = c;
+    }
     if (cmp >= 0) best.push(key);
   }
   return best;
@@ -51,7 +59,7 @@ function historyClues(
   rows: readonly MaskedHistoryRow[],
   partners: Map<string, Counts>,
   captains: CaptainIds,
-  currentMap?: string,
+  currentMap?: string
 ): MaskedClue[] {
   const clues: MaskedClue[] = [];
   const add = (label: string, priority: number, family: MaskedClue["family"]) =>
@@ -63,7 +71,11 @@ function historyClues(
     const c = partners.get(captain);
     if (!c || c.games < MIN_SAMPLE) continue;
     if (best.includes(captain))
-      add(`Top lobby win-rate partner: ${side} captain (60%+ wins)`, 0, "partner");
+      add(
+        `Top lobby win-rate partner: ${side} captain (60%+ wins)`,
+        0,
+        "partner"
+      );
     add(`${side} captain: ${winBand(c)} wins together`, 1, "partner");
     if (c.wins * 5 >= c.games * 3)
       add(`${side} captain: 60%+ wins together`, 2, "partner");
@@ -77,7 +89,11 @@ function historyClues(
     if (Math.abs(difference) * 5 >= red.games * blue.games) {
       const side = difference > 0 ? "RED" : "BLUE";
       const other = side === "RED" ? "BLUE" : "RED";
-      add(`20+ pts higher win rate with ${side} captain than ${other}`, 0, "partner");
+      add(
+        `20+ pts higher win rate with ${side} captain than ${other}`,
+        0,
+        "partner"
+      );
     }
   }
   const mostPlayed = Math.max(0, ...[...partners.values()].map((c) => c.games));
@@ -105,7 +121,8 @@ function historyClues(
       if (won) captainWins++;
     }
   }
-  const today = currentMap && maps.has(currentMap) ? byMap.get(currentMap) : undefined;
+  const today =
+    currentMap && maps.has(currentMap) ? byMap.get(currentMap) : undefined;
   if (today && currentMap) {
     if (today.games >= MIN_SAMPLE) {
       add(`${mapLabel(currentMap)}: ${winBand(today)} wins`, 0, "map");
@@ -113,7 +130,8 @@ function historyClues(
         add(`${mapLabel(currentMap)}: 60%+ wins`, 2, "map");
       add(`Played ${mapLabel(currentMap)} 5+ times`, 3, "map");
     }
-    if (today.games >= 10) add(`Played ${mapLabel(currentMap)} 10+ times`, 2, "map");
+    if (today.games >= 10)
+      add(`Played ${mapLabel(currentMap)} 10+ times`, 2, "map");
   }
   const bestMaps = bestRates(byMap);
   if (bestMaps.length === 1 && bestMaps[0] !== currentMap)
@@ -126,7 +144,11 @@ function historyClues(
   }
 
   if (captainGames >= 5) {
-    add(`${winBand({ games: captainGames, wins: captainWins })} wins as captain`, 4, "captain");
+    add(
+      `${winBand({ games: captainGames, wins: captainWins })} wins as captain`,
+      4,
+      "captain"
+    );
     add("Captained 5+ games", 5, "captain");
   }
   if (mvpAwards >= 5) add("Earned MVP in 5+ matches", 4, "mvp");
@@ -134,14 +156,20 @@ function historyClues(
 
   // Recent results are useful for hedging, but lower priority than teammate
   // or map context. Tied times make a last-ten window ambiguous at its edge.
-  const chronological = [...rows].sort((a, b) => b.game!.endTime.getTime() - a.game!.endTime.getTime());
-  if (chronological.length >= 10 &&
-      (chronological.length === 10 ||
-        chronological[9].game!.endTime.getTime() > chronological[10].game!.endTime.getTime())) {
+  const chronological = [...rows].sort(
+    (a, b) => b.game!.endTime.getTime() - a.game!.endTime.getTime()
+  );
+  if (
+    chronological.length >= 10 &&
+    (chronological.length === 10 ||
+      chronological[9].game!.endTime.getTime() >
+        chronological[10].game!.endTime.getTime())
+  ) {
     const recent = chronological.slice(0, 10);
     const wins = recent.filter((row) => row.game!.winner === row.team).length;
     const mvps = recent.filter((row) => row.mvp === true).length;
-    if (wins >= 6) add(`Won ${wins >= 8 ? "8-10" : "6-7"} of last 10 games`, 6, "form");
+    if (wins >= 6)
+      add(`Won ${wins >= 8 ? "8-10" : "6-7"} of last 10 games`, 6, "form");
     else if (wins <= 3) add("Won 0-3 of last 10 games", 6, "form");
     else add("Won 4-5 of last 10 games", 6, "form");
     if (mvps >= 2) add("MVP in 2+ of last 10 games", 4, "mvp");
@@ -154,17 +182,24 @@ export function deriveMaskedClues(
   rows: readonly MaskedHistoryRow[],
   roster: readonly string[],
   captains: CaptainIds,
-  currentMap?: string,
+  currentMap?: string
 ): Map<string, MaskedClue[]> {
   const rosterSet = new Set(roster);
   const history = new Map<string, Map<string, MaskedHistoryRow>>();
   const teams = new Map<string, MaskedHistoryRow[]>();
   for (const row of rows) {
     const game = row.game;
-    if (!rosterSet.has(row.playerId) || !game ||
-        !["RED", "BLUE"].includes(row.team) || !["RED", "BLUE"].includes(game.winner) ||
-        !(game.endTime instanceof Date) || !Number.isFinite(game.endTime.getTime())) continue;
-    const own = history.get(row.playerId) ?? new Map<string, MaskedHistoryRow>();
+    if (
+      !rosterSet.has(row.playerId) ||
+      !game ||
+      !["RED", "BLUE"].includes(row.team) ||
+      !["RED", "BLUE"].includes(game.winner) ||
+      !(game.endTime instanceof Date) ||
+      !Number.isFinite(game.endTime.getTime())
+    )
+      continue;
+    const own =
+      history.get(row.playerId) ?? new Map<string, MaskedHistoryRow>();
     if (own.has(row.gameId)) continue;
     own.set(row.gameId, row);
     history.set(row.playerId, own);
@@ -179,13 +214,26 @@ export function deriveMaskedClues(
       const counts = partners.get(player.playerId) ?? new Map<string, Counts>();
       for (const teammate of side) {
         if (player.playerId !== teammate.playerId)
-          countResult(counts, teammate.playerId, player.game!.winner === player.team);
+          countResult(
+            counts,
+            teammate.playerId,
+            player.game!.winner === player.team
+          );
       }
       partners.set(player.playerId, counts);
     }
   }
-  return new Map(roster.filter((id) => id !== captains.RED && id !== captains.BLUE)
-    .map((id) => [id, historyClues(
-      [...(history.get(id)?.values() ?? [])], partners.get(id) ?? new Map(), captains, currentMap,
-    )]));
+  return new Map(
+    roster
+      .filter((id) => id !== captains.RED && id !== captains.BLUE)
+      .map((id) => [
+        id,
+        historyClues(
+          [...(history.get(id)?.values() ?? [])],
+          partners.get(id) ?? new Map(),
+          captains,
+          currentMap
+        ),
+      ])
+  );
 }

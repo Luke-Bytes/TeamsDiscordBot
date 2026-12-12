@@ -1,4 +1,8 @@
-import { EventRequestError, EventUsernameRequired, eventRequestMessage } from "../logic/EventRequestError";
+import {
+  EventRequestError,
+  EventUsernameRequired,
+  eventRequestMessage,
+} from "../logic/EventRequestError";
 import { randomUUID } from "crypto";
 import {
   ActionRowBuilder,
@@ -31,6 +35,7 @@ import {
   eventTeamAssignmentText,
 } from "./EventPresentation";
 import { eventTeamService } from "../logic/EventTeamService";
+import { eventStatusLabel } from "../util/DiscordPresentation";
 import { reservedResource } from "../logic/EventTeamDiscordResources";
 import {
   EVENT_DRAFT_DISCLOSURE_VERSION,
@@ -95,7 +100,16 @@ export default class SignCommand implements Command {
       s.setName("withdraw").setDescription("Withdraw your current application")
     );
   private sessions = new Map<string, Session>();
-  private usernamePrompts = new Map<string, { userId: string; guildId: string; channelId: string; eventId: string; expires: number }>();
+  private usernamePrompts = new Map<
+    string,
+    {
+      userId: string;
+      guildId: string;
+      channelId: string;
+      eventId: string;
+      expires: number;
+    }
+  >();
 
   async execute(i: ChatInputCommandInteraction): Promise<void> {
     if (
@@ -115,13 +129,14 @@ export default class SignCommand implements Command {
       const row = roster.find((r) => r.discordUserId === i.user.id);
       const action = i.options.getSubcommand();
       if (action === "view") {
-        if (!row) throw new EventRequestError("You have not applied for this event.");
+        if (!row)
+          throw new EventRequestError("You have not applied for this event.");
         const teams = await eventTeamService.list(i.guildId, event.id);
         const assignment = eventTeamAssignments(teams).get(row.id);
         const teamLine = teams.length
           ? `\nTeam: ${assignment ? eventTeamAssignmentText(assignment) : "Unassigned"}`
           : "";
-        const text = `${eventDisplay(event.title)} — ${row.status}\nMinecraft: ${eventDisplay(row.minecraftUsername)}${teamLine}\n${eventQuestions(
+        const text = `${eventDisplay(event.title)} — ${eventStatusLabel(row.status)}\nMinecraft: ${eventDisplay(row.minecraftUsername)}${teamLine}\n${eventQuestions(
           event
         )
           .map(
@@ -147,19 +162,32 @@ export default class SignCommand implements Command {
       if (action === "withdraw") {
         if (!row || row.status === "WITHDRAWN")
           throw new EventRequestError("You do not have an active application.");
-        const withdrawn = await eventService.withdraw(i.guildId, event.id, i.user.id);
+        const withdrawn = await eventService.withdraw(
+          i.guildId,
+          event.id,
+          i.user.id
+        );
         let notificationFailed = false;
         if (withdrawn.withdrawnTeam) {
           try {
-            const channel = reservedResource(withdrawn.withdrawnTeam) ? null : await i.guild?.channels.fetch(withdrawn.withdrawnTeam);
-            if (!channel || channel.type !== ChannelType.GuildText || channel.guild.id !== i.guildId)
+            const channel = reservedResource(withdrawn.withdrawnTeam)
+              ? null
+              : await i.guild?.channels.fetch(withdrawn.withdrawnTeam);
+            if (
+              !channel ||
+              channel.type !== ChannelType.GuildText ||
+              channel.guild.id !== i.guildId
+            )
               throw new Error("Event team text channel unavailable");
             await channel.send({
               content: `**${eventDisplay(row.minecraftUsername)}** has withdrawn from the event. You'll need to find a replacement if they were playing.`,
               allowedMentions: { parse: [] },
             });
           } catch (error) {
-            console.warn("[events] Withdrawal saved but team notification failed", error);
+            console.warn(
+              "[events] Withdrawal saved but team notification failed",
+              error
+            );
             notificationFailed = true;
           }
         }
@@ -180,70 +208,133 @@ export default class SignCommand implements Command {
       try {
         identity = await eventService.identity(
           i.user.id,
-          action === "up" ? i.options.getString("minecraft-username") ?? undefined : undefined
+          action === "up"
+            ? (i.options.getString("minecraft-username") ?? undefined)
+            : undefined
         );
       } catch (error) {
-        if (!(error instanceof EventUsernameRequired) || action !== "up") throw error;
+        if (!(error instanceof EventUsernameRequired) || action !== "up")
+          throw error;
         for (const [key, prompt] of this.usernamePrompts)
-          if (prompt.expires < Date.now() || prompt.userId === i.user.id) this.usernamePrompts.delete(key);
+          if (prompt.expires < Date.now() || prompt.userId === i.user.id)
+            this.usernamePrompts.delete(key);
         const token = randomUUID();
-        this.usernamePrompts.set(token, { userId: i.user.id, guildId: i.guildId, channelId: i.channelId, eventId: event.id, expires: Date.now() + 30 * 60_000 });
-        await i.editReply({ content: "You'll need to link your Minecraft username first. Check your private prompt, or use /sign up with the minecraft-username option.", allowedMentions: { parse: [] } });
-        await i.followUp({ content: "Enter your Minecraft IGN to continue signing up. Your account will be linked when you submit the event form.", flags: MessageFlags.Ephemeral, components: [new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId(`sign_ign:${token}`).setLabel("Enter Minecraft IGN").setStyle(ButtonStyle.Primary))] });
+        this.usernamePrompts.set(token, {
+          userId: i.user.id,
+          guildId: i.guildId,
+          channelId: i.channelId,
+          eventId: event.id,
+          expires: Date.now() + 30 * 60_000,
+        });
+        await i.editReply({
+          content:
+            "You'll need to link your Minecraft username first. Check your private prompt, or use /sign up with the minecraft-username option.",
+          allowedMentions: { parse: [] },
+        });
+        await i.followUp({
+          content:
+            "Enter your Minecraft IGN to continue signing up. Your account will be linked when you submit the event form.",
+          flags: MessageFlags.Ephemeral,
+          components: [
+            new ActionRowBuilder<ButtonBuilder>().addComponents(
+              new ButtonBuilder()
+                .setCustomId(`sign_ign:${token}`)
+                .setLabel("Enter Minecraft IGN")
+                .setStyle(ButtonStyle.Primary)
+            ),
+          ],
+        });
         return;
       }
-      const session = this.createSession(i.user.id, i.guildId, i.channelId, event, roster, row, action === "edit", identity);
+      const session = this.createSession(
+        i.user.id,
+        i.guildId,
+        i.channelId,
+        event,
+        roster,
+        row,
+        action === "edit",
+        identity
+      );
       await i.editReply({
-        content: action === "edit" ? "Application editing opened. Check your private form to continue." : "Complete your private form to sign up.",
+        content:
+          action === "edit"
+            ? "Application editing opened. Check your private form to continue."
+            : "Complete your private form to sign up.",
         allowedMentions: { parse: [] },
       });
-      await i.followUp({ ...this.page(session), flags: MessageFlags.Ephemeral });
+      await i.followUp({
+        ...this.page(session),
+        flags: MessageFlags.Ephemeral,
+      });
     } catch (error) {
-      await i.editReply({ content: eventRequestMessage(error), allowedMentions: { parse: [] } });
+      await i.editReply({
+        content: eventRequestMessage(error),
+        allowedMentions: { parse: [] },
+      });
     }
   }
 
-  private createSession(userId: string, guildId: string, channelId: string, event: EventRecord, roster: Awaited<ReturnType<typeof eventService.roster>>, row: Awaited<ReturnType<typeof eventService.roster>>[number] | undefined, editing: boolean, identity: Awaited<ReturnType<typeof eventService.identity>>): Session {
-      for (const [key, prompt] of this.usernamePrompts)
-        if (prompt.expires < Date.now() || prompt.userId === userId) this.usernamePrompts.delete(key);
-      for (const [key, session] of this.sessions)
-        if (session.expires < Date.now() || session.userId === userId)
-          this.sessions.delete(key);
-      const session: Session = {
-        id: randomUUID(),
-        userId,
-        guildId,
-        channelId,
-        event,
-        questions: eventQuestions(event),
-        answers:
-          row && row.status !== "WITHDRAWN"
-            ? { ...(row.answers as EventAnswers) }
-            : {},
-        username: identity.username,
-        minecraftUUID: identity.uuid,
-        index: 0,
-        reviewPage: 0,
-        expires: Date.now() + 30 * 60_000,
-        editing,
-        reserveApplication:
-          !editing &&
-          !regularEventSignupOpen(
-            { ...event, state: event.state as EventLifecycle },
-            roster.filter((r) => r.status === "CONFIRMED").length,
-            new Date()
-          ),
-        expectedSignupUpdatedAt: row?.updatedAt,
-      };
-      this.sessions.set(session.id, session);
-      return session;
+  private createSession(
+    userId: string,
+    guildId: string,
+    channelId: string,
+    event: EventRecord,
+    roster: Awaited<ReturnType<typeof eventService.roster>>,
+    row: Awaited<ReturnType<typeof eventService.roster>>[number] | undefined,
+    editing: boolean,
+    identity: Awaited<ReturnType<typeof eventService.identity>>
+  ): Session {
+    for (const [key, prompt] of this.usernamePrompts)
+      if (prompt.expires < Date.now() || prompt.userId === userId)
+        this.usernamePrompts.delete(key);
+    for (const [key, session] of this.sessions)
+      if (session.expires < Date.now() || session.userId === userId)
+        this.sessions.delete(key);
+    const session: Session = {
+      id: randomUUID(),
+      userId,
+      guildId,
+      channelId,
+      event,
+      questions: eventQuestions(event),
+      answers:
+        row && row.status !== "WITHDRAWN"
+          ? { ...(row.answers as EventAnswers) }
+          : {},
+      username: identity.username,
+      minecraftUUID: identity.uuid,
+      index: 0,
+      reviewPage: 0,
+      expires: Date.now() + 30 * 60_000,
+      editing,
+      reserveApplication:
+        !editing &&
+        !regularEventSignupOpen(
+          { ...event, state: event.state as EventLifecycle },
+          roster.filter((r) => r.status === "CONFIRMED").length,
+          new Date()
+        ),
+      expectedSignupUpdatedAt: row?.updatedAt,
+    };
+    this.sessions.set(session.id, session);
+    return session;
   }
 
   private usernamePrompt(i: ButtonInteraction | ModalSubmitInteraction) {
     const token = i.customId.split(":")[1];
     const prompt = this.usernamePrompts.get(token);
-    if (!prompt || prompt.expires < Date.now() || prompt.userId !== i.user.id || prompt.guildId !== i.guildId || prompt.channelId !== i.channelId || i.channelId !== ConfigManager.getConfig().channels.eventSignUps)
-      throw new EventRequestError("This sign-up prompt has expired. Use /sign up again.");
+    if (
+      !prompt ||
+      prompt.expires < Date.now() ||
+      prompt.userId !== i.user.id ||
+      prompt.guildId !== i.guildId ||
+      prompt.channelId !== i.channelId ||
+      i.channelId !== ConfigManager.getConfig().channels.eventSignUps
+    )
+      throw new EventRequestError(
+        "This sign-up prompt has expired. Use /sign up again."
+      );
     return { token, prompt };
   }
 
@@ -389,7 +480,22 @@ export default class SignCommand implements Command {
     try {
       if (i.customId.startsWith("sign_ign:")) {
         const { token } = this.usernamePrompt(i);
-        await i.showModal(new ModalBuilder().setCustomId(`sign_ign_submit:${token}`).setTitle("Link your Minecraft account").addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId("ign").setLabel("Minecraft username").setStyle(TextInputStyle.Short).setMinLength(1).setMaxLength(16).setRequired(true))));
+        await i.showModal(
+          new ModalBuilder()
+            .setCustomId(`sign_ign_submit:${token}`)
+            .setTitle("Link your Minecraft account")
+            .addComponents(
+              new ActionRowBuilder<TextInputBuilder>().addComponents(
+                new TextInputBuilder()
+                  .setCustomId("ign")
+                  .setLabel("Minecraft username")
+                  .setStyle(TextInputStyle.Short)
+                  .setMinLength(1)
+                  .setMaxLength(16)
+                  .setRequired(true)
+              )
+            )
+        );
         return;
       }
       const s = await this.session(i);
@@ -451,14 +557,14 @@ export default class SignCommand implements Command {
         this.sessions.delete(s.id);
         await syncEventDiscord(i.client, s.guildId);
         await i.editReply({
-          content: `Application saved: ${result.status}. Use /sign view, /sign edit or /sign withdraw to manage it.`,
+          content: `Application saved. ${result.status === "RESERVE" ? "You are on the reserve list." : "Your registration is confirmed."} Use /sign view, /sign edit or /sign withdraw to manage it.`,
           components: [],
           allowedMentions: { parse: [] },
         });
         // Only announce committed applications, never the player's answers.
         try {
           await i.followUp({
-            content: `<@${s.userId}> ${s.editing ? "updated their application" : "signed up"} for ${eventDisplay(s.event.title)} — ${result.status}.`,
+            content: `<@${s.userId}> ${s.editing ? "updated their application" : "signed up"} for ${eventDisplay(s.event.title)} — ${eventStatusLabel(result.status)}.`,
             allowedMentions: { parse: [] },
           });
         } catch (error) {
@@ -473,7 +579,9 @@ export default class SignCommand implements Command {
           (!answer ||
             (Array.isArray(answer) ? answer.length === 0 : !answer.trim()))
         )
-          throw new EventRequestError("Answer this required question before continuing.");
+          throw new EventRequestError(
+            "Answer this required question before continuing."
+          );
         s.index = Math.min(s.index + 1, s.questions.length);
         s.reviewPage = 0;
       }
@@ -515,15 +623,36 @@ export default class SignCommand implements Command {
         const { token, prompt } = this.usernamePrompt(i);
         await i.deferReply({ flags: MessageFlags.Ephemeral });
         const event = await eventService.get(prompt.guildId);
-        if (event.id !== prompt.eventId || !["OPEN", "CLOSED"].includes(event.state)) throw new EventRequestError("This event is no longer accepting applications. Use /sign up again.");
+        if (
+          event.id !== prompt.eventId ||
+          !["OPEN", "CLOSED"].includes(event.state)
+        )
+          throw new EventRequestError(
+            "This event is no longer accepting applications. Use /sign up again."
+          );
         const roster = await eventService.roster(prompt.guildId, event.id);
         const row = roster.find((r) => r.discordUserId === prompt.userId);
-        if (row && row.status !== "WITHDRAWN") throw new EventRequestError("You have already applied. Use /sign edit to correct your answers.");
-        const identity = await eventService.identity(prompt.userId, i.fields.getTextInputValue("ign"));
+        if (row && row.status !== "WITHDRAWN")
+          throw new EventRequestError(
+            "You have already applied. Use /sign edit to correct your answers."
+          );
+        const identity = await eventService.identity(
+          prompt.userId,
+          i.fields.getTextInputValue("ign")
+        );
         // Another modal may have completed while account verification was in flight.
         this.usernamePrompt(i);
         this.usernamePrompts.delete(token);
-        const session = this.createSession(prompt.userId, prompt.guildId, prompt.channelId, event, roster, row, false, identity);
+        const session = this.createSession(
+          prompt.userId,
+          prompt.guildId,
+          prompt.channelId,
+          event,
+          roster,
+          row,
+          false,
+          identity
+        );
         await i.editReply(this.page(session));
         return;
       }

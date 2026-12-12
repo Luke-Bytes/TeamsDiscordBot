@@ -5,18 +5,51 @@ import { ConfigManager } from "../ConfigManager";
 import { isUnfinishedEventDraft } from "./EventTeamService";
 import { discordErrorCode } from "../util/DiscordFailures";
 import {
-  channelType, createTeamResource, definitiveCreateFailure, eventTeamOverwrites,
-  findOperationEvidence, loadGuildResources, management, operationReason,
-  parseCheckpoint, requiredPermissions, reservedResource, resourceFields,
-  resourceName, sameOverwrites, teamResources,
-  type CreateTeamResource, type GuildResources, type ResourceIntent, type TeamResource,
+  channelType,
+  createTeamResource,
+  definitiveCreateFailure,
+  eventTeamOverwrites,
+  findOperationEvidence,
+  loadGuildResources,
+  management,
+  operationReason,
+  parseCheckpoint,
+  requiredPermissions,
+  reservedResource,
+  resourceFields,
+  resourceName,
+  sameOverwrites,
+  teamResources,
+  type CreateTeamResource,
+  type GuildResources,
+  type ResourceIntent,
+  type TeamResource,
 } from "./EventTeamDiscordResources";
-import { desiredTeam, EventTeamDiscordState, type DiscordTeam, type TeamDesired } from "./EventTeamDiscordState";
+import {
+  desiredTeam,
+  EventTeamDiscordState,
+  type DiscordTeam,
+  type TeamDesired,
+} from "./EventTeamDiscordState";
 import type { EventDatabase } from "./EventTransaction";
-import { evaluateEventTeamPreflight, failure, ownedIds, safeOwnership, uncertain, validChannel, validOrganiser, validRole, type EventTeamPreflight, type EventTeamSyncFailure } from "./EventTeamDiscordPreflight";
+import {
+  evaluateEventTeamPreflight,
+  failure,
+  ownedIds,
+  safeOwnership,
+  uncertain,
+  validChannel,
+  validOrganiser,
+  validRole,
+  type EventTeamPreflight,
+  type EventTeamSyncFailure,
+} from "./EventTeamDiscordPreflight";
 import { syncEventTeamMemberships } from "./EventTeamDiscordMembership";
 
-export type { EventTeamSyncFailure, EventTeamPreflight } from "./EventTeamDiscordPreflight";
+export type {
+  EventTeamSyncFailure,
+  EventTeamPreflight,
+} from "./EventTeamDiscordPreflight";
 export { evaluateEventTeamPreflight } from "./EventTeamDiscordPreflight";
 export interface EventTeamResourceReadiness {
   teamId: string;
@@ -46,12 +79,18 @@ const guildBusy = new Set<string>();
 const activeState = (state: string) => ["OPEN", "CLOSED"].includes(state);
 class WrongGuild extends Error {}
 function unresolvedCheckpoint(team: DiscordTeam) {
-  try { return !!parseCheckpoint(team.resourceOperation).pending; }
-  catch { return true; }
+  try {
+    return !!parseCheckpoint(team.resourceOperation).pending;
+  } catch {
+    return true;
+  }
 }
 
 export class EventTeamDiscordSync {
-  constructor(private readonly database?: EventDatabase, private readonly create: CreateTeamResource = createTeamResource) {}
+  constructor(
+    private readonly database?: EventDatabase,
+    private readonly create: CreateTeamResource = createTeamResource
+  ) {}
 
   private get db() {
     return this.database ?? prismaClient;
@@ -63,29 +102,74 @@ export class EventTeamDiscordSync {
 
   private async guildResources(client: Client, guildId: string) {
     const guild = await client.guilds.fetch(guildId);
-    if (!guild || guild.id !== guildId) throw new WrongGuild("Wrong Discord guild.");
-    return loadGuildResources(guild);
+    if (!guild || guild.id !== guildId)
+      throw new WrongGuild("Wrong Discord guild.");
+    return loadGuildResources(guild, this.db);
   }
 
-  async preflight(client: Client, guildId: string, eventId: string): Promise<EventTeamPreflight> {
+  async preflight(
+    client: Client,
+    guildId: string,
+    eventId: string
+  ): Promise<EventTeamPreflight> {
     try {
       const [teams, current, event] = await Promise.all([
-        this.state.list(guildId), this.state.current(guildId),
-        this.db.standaloneEvent.findFirst({ where: { id: eventId, guildId }, select: { state: true } }),
+        this.state.list(guildId),
+        this.state.current(guildId),
+        this.db.standaloneEvent.findFirst({
+          where: { id: eventId, guildId },
+          select: { state: true },
+        }),
       ]);
       if (!event || !activeState(event.state) || current !== eventId)
-        return { ok: false, requiredRoles: 0, requiredChannels: 0, failures: [failure("EVENT_STATE", "Use the active event in this server.")] };
-      const live = teams.filter((team) => team.eventId === eventId && !team.deletedAt);
-      if (!live.length) return { ok: true, requiredRoles: 0, requiredChannels: 0, failures: [] };
-      return evaluateEventTeamPreflight(await this.guildResources(client, guildId), live, teams);
+        return {
+          ok: false,
+          requiredRoles: 0,
+          requiredChannels: 0,
+          failures: [
+            failure("EVENT_STATE", "Use the active event in this server."),
+          ],
+        };
+      const live = teams.filter(
+        (team) => team.eventId === eventId && !team.deletedAt
+      );
+      if (!live.length)
+        return {
+          ok: true,
+          requiredRoles: 0,
+          requiredChannels: 0,
+          failures: [],
+        };
+      return evaluateEventTeamPreflight(
+        await this.guildResources(client, guildId),
+        live,
+        teams
+      );
     } catch (error) {
-      return { ok: false, requiredRoles: 0, requiredChannels: 0, failures: [error instanceof WrongGuild
-        ? failure("WRONG_GUILD", "Discord guild does not match the event server.")
-        : failure("PREFLIGHT_FAILED", "Could not verify Discord resources or event state. Retry preflight.")] };
+      return {
+        ok: false,
+        requiredRoles: 0,
+        requiredChannels: 0,
+        failures: [
+          error instanceof WrongGuild
+            ? failure(
+                "WRONG_GUILD",
+                "Discord guild does not match the event server."
+              )
+            : failure(
+                "PREFLIGHT_FAILED",
+                "Could not verify Discord resources or event state. Retry preflight."
+              ),
+        ],
+      };
     }
   }
 
-  private async refreshResource(ctx: GuildResources, resource: TeamResource, id: string): Promise<boolean> {
+  private async refreshResource(
+    ctx: GuildResources,
+    resource: TeamResource,
+    id: string
+  ): Promise<boolean> {
     try {
       if (resource === "role") {
         const role = await ctx.guild.roles.fetch(id, { force: true });
@@ -98,57 +182,111 @@ export class EventTeamDiscordSync {
       }
       return true;
     } catch (error) {
-      if (discordErrorCode(error) === (resource === "role" ? 10011 : 10003)) return false;
+      if (discordErrorCode(error) === (resource === "role" ? 10011 : 10003))
+        return false;
       throw error;
     }
   }
 
   // A resource can be recorded after the initial inventory was fetched.
   // Never clear an ID solely on the basis of that older inventory.
-  private async resourceExists(ctx: GuildResources, resource: TeamResource, id: string) {
-    const known = resource === "role" ? ctx.roles.has(id) : ctx.channels.has(id);
+  private async resourceExists(
+    ctx: GuildResources,
+    resource: TeamResource,
+    id: string
+  ) {
+    const known =
+      resource === "role" ? ctx.roles.has(id) : ctx.channels.has(id);
     return known || this.refreshResource(ctx, resource, id);
   }
 
-  private async record(ctx: GuildResources, team: DiscordTeam, intent: ResourceIntent, id: string, owned: Map<string, number>) {
-    if (reservedResource(id) || owned.has(id)) throw new Error("Returned resource conflicts with existing ownership.");
+  private async record(
+    ctx: GuildResources,
+    team: DiscordTeam,
+    intent: ResourceIntent,
+    id: string,
+    owned: Map<string, number>
+  ) {
+    if (reservedResource(id) || owned.has(id))
+      throw new Error("Returned resource conflicts with existing ownership.");
     // Commit returned IDs before any further Discord request, even if event ended.
     await this.state.record(team, intent, id);
     owned.set(id, 1);
     // The ID is durable now. A failed lookup is not an uncertain creation.
-    try { await this.refreshResource(ctx, intent.resource, id); }
-    catch { /* Next pass verifies the persisted resource. */ }
+    try {
+      await this.refreshResource(ctx, intent.resource, id);
+    } catch {
+      /* Next pass verifies the persisted resource. */
+    }
   }
 
-  private async recover(ctx: GuildResources, team: DiscordTeam, intent: ResourceIntent, owned: Map<string, number>) {
+  private async recover(
+    ctx: GuildResources,
+    team: DiscordTeam,
+    intent: ResourceIntent,
+    owned: Map<string, number>
+  ) {
     const evidence = await findOperationEvidence(ctx, team.id, intent);
     if (evidence.length !== 1) return false;
     const id = evidence[0];
-    if (!await this.verifyEvidenceResource(ctx, intent, id)) return false;
+    if (!(await this.verifyEvidenceResource(ctx, intent, id))) return false;
     await this.record(ctx, team, intent, id, owned);
     return true;
   }
 
-  private async verifyEvidenceResource(ctx: GuildResources, intent: ResourceIntent, id: string) {
+  private async verifyEvidenceResource(
+    ctx: GuildResources,
+    intent: ResourceIntent,
+    id: string
+  ) {
     // An audit-proven resource may already have been deleted. If still present,
     // validate its actual guild/type; a transport error must not imply absence.
-    if (!await this.resourceExists(ctx, intent.resource, id)) return true;
-    if (intent.resource === "role") return ctx.roles.get(id)?.guild.id === ctx.guild.id;
+    if (!(await this.resourceExists(ctx, intent.resource, id))) return true;
+    if (intent.resource === "role")
+      return ctx.roles.get(id)?.guild.id === ctx.guild.id;
     const channel = ctx.channels.get(id);
-    return channel?.guild.id === ctx.guild.id && channel.type === channelType(intent.resource);
+    return (
+      channel?.guild.id === ctx.guild.id &&
+      channel.type === channelType(intent.resource)
+    );
   }
 
-  private async createResource(ctx: GuildResources, team: DiscordTeam, resource: TeamResource, owned: Map<string, number>, failures: EventTeamSyncFailure[]) {
-    if (!ctx.category || ctx.category.id !== ConfigManager.getConfig().channels.eventCategory || !ctx.organiser || !validOrganiser(ctx, owned) ||
-        !ctx.bot.permissions.has(requiredPermissions) ||
-        !ctx.category.permissionsFor(ctx.bot)?.has(requiredPermissions)) {
-      failures.push(failure("PREFLIGHT_CHANGED", "Resource preflight is no longer valid. Retry before creating resources.", team, resource));
+  private async createResource(
+    ctx: GuildResources,
+    team: DiscordTeam,
+    resource: TeamResource,
+    owned: Map<string, number>,
+    failures: EventTeamSyncFailure[]
+  ) {
+    if (
+      !ctx.category ||
+      ctx.category.id !== ConfigManager.getConfig().channels.eventCategory ||
+      !ctx.organiser ||
+      !validOrganiser(ctx, owned) ||
+      !ctx.bot.permissions.has(requiredPermissions) ||
+      !ctx.category.permissionsFor(ctx.bot)?.has(requiredPermissions)
+    ) {
+      failures.push(
+        failure(
+          "PREFLIGHT_CHANGED",
+          "Resource preflight is no longer valid. Retry before creating resources.",
+          team,
+          resource
+        )
+      );
       return false;
     }
     if (resource !== "role") {
       const role = team.discordRoleId && ctx.roles.get(team.discordRoleId);
       if (!role || !validRole(ctx, team, role, owned)) {
-        failures.push(failure("UNSAFE_ROLE", "Verify the owned team role before creating channels.", team, resource));
+        failures.push(
+          failure(
+            "UNSAFE_ROLE",
+            "Verify the owned team role before creating channels.",
+            team,
+            resource
+          )
+        );
         return false;
       }
     }
@@ -157,18 +295,35 @@ export class EventTeamDiscordSync {
     let id: string;
     try {
       id = await this.create({
-        guild: ctx.guild, resource, name: resourceName(resource, intent.name),
+        guild: ctx.guild,
+        resource,
+        name: resourceName(resource, intent.name),
         reason: operationReason(team.id, intent),
-        ...(resource !== "role" ? {
-          parentId: ctx.category!.id,
-          overwrites: eventTeamOverwrites(ctx.guild.id, team.discordRoleId!, ctx.organiser!.id, ctx.bot.id, resource),
-        } : {}),
+        ...(resource !== "role"
+          ? {
+              parentId: ctx.category!.id,
+              overwrites: eventTeamOverwrites(
+                ctx.guild.id,
+                team.discordRoleId!,
+                ctx.organiser!.id,
+                ctx.bot.id,
+                resource
+              ),
+            }
+          : {}),
       });
     } catch (error) {
       if (definitiveCreateFailure(error)) {
         try {
           await this.state.clearIntent(team, intent);
-          failures.push(failure("CREATE_REJECTED", `Discord rejected resource creation (code ${discordErrorCode(error)}). Check permissions and limits.`, team, resource));
+          failures.push(
+            failure(
+              "CREATE_REJECTED",
+              `Discord rejected resource creation (code ${discordErrorCode(error)}). Check permissions and limits.`,
+              team,
+              resource
+            )
+          );
         } catch {
           failures.push(uncertain(team, intent));
         }
@@ -178,85 +333,159 @@ export class EventTeamDiscordSync {
     try {
       await this.record(ctx, team, intent, id, owned);
     } catch {
-      failures.push(failure("CHECKPOINT_RECORD_PENDING", "Discord returned a resource ID but its ownership checkpoint could not be confirmed. Reconcile before any further creation.", team, resource, intent.token));
+      failures.push(
+        failure(
+          "CHECKPOINT_RECORD_PENDING",
+          "Discord returned a resource ID but its ownership checkpoint could not be confirmed. Reconcile before any further creation.",
+          team,
+          resource,
+          intent.token
+        )
+      );
       return false;
     }
     return true;
   }
 
-  private async cleanup(ctx: GuildResources, team: DiscordTeam, owned: Map<string, number>, failures: EventTeamSyncFailure[]) {
+  private async cleanup(
+    ctx: GuildResources,
+    team: DiscordTeam,
+    owned: Map<string, number>,
+    failures: EventTeamSyncFailure[]
+  ) {
     for (const resource of ["text", "voice", "role"] as const) {
       const id = team[resourceFields[resource]];
       if (!id) continue;
       try {
-        if (!safeOwnership(id, owned)) throw new Error("Conflicting or reserved resource ownership.");
+        if (!safeOwnership(id, owned))
+          throw new Error("Conflicting or reserved resource ownership.");
         await this.resourceExists(ctx, resource, id);
         if (resource === "role") {
           const role = ctx.roles.get(id);
           if (role) {
-            if (role.guild.id !== ctx.guild.id || role.id === ctx.guild.id || role.managed ||
-                !ctx.bot.permissions.has(P.ManageRoles) || ctx.bot.roles.highest.comparePositionTo(role) <= 0)
+            if (
+              role.guild.id !== ctx.guild.id ||
+              role.id === ctx.guild.id ||
+              role.managed ||
+              !ctx.bot.permissions.has(P.ManageRoles) ||
+              ctx.bot.roles.highest.comparePositionTo(role) <= 0
+            )
               throw new Error("Cannot delete owned role.");
-            try { await role.delete(`Event team cleanup: ${team.id}`); }
-            catch (error) { if (discordErrorCode(error) !== 10011) throw error; }
+            try {
+              await role.delete(`Event team cleanup: ${team.id}`);
+            } catch (error) {
+              if (discordErrorCode(error) !== 10011) throw error;
+            }
           }
           ctx.roles.delete(id);
         } else {
           const channel = ctx.channels.get(id);
           if (channel) {
-            if (!validChannel(ctx, resource, channel, owned)) throw new Error("Cannot delete non-team channel.");
-            try { await channel.delete(`Event team cleanup: ${team.id}`); }
-            catch (error) { if (discordErrorCode(error) !== 10003) throw error; }
+            if (!validChannel(ctx, resource, channel, owned))
+              throw new Error("Cannot delete non-team channel.");
+            try {
+              await channel.delete(`Event team cleanup: ${team.id}`);
+            } catch (error) {
+              if (discordErrorCode(error) !== 10003) throw error;
+            }
           }
           ctx.channels.delete(id);
         }
         await this.state.clearResource(team, resource, id);
         owned.delete(id);
       } catch {
-        failures.push(failure("CLEANUP_PENDING", "Could not delete or acknowledge the owned Discord resource. Cleanup will retry.", team, resource));
+        failures.push(
+          failure(
+            "CLEANUP_PENDING",
+            "Could not delete or acknowledge the owned Discord resource. Cleanup will retry.",
+            team,
+            resource
+          )
+        );
       }
     }
   }
 
-  private async ensureKnown(ctx: GuildResources, team: DiscordTeam, resource: TeamResource, owned: Map<string, number>) {
+  private async ensureKnown(
+    ctx: GuildResources,
+    team: DiscordTeam,
+    resource: TeamResource,
+    owned: Map<string, number>
+  ) {
     const id = team[resourceFields[resource]];
-    if (!id || !safeOwnership(id, owned)) throw new Error("Resource ownership is invalid.");
+    if (!id || !safeOwnership(id, owned))
+      throw new Error("Resource ownership is invalid.");
     const previous = parseCheckpoint(team.resourceOperation).names[resource];
     const renamed = previous !== undefined && previous !== team.name;
     if (resource === "role") {
       const role = ctx.roles.get(id);
-      if (!role || !validRole(ctx, team, role, owned)) throw new Error("Owned role is not safe to assign.");
-      if (renamed) await role.setName(resourceName(resource, team.name), `Event team rename: ${team.id}`);
+      if (!role || !validRole(ctx, team, role, owned))
+        throw new Error("Owned role is not safe to assign.");
+      if (renamed)
+        await role.setName(
+          resourceName(resource, team.name),
+          `Event team rename: ${team.id}`
+        );
     } else {
       const channel = ctx.channels.get(id);
-      if (!channel || !validChannel(ctx, resource, channel, owned) ||
-          (channel.type !== ChannelType.GuildText && channel.type !== ChannelType.GuildVoice) ||
-          !ctx.category || ctx.category.id !== ConfigManager.getConfig().channels.eventCategory || !ctx.organiser || !validOrganiser(ctx, owned) || !team.discordRoleId ||
-          !ctx.bot.permissions.has(requiredPermissions) ||
-          !ctx.category.permissionsFor(ctx.bot)?.has(requiredPermissions) ||
-          !channel.permissionsFor(ctx.bot)?.has(management))
+      if (
+        !channel ||
+        !validChannel(ctx, resource, channel, owned) ||
+        (channel.type !== ChannelType.GuildText &&
+          channel.type !== ChannelType.GuildVoice) ||
+        !ctx.category ||
+        ctx.category.id !== ConfigManager.getConfig().channels.eventCategory ||
+        !ctx.organiser ||
+        !validOrganiser(ctx, owned) ||
+        !team.discordRoleId ||
+        !ctx.bot.permissions.has(requiredPermissions) ||
+        !ctx.category.permissionsFor(ctx.bot)?.has(requiredPermissions) ||
+        !channel.permissionsFor(ctx.bot)?.has(management)
+      )
         throw new Error("Cannot verify or manage owned channel.");
-      const desired = eventTeamOverwrites(ctx.guild.id, team.discordRoleId, ctx.organiser.id, ctx.bot.id, resource);
+      const desired = eventTeamOverwrites(
+        ctx.guild.id,
+        team.discordRoleId,
+        ctx.organiser.id,
+        ctx.bot.id,
+        resource
+      );
       const permissionsChanged = !sameOverwrites(channel, desired);
       const parentChanged = channel.parentId !== ctx.category.id;
       if (permissionsChanged || parentChanged || renamed) {
         await channel.edit({
-          ...(permissionsChanged || parentChanged ? { permissionOverwrites: desired } : {}),
-          ...(parentChanged ? { parent: ctx.category.id, lockPermissions: false } : {}),
+          ...(permissionsChanged || parentChanged
+            ? { permissionOverwrites: desired }
+            : {}),
+          ...(parentChanged
+            ? { parent: ctx.category.id, lockPermissions: false }
+            : {}),
           ...(renamed ? { name: resourceName(resource, team.name) } : {}),
           reason: `Event team reconciliation: ${team.id}`,
         });
       }
     }
-    if (previous !== team.name) await this.state.recordName(team, resource, id, team.name);
+    if (previous !== team.name)
+      await this.state.recordName(team, resource, id, team.name);
   }
 
-  private async syncTeam(ctx: GuildResources, initial: DiscordTeam, currentEventId: string | null | undefined,
-    owned: Map<string, number>, canCreate: boolean, failures: EventTeamSyncFailure[]): Promise<EventTeamResourceReadiness> {
+  private async syncTeam(
+    ctx: GuildResources,
+    initial: DiscordTeam,
+    currentEventId: string | null | undefined,
+    owned: Map<string, number>,
+    canCreate: boolean,
+    failures: EventTeamSyncFailure[]
+  ): Promise<EventTeamResourceReadiness> {
     let team = initial;
     let desired = desiredTeam(team, currentEventId);
     const result: EventTeamResourceReadiness = {
-      teamId: team.id, eventId: team.eventId, desired, roleReady: false, textReady: false, voiceReady: false,
+      teamId: team.id,
+      eventId: team.eventId,
+      desired,
+      roleReady: false,
+      textReady: false,
+      voiceReady: false,
     };
     const reload = async () => {
       const current = await this.state.get(ctx.guild.id, team.id);
@@ -270,8 +499,11 @@ export class EventTeamDiscordSync {
       if (checkpoint.pending) {
         const intent = checkpoint.pending;
         try {
-          if (!await this.recover(ctx, team, intent, owned)) failures.push(uncertain(team, intent));
-        } catch { failures.push(uncertain(team, intent)); }
+          if (!(await this.recover(ctx, team, intent, owned)))
+            failures.push(uncertain(team, intent));
+        } catch {
+          failures.push(uncertain(team, intent));
+        }
         await reload();
         checkpoint = parseCheckpoint(team.resourceOperation);
       }
@@ -292,36 +524,73 @@ export class EventTeamDiscordSync {
         if (resource !== "role" && result.desired !== "confirmed") continue;
         const id = team[resourceFields[resource]];
         if (id && !safeOwnership(id, owned)) {
-          failures.push(failure("UNSAFE_OWNERSHIP", "Resource conflicts with configured or other team resources.", team, resource, undefined, false));
+          failures.push(
+            failure(
+              "UNSAFE_OWNERSHIP",
+              "Resource conflicts with configured or other team resources.",
+              team,
+              resource,
+              undefined,
+              false
+            )
+          );
           continue;
         }
-        const exists = id && await this.resourceExists(ctx, resource, id);
+        const exists = id && (await this.resourceExists(ctx, resource, id));
         if (id && !exists) {
           await this.state.clearResource(team, resource, id);
           owned.delete(id);
           await reload();
         }
         if (!team[resourceFields[resource]]) {
-          if (parseCheckpoint(team.resourceOperation).pending || !canCreate ||
-              (result.desired !== "confirmed" && result.desired !== "draft") ||
-              (resource !== "role" && !result.roleReady)) continue;
-          if (!await this.createResource(ctx, team, resource, owned, failures)) continue;
+          if (
+            parseCheckpoint(team.resourceOperation).pending ||
+            !canCreate ||
+            (result.desired !== "confirmed" && result.desired !== "draft") ||
+            (resource !== "role" && !result.roleReady)
+          )
+            continue;
+          if (
+            !(await this.createResource(ctx, team, resource, owned, failures))
+          )
+            continue;
           await reload();
         }
-        if (desiredTeam(team, await this.state.current(ctx.guild.id)) === "cleanup") {
+        if (
+          desiredTeam(team, await this.state.current(ctx.guild.id)) ===
+          "cleanup"
+        ) {
           await this.cleanup(ctx, team, owned, failures);
           result.desired = "cleanup";
           result.roleReady = result.textReady = result.voiceReady = false;
           return result;
         }
-        if (resource !== "role" && (result.desired !== "confirmed" || !result.roleReady)) continue;
+        if (
+          resource !== "role" &&
+          (result.desired !== "confirmed" || !result.roleReady)
+        )
+          continue;
         try {
           await this.ensureKnown(ctx, team, resource, owned);
-          if (resource === "role") { result.roleReady = true; result.roleId = team.discordRoleId!; }
-          else if (resource === "text") { result.textReady = true; result.textChannelId = team.discordTextChannelId!; }
-          else { result.voiceReady = true; result.voiceChannelId = team.discordVoiceChannelId!; }
+          if (resource === "role") {
+            result.roleReady = true;
+            result.roleId = team.discordRoleId!;
+          } else if (resource === "text") {
+            result.textReady = true;
+            result.textChannelId = team.discordTextChannelId!;
+          } else {
+            result.voiceReady = true;
+            result.voiceChannelId = team.discordVoiceChannelId!;
+          }
         } catch {
-          failures.push(failure("RESOURCE_NOT_READY", "Owned resource cannot be safely verified or updated. Check role permissions, hierarchy and channel access.", team, resource));
+          failures.push(
+            failure(
+              "RESOURCE_NOT_READY",
+              "Owned resource cannot be safely verified or updated. Check role permissions, hierarchy and channel access.",
+              team,
+              resource
+            )
+          );
         }
       }
       await reload();
@@ -330,16 +599,35 @@ export class EventTeamDiscordSync {
         result.roleReady = result.textReady = result.voiceReady = false;
       }
     } catch {
-      failures.push(failure("TEAM_SYNC_PENDING", "Could not reconcile event team resource state; investigate checkpoint or retry.", team));
+      failures.push(
+        failure(
+          "TEAM_SYNC_PENDING",
+          "Could not reconcile event team resource state; investigate checkpoint or retry.",
+          team
+        )
+      );
     }
     return result;
   }
 
-  async sync(client: Client, guildId: string, eventId?: string): Promise<EventTeamSyncResult> {
-    const result: EventTeamSyncResult = { eventId, databaseConfirmed: null, complete: false,
-      teams: [], pendingMemberships: null, failures: [], uncertainOperations: [] };
+  async sync(
+    client: Client,
+    guildId: string,
+    eventId?: string
+  ): Promise<EventTeamSyncResult> {
+    const result: EventTeamSyncResult = {
+      eventId,
+      databaseConfirmed: null,
+      complete: false,
+      teams: [],
+      pendingMemberships: null,
+      failures: [],
+      uncertainOperations: [],
+    };
     if (guildBusy.has(guildId)) {
-      result.failures.push(failure("SYNC_BUSY", "Event team sync already running; retry shortly."));
+      result.failures.push(
+        failure("SYNC_BUSY", "Event team sync already running; retry shortly.")
+      );
       return result;
     }
     guildBusy.add(guildId);
@@ -354,7 +642,10 @@ export class EventTeamDiscordSync {
       const targetId = eventId ?? current ?? undefined;
       result.eventId = targetId;
       if (targetId) {
-        const event = await this.db.standaloneEvent.findFirst({ where: { id: targetId, guildId }, select: { teamsConfirmedAt: true } });
+        const event = await this.db.standaloneEvent.findFirst({
+          where: { id: targetId, guildId },
+          select: { teamsConfirmedAt: true },
+        });
         if (!event) throw new Error("Event not found.");
         result.databaseConfirmed = !!event.teamsConfirmedAt;
       }
@@ -365,66 +656,141 @@ export class EventTeamDiscordSync {
       }
       const relevant = initial.filter((team) => {
         const desired = desiredTeam(team, current);
-        return desired === "confirmed" || desired === "draft" ||
-          unresolvedCheckpoint(team) || teamResources.some((resource) => !!team[resourceFields[resource]]);
+        return (
+          desired === "confirmed" ||
+          desired === "draft" ||
+          unresolvedCheckpoint(team) ||
+          teamResources.some((resource) => !!team[resourceFields[resource]])
+        );
       });
       if (!relevant.length) {
         // No owned or uncertain role exists. A later creation/confirmation
         // queues a fresh token; only acknowledge the versions read here.
-        const where = { event: { guildId }, teamRoleSyncToken: { not: null, isSet: true } } as const;
-        const pending = await this.db.eventSignup.findMany({ where, select: { id: true, teamRoleSyncToken: true } });
+        const where = {
+          event: { guildId },
+          teamRoleSyncToken: { not: null, isSet: true },
+        } as const;
+        const pending = await this.db.eventSignup.findMany({
+          where,
+          select: { id: true, teamRoleSyncToken: true },
+        });
         const fresh = await this.state.list(guildId);
         const freshCurrent = await this.state.current(guildId);
-        if (fresh.some((team) => {
-          const desired = desiredTeam(team, freshCurrent);
-          return desired === "confirmed" || desired === "draft" || unresolvedCheckpoint(team) ||
-            teamResources.some((resource) => !!team[resourceFields[resource]]);
-        })) {
-          result.failures.push(failure("STATE_CHANGED", "Event team state changed during reconciliation; retry."));
-          result.pendingMemberships = await this.db.eventSignup.count({ where });
+        if (
+          fresh.some((team) => {
+            const desired = desiredTeam(team, freshCurrent);
+            return (
+              desired === "confirmed" ||
+              desired === "draft" ||
+              unresolvedCheckpoint(team) ||
+              teamResources.some((resource) => !!team[resourceFields[resource]])
+            );
+          })
+        ) {
+          result.failures.push(
+            failure(
+              "STATE_CHANGED",
+              "Event team state changed during reconciliation; retry."
+            )
+          );
+          result.pendingMemberships = await this.db.eventSignup.count({
+            where,
+          });
           return result;
         }
-        if (pending.length) await this.db.eventSignup.updateMany({
-          where: { OR: pending.map((row) => ({ id: row.id, teamRoleSyncToken: row.teamRoleSyncToken })) },
-          data: { teamRoleSyncToken: null },
-        });
+        if (pending.length)
+          await this.db.eventSignup.updateMany({
+            where: {
+              OR: pending.map((row) => ({
+                id: row.id,
+                teamRoleSyncToken: row.teamRoleSyncToken,
+              })),
+            },
+            data: { teamRoleSyncToken: null },
+          });
         result.pendingMemberships = await this.db.eventSignup.count({ where });
         result.complete = result.pendingMemberships === 0;
         return result;
       }
       const ctx = await this.guildResources(client, guildId);
       const owned = ownedIds(initial);
-      const live = initial.filter((team) => team.eventId === current && !team.deletedAt &&
-        ["confirmed", "draft"].includes(desiredTeam(team, current)));
+      const live = initial.filter(
+        (team) =>
+          team.eventId === current &&
+          !team.deletedAt &&
+          ["confirmed", "draft"].includes(desiredTeam(team, current))
+      );
       const preflight = evaluateEventTeamPreflight(ctx, live, initial);
-      const globalFailures = preflight.failures.filter((issue) => !issue.teamId);
+      const globalFailures = preflight.failures.filter(
+        (issue) => !issue.teamId
+      );
       result.failures.push(...globalFailures);
       for (const team of relevant) {
-        const teamIssues = preflight.failures.filter((issue) => issue.teamId === team.id &&
-          issue.code !== "UNCERTAIN_CREATION");
+        const teamIssues = preflight.failures.filter(
+          (issue) =>
+            issue.teamId === team.id && issue.code !== "UNCERTAIN_CREATION"
+        );
         result.failures.push(...teamIssues);
-        const readiness = await this.syncTeam(ctx, team, current, owned,
-          live.some((entry) => entry.id === team.id) && !globalFailures.length && !teamIssues.length, result.failures);
+        const readiness = await this.syncTeam(
+          ctx,
+          team,
+          current,
+          owned,
+          live.some((entry) => entry.id === team.id) &&
+            !globalFailures.length &&
+            !teamIssues.length,
+          result.failures
+        );
         result.teams.push(readiness);
       }
       const updated = await this.state.list(guildId);
-      const ready = new Set(updated.flatMap((team) => {
-        const row = result.teams.find((entry) => entry.teamId === team.id);
-        return row?.desired === "confirmed" && row.roleReady && row.textReady && row.voiceReady &&
-          team.discordRoleId && row.roleId === team.discordRoleId &&
-          row.textChannelId === team.discordTextChannelId && row.voiceChannelId === team.discordVoiceChannelId
-          ? [team.discordRoleId] : [];
-      }));
-      result.pendingMemberships = await syncEventTeamMemberships(this.db, this.state, ctx, updated, ready, result.failures);
+      const ready = new Set(
+        updated.flatMap((team) => {
+          const row = result.teams.find((entry) => entry.teamId === team.id);
+          return row?.desired === "confirmed" &&
+            row.roleReady &&
+            row.textReady &&
+            row.voiceReady &&
+            team.discordRoleId &&
+            row.roleId === team.discordRoleId &&
+            row.textChannelId === team.discordTextChannelId &&
+            row.voiceChannelId === team.discordVoiceChannelId
+            ? [team.discordRoleId]
+            : [];
+        })
+      );
+      result.pendingMemberships = await syncEventTeamMemberships(
+        this.db,
+        this.state,
+        ctx,
+        updated,
+        ready,
+        result.failures
+      );
       // Checkpoint state is authoritative even if an exception occurred after writing it.
       for (const team of updated) {
         try {
           const pending = parseCheckpoint(team.resourceOperation).pending;
-          if (pending) result.uncertainOperations.push(uncertain(team, pending));
-        } catch { result.uncertainOperations.push(failure("INVALID_CHECKPOINT", "Unrecognised resource checkpoint; investigate.", team, undefined, undefined, false)); }
+          if (pending)
+            result.uncertainOperations.push(uncertain(team, pending));
+        } catch {
+          result.uncertainOperations.push(
+            failure(
+              "INVALID_CHECKPOINT",
+              "Unrecognised resource checkpoint; investigate.",
+              team,
+              undefined,
+              undefined,
+              false
+            )
+          );
+        }
       }
       if (targetId) {
-        const event = await this.db.standaloneEvent.findFirst({ where: { id: targetId, guildId }, select: { teamsConfirmedAt: true } });
+        const event = await this.db.standaloneEvent.findFirst({
+          where: { id: targetId, guildId },
+          select: { teamsConfirmedAt: true },
+        });
         result.databaseConfirmed = !!event?.teamsConfirmedAt;
       }
       const finalTeams = await this.state.list(guildId);
@@ -432,84 +798,204 @@ export class EventTeamDiscordSync {
       const resourcesReady = finalTeams.every((team) => {
         const desired = desiredTeam(team, finalCurrent);
         if (unresolvedCheckpoint(team)) return false;
-        if (desired === "cleanup") return teamResources.every((resource) => !team[resourceFields[resource]]);
+        if (desired === "cleanup")
+          return teamResources.every(
+            (resource) => !team[resourceFields[resource]]
+          );
         const row = result.teams.find((entry) => entry.teamId === team.id);
-        if (desired === "confirmed") return !!row && row.desired === desired && row.roleReady && row.textReady && row.voiceReady &&
-          row.roleId === team.discordRoleId && row.textChannelId === team.discordTextChannelId && row.voiceChannelId === team.discordVoiceChannelId;
-        if (desired === "draft") return !!row && row.desired === desired && row.roleReady && row.roleId === team.discordRoleId;
+        if (desired === "confirmed")
+          return (
+            !!row &&
+            row.desired === desired &&
+            row.roleReady &&
+            row.textReady &&
+            row.voiceReady &&
+            row.roleId === team.discordRoleId &&
+            row.textChannelId === team.discordTextChannelId &&
+            row.voiceChannelId === team.discordVoiceChannelId
+          );
+        if (desired === "draft")
+          return (
+            !!row &&
+            row.desired === desired &&
+            row.roleReady &&
+            row.roleId === team.discordRoleId
+          );
         return true;
       });
-      if (!resourcesReady && !result.failures.length && !result.uncertainOperations.length)
-        result.failures.push(failure("STATE_CHANGED", "Event team resources are not yet fully reconciled; retry."));
-      result.complete = resourcesReady && !result.failures.length && !result.uncertainOperations.length && result.pendingMemberships === 0;
+      if (
+        !resourcesReady &&
+        !result.failures.length &&
+        !result.uncertainOperations.length
+      )
+        result.failures.push(
+          failure(
+            "STATE_CHANGED",
+            "Event team resources are not yet fully reconciled; retry."
+          )
+        );
+      result.complete =
+        resourcesReady &&
+        !result.failures.length &&
+        !result.uncertainOperations.length &&
+        result.pendingMemberships === 0;
     } catch {
-      result.failures.push(failure("SYNC_FAILED", "Could not verify event team reconciliation; retry."));
+      result.failures.push(
+        failure(
+          "SYNC_FAILED",
+          "Could not verify event team reconciliation; retry."
+        )
+      );
     } finally {
       guildBusy.delete(guildId);
     }
     return result;
   }
 
-  async ensureDraftRoles(client: Client, guildId: string, eventId: string): Promise<EventTeamSyncResult> {
+  async ensureDraftRoles(
+    client: Client,
+    guildId: string,
+    eventId: string
+  ): Promise<EventTeamSyncResult> {
     // Only a durably started draft makes new roles desired. A call before
     // start/cancel must not be reported as a successful draft provisioning.
     try {
       const event = await this.db.standaloneEvent.findFirst({
         where: { id: eventId, guildId },
-        select: { state: true, teamsConfirmedAt: true, draft: { select: { status: true } } },
+        select: {
+          state: true,
+          teamsConfirmedAt: true,
+          draft: { select: { status: true } },
+        },
       });
-      if (event && activeState(event.state) && !event.teamsConfirmedAt &&
-          isUnfinishedEventDraft(event.draft?.status)) return this.sync(client, guildId, eventId);
-      return { eventId, databaseConfirmed: event ? !!event.teamsConfirmedAt : null, complete: false, teams: [],
-        pendingMemberships: null, failures: [failure("DRAFT_NOT_ACTIVE", "Start the event draft before provisioning its roles.")], uncertainOperations: [] };
+      if (
+        event &&
+        activeState(event.state) &&
+        !event.teamsConfirmedAt &&
+        isUnfinishedEventDraft(event.draft?.status)
+      )
+        return this.sync(client, guildId, eventId);
+      return {
+        eventId,
+        databaseConfirmed: event ? !!event.teamsConfirmedAt : null,
+        complete: false,
+        teams: [],
+        pendingMemberships: null,
+        failures: [
+          failure(
+            "DRAFT_NOT_ACTIVE",
+            "Start the event draft before provisioning its roles."
+          ),
+        ],
+        uncertainOperations: [],
+      };
     } catch {
-      return { eventId, databaseConfirmed: null, complete: false, teams: [],
-        pendingMemberships: null, failures: [failure("DRAFT_STATE_UNKNOWN", "Could not verify the persisted event draft.")], uncertainOperations: [] };
+      return {
+        eventId,
+        databaseConfirmed: null,
+        complete: false,
+        teams: [],
+        pendingMemberships: null,
+        failures: [
+          failure(
+            "DRAFT_STATE_UNKNOWN",
+            "Could not verify the persisted event draft."
+          ),
+        ],
+        uncertainOperations: [],
+      };
     }
   }
 
-  async repair(client: Client, guildId: string, eventId: string, teamId: string, repair: EventTeamRepair) {
-    if (guildBusy.has(guildId)) throw new Error("Sync in progress; investigate after it settles.");
+  async repair(
+    client: Client,
+    guildId: string,
+    eventId: string,
+    teamId: string,
+    repair: EventTeamRepair
+  ) {
+    if (guildBusy.has(guildId))
+      throw new Error("Sync in progress; investigate after it settles.");
     guildBusy.add(guildId);
     try {
       const team = await this.state.get(guildId, teamId);
-      if (!team || team.eventId !== eventId) throw new Error("Team not found in this event.");
+      if (!team || team.eventId !== eventId)
+        throw new Error("Team not found in this event.");
       const pending = parseCheckpoint(team.resourceOperation).pending;
-      if (!pending || pending.token !== repair.token) throw new Error("Stale resource operation.");
+      if (!pending || pending.token !== repair.token)
+        throw new Error("Stale resource operation.");
       const ctx = await this.guildResources(client, guildId);
       // An unavailable audit log is not evidence that creation did not occur.
       if (!ctx.bot.permissions.has(P.ViewAuditLog))
-        throw new Error("View Audit Log is required to investigate uncertain event team creation.");
+        throw new Error(
+          "View Audit Log is required to investigate uncertain event team creation."
+        );
       const evidence = await findOperationEvidence(ctx, team.id, pending);
       if (repair.action === "recover") {
-        if (evidence.length !== 1 || evidence[0] !== repair.resourceId ||
-            !await this.verifyEvidenceResource(ctx, pending, repair.resourceId))
-          throw new Error("No unique exact audit-log evidence for that resource.");
-        await this.record(ctx, team, pending, repair.resourceId, ownedIds(await this.state.list(guildId)));
+        if (
+          evidence.length !== 1 ||
+          evidence[0] !== repair.resourceId ||
+          !(await this.verifyEvidenceResource(ctx, pending, repair.resourceId))
+        )
+          throw new Error(
+            "No unique exact audit-log evidence for that resource."
+          );
+        await this.record(
+          ctx,
+          team,
+          pending,
+          repair.resourceId,
+          ownedIds(await this.state.list(guildId))
+        );
       } else {
         if (repair.investigated !== true || evidence.length)
-          throw new Error("Investigate the exact operation before authorising retry; audit evidence must be resolved first.");
+          throw new Error(
+            "Investigate the exact operation before authorising retry; audit evidence must be resolved first."
+          );
         await this.state.clearIntent(team, pending);
       }
-    } finally { guildBusy.delete(guildId); }
+    } finally {
+      guildBusy.delete(guildId);
+    }
     return this.sync(client, guildId, eventId);
   }
 }
 
 export const eventTeamDiscordSync = new EventTeamDiscordSync();
-export const preflightEventTeams = (client: Client, guildId: string, eventId: string) =>
-  eventTeamDiscordSync.preflight(client, guildId, eventId);
-export const ensureDraftRoles = (client: Client, guildId: string, eventId: string) =>
-  eventTeamDiscordSync.ensureDraftRoles(client, guildId, eventId);
-export const syncEventTeams = (client: Client, guildId: string, eventId?: string) =>
-  eventTeamDiscordSync.sync(client, guildId, eventId);
-export const repairEventTeamResource = (client: Client, guildId: string, eventId: string, teamId: string, repair: EventTeamRepair) =>
-  eventTeamDiscordSync.repair(client, guildId, eventId, teamId, repair);
+export const preflightEventTeams = (
+  client: Client,
+  guildId: string,
+  eventId: string
+) => eventTeamDiscordSync.preflight(client, guildId, eventId);
+export const ensureDraftRoles = (
+  client: Client,
+  guildId: string,
+  eventId: string
+) => eventTeamDiscordSync.ensureDraftRoles(client, guildId, eventId);
+export const syncEventTeams = (
+  client: Client,
+  guildId: string,
+  eventId?: string
+) => eventTeamDiscordSync.sync(client, guildId, eventId);
+export const repairEventTeamResource = (
+  client: Client,
+  guildId: string,
+  eventId: string,
+  teamId: string,
+  repair: EventTeamRepair
+) => eventTeamDiscordSync.repair(client, guildId, eventId, teamId, repair);
 
 /** Rejoin work is independent of the optional participant role. */
-export async function queueReturningEventTeamMember(guildId: string, userId: string) {
+export async function queueReturningEventTeamMember(
+  guildId: string,
+  userId: string
+) {
   await prismaClient.eventSignup.updateMany({
-    where: { discordUserId: userId, event: { guildId }, teamMemberships: { some: {} } },
+    where: {
+      discordUserId: userId,
+      event: { guildId },
+      teamMemberships: { some: {} },
+    },
     data: { teamRoleSyncToken: randomUUID() },
   });
 }

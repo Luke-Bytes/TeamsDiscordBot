@@ -32,7 +32,9 @@ function comparableEmbed(embed: APIEmbed): string {
     image: embed.image?.url,
     thumbnail: embed.thumbnail?.url,
     fields: (embed.fields ?? []).map(({ name, value, inline }) => ({
-      name, value, inline: inline ?? false,
+      name,
+      value,
+      inline: inline ?? false,
     })),
   });
 }
@@ -71,10 +73,17 @@ class GameFeed {
               try {
                 if (feed.published === content) {
                   // Verify existence and content even when the local cache is stale.
-                  const message = await channel.messages.fetch({ message: feed.id, force: true });
+                  const message = await channel.messages.fetch({
+                    message: feed.id,
+                    force: true,
+                  });
                   if (!isActive()) continue;
-                  if (message.embeds.length === 1 &&
-                      comparableEmbed(message.embeds[0].toJSON()) === comparableEmbed(payload)) continue;
+                  if (
+                    message.embeds.length === 1 &&
+                    comparableEmbed(message.embeds[0].toJSON()) ===
+                      comparableEmbed(payload)
+                  )
+                    continue;
                 }
                 // Editing by ID verifies existence without a preceding GET
                 // when our generated content changed.
@@ -95,13 +104,21 @@ class GameFeed {
               feed.published = content;
             } else {
               // Stop or removal occurred while Discord was sending.
-              await newMessage.delete().catch((error) =>
-                console.error("Failed to remove stopped game-feed message:", error)
-              );
+              await newMessage
+                .delete()
+                .catch((error) =>
+                  console.error(
+                    "Failed to remove stopped game-feed message:",
+                    error
+                  )
+                );
             }
           } catch (error) {
             // One unavailable message must not starve the other feed entries.
-            console.error(`Game-feed update failed channel=${channel.id} type=${feed.type}:`, error);
+            console.error(
+              `Game-feed update failed channel=${channel.id} type=${feed.type}:`,
+              error
+            );
           }
         }
       } finally {
@@ -115,7 +132,9 @@ class GameFeed {
       }
     };
     const run: FeedRun = {
-      interval: setInterval(() => { void update(); }, 20000),
+      interval: setInterval(() => {
+        void update();
+      }, 20000),
       update,
     };
     this.updateIntervals.set(channel.id, run);
@@ -144,10 +163,11 @@ class GameFeed {
   addFeedMessage(
     channel: TextChannel,
     type: string,
-    updateFn: () => Promise<EmbedBuilder>
+    updateFn: () => Promise<EmbedBuilder>,
+    id?: string
   ): void {
     const feedData = this.feedMessages.get(channel.id) || [];
-    feedData.push({ type, updateFn });
+    feedData.push({ type, updateFn, id });
     this.feedMessages.set(channel.id, feedData);
   }
 

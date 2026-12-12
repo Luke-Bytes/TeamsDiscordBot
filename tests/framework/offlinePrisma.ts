@@ -1,5 +1,11 @@
 import { prismaClient } from "../../src/database/prismaClient";
 import { recordTestFailure } from "./test";
+import { eventDraftService } from "../../src/logic/EventDraftService";
+
+// Match the ordinary-game offline baseline previously installed by the
+// event picking ownership test module. Draft tests explicitly override the
+// singleton or use isolated EventDraftService instances with database fixtures.
+eventDraftService.getActiveDraftByGuild = async () => null;
 
 // Conversational Navi tests without an identity fixture previously exercised
 // an unavailable database through an actual connection timeout. Model that

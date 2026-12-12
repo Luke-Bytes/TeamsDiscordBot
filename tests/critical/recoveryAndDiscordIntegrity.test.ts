@@ -5,7 +5,11 @@ import { MatchRecoveryGate } from "../../src/logic/MatchRecoveryGate";
 import { DiscordUtil } from "../../src/util/DiscordUtil";
 import { assignTeamVCAfterPicking } from "../../src/commands/GameCommand";
 import { ConfigManager } from "../../src/ConfigManager";
-import { FakeGuild, FakeGuildMember, FakeVoiceChannel } from "../framework/mocks";
+import {
+  FakeGuild,
+  FakeGuildMember,
+  FakeVoiceChannel,
+} from "../framework/mocks";
 import { TempVoiceChannelManager } from "../../src/logic/TempVoiceChannelManager";
 import { prismaClient } from "../../src/database/prismaClient";
 import { cleanUpAfterGame } from "../../src/logic/GameEndCleanUp";
@@ -16,12 +20,18 @@ import { gameFeed } from "../../src/logic/gameFeed/GameFeed";
 test("pending committed cleanup blocks new match announcement until explicitly inspected", async () => {
   try {
     await MatchRecoveryGate.inspectPending(async () => ["match-pending"]);
-    assert(MatchRecoveryGate.getBlockReason()?.includes("match-pending") === true,
-      "Durable pending match ID must block startup");
+    assert(
+      MatchRecoveryGate.getBlockReason()?.includes("match-pending") === true,
+      "Durable pending match ID must block startup"
+    );
     const game = GameInstance.getInstance();
     game.reset();
     let refused = false;
-    try { game.beginConfirmedAnnouncement(); } catch { refused = true; }
+    try {
+      game.beginConfirmedAnnouncement();
+    } catch {
+      refused = true;
+    }
     assert(refused, "Application logic must also refuse a new announcement");
   } finally {
     await MatchRecoveryGate.inspectPending(async () => []);
@@ -30,9 +40,13 @@ test("pending committed cleanup blocks new match announcement until explicitly i
 
 test("startup cleanup inspection is fail-closed when DB status is unknown", async () => {
   try {
-    await MatchRecoveryGate.inspectPending(async () => { throw new Error("database unavailable"); });
-    assert(MatchRecoveryGate.getBlockReason()?.includes("Cannot verify") === true,
-      "No successful read cannot be mistaken for no pending match");
+    await MatchRecoveryGate.inspectPending(async () => {
+      throw new Error("database unavailable");
+    });
+    assert(
+      MatchRecoveryGate.getBlockReason()?.includes("Cannot verify") === true,
+      "No successful read cannot be mistaken for no pending match"
+    );
   } finally {
     await MatchRecoveryGate.inspectPending(async () => []);
   }
@@ -40,11 +54,17 @@ test("startup cleanup inspection is fail-closed when DB status is unknown", asyn
 
 test("successfully inspected empty pending queue permits next lifecycle", async () => {
   await MatchRecoveryGate.inspectPending(async () => []);
-  assert(MatchRecoveryGate.getBlockReason() === null, "Empty result releases gate");
+  assert(
+    MatchRecoveryGate.getBlockReason() === null,
+    "Empty result releases gate"
+  );
   const game = GameInstance.getInstance();
   game.reset();
   game.beginConfirmedAnnouncement();
-  assert(game.gameId === game.getLifecycleToken(), "Match has stable new claim ID");
+  assert(
+    game.gameId === game.getLifecycleToken(),
+    "Match has stable new claim ID"
+  );
   game.reset();
 });
 
@@ -63,16 +83,33 @@ test("game voice startup reports partial move failure rather than claiming succe
   cache.set("blue", new FakeGuildMember("blue"));
   const original = DiscordUtil.moveToVC;
   const moved: string[] = [];
-  (DiscordUtil as any).moveToVC = async (_guild: any, _channel: any, _role: any, id: string) => {
-    if (id === "blue") throw Object.assign(new Error("Discord timeout after possible move"), { code: 504 });
+  (DiscordUtil as any).moveToVC = async (
+    _guild: any,
+    _channel: any,
+    _role: any,
+    id: string
+  ) => {
+    if (id === "blue")
+      throw Object.assign(new Error("Discord timeout after possible move"), {
+        code: 504,
+      });
     moved.push(id);
   };
   try {
     let error = "";
-    try { await assignTeamVCAfterPicking(guild, cache); }
-    catch (caught) { error = String(caught); }
-    assert(error.includes("incomplete"), "Partial/unknown voice status must fail the start");
-    assert(moved.includes("red"), "Fake demonstrates some other voice operations succeeded");
+    try {
+      await assignTeamVCAfterPicking(guild, cache);
+    } catch (caught) {
+      error = String(caught);
+    }
+    assert(
+      error.includes("incomplete"),
+      "Partial/unknown voice status must fail the start"
+    );
+    assert(
+      moved.includes("red"),
+      "Fake demonstrates some other voice operations succeeded"
+    );
   } finally {
     (DiscordUtil as any).moveToVC = original;
     game.reset();
@@ -83,33 +120,89 @@ test("role and voice cleanup report partial Discord failures without dropping re
   const guild = new FakeGuild() as any;
   const roleId = "team-role";
   let succeeded = 0;
-  const okMember = { id: "ok", roles: { remove: async () => { succeeded++; } } };
+  const okMember = {
+    id: "ok",
+    roles: {
+      remove: async () => {
+        succeeded++;
+      },
+    },
+  };
   const failMember = {
     id: "failed",
-    roles: { remove: async () => { throw Object.assign(new Error("No permissions"), { code: 50013 }); } },
+    roles: {
+      remove: async () => {
+        throw Object.assign(new Error("No permissions"), { code: 50013 });
+      },
+    },
   };
-  guild.roles.cache = new Map([[
-    roleId,
-    { id: roleId, name: "Team", members: new Map([["ok", okMember], ["failed", failMember]]) },
-  ]]);
+  guild.roles.cache = new Map([
+    [
+      roleId,
+      {
+        id: roleId,
+        name: "Team",
+        members: new Map([
+          ["ok", okMember],
+          ["failed", failMember],
+        ]),
+      },
+    ],
+  ]);
   let failed = false;
-  try { await DiscordUtil.batchRemoveRoleFromMembers(guild, roleId, 5, 0); }
-  catch { failed = true; }
-  assert(failed && succeeded === 1, "Partial role cleanup must not appear successful");
+  try {
+    await DiscordUtil.batchRemoveRoleFromMembers(guild, roleId, 5, 0);
+  } catch {
+    failed = true;
+  }
+  assert(
+    failed && succeeded === 1,
+    "Partial role cleanup must not appear successful"
+  );
 
   const source = new FakeVoiceChannel("source", "Source") as any;
   const target = new FakeVoiceChannel("target", "Target") as any;
   let moved = 0;
   source.members = new Map([
-    ["ok", { voice: { setChannel: async () => { moved++; } } }],
-    ["failed", { voice: { setChannel: async () => { throw new Error("unknown status"); } } }],
+    [
+      "ok",
+      {
+        voice: {
+          setChannel: async () => {
+            moved++;
+          },
+        },
+      },
+    ],
+    [
+      "failed",
+      {
+        voice: {
+          setChannel: async () => {
+            throw new Error("unknown status");
+          },
+        },
+      },
+    ],
   ]);
   guild.addChannel(source);
   guild.addChannel(target);
   failed = false;
-  try { await DiscordUtil.batchMoveMembersToChannel(guild, "source", "target", 5, 0); }
-  catch { failed = true; }
-  assert(failed && moved === 1, "Partial voice cleanup must fail while attempting the entire batch");
+  try {
+    await DiscordUtil.batchMoveMembersToChannel(
+      guild,
+      "source",
+      "target",
+      5,
+      0
+    );
+  } catch {
+    failed = true;
+  }
+  assert(
+    failed && moved === 1,
+    "Partial voice cleanup must fail while attempting the entire batch"
+  );
 });
 
 test("temp voice channel deletion failure preserves durable ownership record", async () => {
@@ -120,21 +213,36 @@ test("temp voice channel deletion failure preserves durable ownership record", a
   };
   const guild = new FakeGuild() as any;
   const channel = new FakeVoiceChannel("temp", "Temp") as any;
-  channel.delete = async () => { throw Object.assign(new Error("Forbidden"), { code: 50013 }); };
+  channel.delete = async () => {
+    throw Object.assign(new Error("Forbidden"), { code: 50013 });
+  };
   guild.addChannel(channel);
   const record = {
-    id: "record", guildId: guild.id, channelId: "temp", ownerId: "owner",
-    categoryId: "category", name: "Temp", createdAt: new Date(),
-    expiresAt: new Date(Date.now() + 60_000), locked: false,
+    id: "record",
+    guildId: guild.id,
+    channelId: "temp",
+    ownerId: "owner",
+    categoryId: "category",
+    name: "Temp",
+    createdAt: new Date(),
+    expiresAt: new Date(Date.now() + 60_000),
+    locked: false,
     invitedUserIds: [],
   };
   let retained = true;
-  delegate.findFirst = async () => retained ? record : null;
-  delegate.delete = async () => { retained = false; return record; };
+  delegate.findFirst = async () => (retained ? record : null);
+  delegate.delete = async () => {
+    retained = false;
+    return record;
+  };
   try {
     const manager = new TempVoiceChannelManager();
     let failed = false;
-    try { await manager.deleteForOwner(guild, "owner"); } catch { failed = true; }
+    try {
+      await manager.deleteForOwner(guild, "owner");
+    } catch {
+      failed = true;
+    }
     assert(failed && retained, "No DB deletion after uncertain Discord delete");
     channel.delete = async () => {};
     await manager.deleteForOwner(guild, "owner");
@@ -156,10 +264,9 @@ test("postcommit shutdown role failure retains the result and leaves cleanup unc
   game.isRestarting = true;
   const token = game.getLifecycleToken();
   const guild = new FakeGuild() as any;
-  guild.roles.cache = new Map([[
-    ConfigManager.getConfig().roles.captainRole,
-    { members: new Map() },
-  ]]);
+  guild.roles.cache = new Map([
+    [ConfigManager.getConfig().roles.captainRole, { members: new Map() }],
+  ]);
   const original = {
     mvp: game.countMVPVotes,
     save: (prismaClient as any).game.saveGameFromInstance,
@@ -175,12 +282,17 @@ test("postcommit shutdown role failure retains the result and leaves cleanup unc
   let committed = false;
   let markerAttempted = false;
   (game as any).countMVPVotes = async () => {};
-  (prismaClient as any).game.saveGameFromInstance = async () => { committed = true; };
+  (prismaClient as any).game.saveGameFromInstance = async () => {
+    committed = true;
+  };
   (prismaClient as any).game.updateMany = async () => {
-    markerAttempted = true; return { count: 1 };
+    markerAttempted = true;
+    return { count: 1 };
   };
   (DiscordUtil as any).batchRemoveRoleFromMembers = async () => {
-    throw Object.assign(new Error("Discord role update forbidden"), { code: 50013 });
+    throw Object.assign(new Error("Discord role update forbidden"), {
+      code: 50013,
+    });
   };
   (DiscordUtil as any).batchMoveMembersToChannel = async () => {};
   (DiscordUtil as any).sendMessage = async () => {};
@@ -190,13 +302,25 @@ test("postcommit shutdown role failure retains the result and leaves cleanup unc
   LeaderBoardFeed.prototype.generateEmbed = async () => ({}) as any;
   try {
     let failed = false;
-    try { await cleanUpAfterGame(guild); } catch (error) {
+    try {
+      await cleanUpAfterGame(guild);
+    } catch (error) {
       failed = String(error).includes("operator reconciliation");
     }
-    assert(failed && committed, "Match must commit first, then report incomplete cleanup");
-    assert(!markerAttempted, "Unfinished external cleanup must remain pending on disk");
-    assert(game.getLifecycleToken() === token && game.isFinished &&
-      game.gameWinner === "RED", "No reset or lost result after cleanup failure");
+    assert(
+      failed && committed,
+      "Match must commit first, then report incomplete cleanup"
+    );
+    assert(
+      !markerAttempted,
+      "Unfinished external cleanup must remain pending on disk"
+    );
+    assert(
+      game.getLifecycleToken() === token &&
+        game.isFinished &&
+        game.gameWinner === "RED",
+      "No reset or lost result after cleanup failure"
+    );
   } finally {
     (game as any).countMVPVotes = original.mvp;
     (prismaClient as any).game.saveGameFromInstance = original.save;
@@ -216,19 +340,37 @@ test("temp voice recovery does not discard channel records when guild lookup fai
   const delegate = (prismaClient as any).temporaryVoiceChannel;
   const original = { findMany: delegate.findMany, delete: delegate.delete };
   let deleted = false;
-  delegate.findMany = async () => [{
-    id: "r", guildId: "unknown", channelId: "temp",
-    ownerId: "owner", categoryId: "category", name: "Temp",
-    createdAt: new Date(), expiresAt: new Date(), locked: false,
-    invitedUserIds: [],
-  }];
-  delegate.delete = async () => { deleted = true; };
+  delegate.findMany = async () => [
+    {
+      id: "r",
+      guildId: "unknown",
+      channelId: "temp",
+      ownerId: "owner",
+      categoryId: "category",
+      name: "Temp",
+      createdAt: new Date(),
+      expiresAt: new Date(),
+      locked: false,
+      invitedUserIds: [],
+    },
+  ];
+  delegate.delete = async () => {
+    deleted = true;
+  };
   try {
     const client = {
-      guilds: { cache: new Map(), fetch: async () => { throw new Error("Discord unavailable"); } },
+      guilds: {
+        cache: new Map(),
+        fetch: async () => {
+          throw new Error("Discord unavailable");
+        },
+      },
     };
     await new TempVoiceChannelManager().recoverActiveChannels(client as any);
-    assert(!deleted, "Unknown guild state must not be treated as confirmed deletion");
+    assert(
+      !deleted,
+      "Unknown guild state must not be treated as confirmed deletion"
+    );
   } finally {
     delegate.findMany = original.findMany;
     delegate.delete = original.delete;

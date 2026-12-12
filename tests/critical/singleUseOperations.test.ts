@@ -15,7 +15,9 @@ import { prismaClient } from "../../src/database/prismaClient";
 
 const deferred = () => {
   let resolve!: () => void;
-  const promise = new Promise<void>((done) => { resolve = done; });
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
   return { promise, resolve };
 };
 
@@ -28,9 +30,15 @@ function button(customId: string, id: string, user = "ORG") {
     guildId: "guild",
     member: {},
     responses,
-    reply: async (payload: any) => { responses.push(payload.content); },
-    update: async (payload: any) => { responses.push(payload.content); },
-    editReply: async (payload: any) => { responses.push(payload.content); },
+    reply: async (payload: any) => {
+      responses.push(payload.content);
+    },
+    update: async (payload: any) => {
+      responses.push(payload.content);
+    },
+    editReply: async (payload: any) => {
+      responses.push(payload.content);
+    },
   } as any;
 }
 
@@ -50,9 +58,15 @@ test("season confirmation is message-bound, organiser-bound and claimed before a
       await gate.promise;
       return { number: 42, type: SeasonType.RANKED };
     };
-    await command.requestConfirmation({ user: { id: "ORG" } }, {
-      kind: "start", userId: "ORG", type: SeasonType.RANKED,
-    }, "Start?");
+    await command.requestConfirmation(
+      { user: { id: "ORG" } },
+      {
+        kind: "start",
+        userId: "ORG",
+        type: SeasonType.RANKED,
+      },
+      "Start?"
+    );
     const wrong = button("season-confirm", "season-one", "OTHER");
     await command.handleButtonPress(wrong);
     assertEqual(executions, 0, "Different user cannot consume the request");
@@ -69,12 +83,21 @@ test("season confirmation is message-bound, organiser-bound and claimed before a
     gate.resolve();
     await one;
     assertEqual(executions, 1, "Concurrent clicks cause one side effect");
-    assert(duplicate.responses[0].includes("expired"), "Duplicate gets expiry feedback");
+    assert(
+      duplicate.responses[0].includes("expired"),
+      "Duplicate gets expiry feedback"
+    );
 
     nextMessage = "season-two";
-    await command.requestConfirmation({ user: { id: "ORG" } }, {
-      kind: "start", userId: "ORG", type: SeasonType.RANKED,
-    }, "Start?");
+    await command.requestConfirmation(
+      { user: { id: "ORG" } },
+      {
+        kind: "start",
+        userId: "ORG",
+        type: SeasonType.RANKED,
+      },
+      "Start?"
+    );
     await command.handleButtonPress(button("season-cancel", "season-two"));
     await command.handleButtonPress(button("season-confirm", "season-two"));
     assertEqual(executions, 1, "Cancellation cannot be followed by a confirm");
@@ -93,16 +116,30 @@ test("season failure is consumed and requires a fresh, reviewed request", async 
   let calls = 0;
   try {
     (PermissionsUtil as any).hasRole = () => true;
-    (DiscordUtil as any).replyWithMessage = async () => ({ id: "season-failure" });
-    (SeasonService as any).bootstrap = async () => { calls++; throw new Error("partial"); };
-    await command.requestConfirmation({ user: { id: "ORG" } }, {
-      kind: "start", userId: "ORG", type: SeasonType.RANKED,
-    }, "Start?");
+    (DiscordUtil as any).replyWithMessage = async () => ({
+      id: "season-failure",
+    });
+    (SeasonService as any).bootstrap = async () => {
+      calls++;
+      throw new Error("partial");
+    };
+    await command.requestConfirmation(
+      { user: { id: "ORG" } },
+      {
+        kind: "start",
+        userId: "ORG",
+        type: SeasonType.RANKED,
+      },
+      "Start?"
+    );
     const first = button("season-confirm", "season-failure");
     await command.handleButtonPress(first);
     await command.handleButtonPress(button("season-confirm", "season-failure"));
     assertEqual(calls, 1, "A failed operation cannot be replayed");
-    assert(first.responses.some((s: string) => s.includes("partially completed")), "Failure warns about partial effect");
+    assert(
+      first.responses.some((s: string) => s.includes("partially completed")),
+      "Failure warns about partial effect"
+    );
   } finally {
     (DiscordUtil as any).replyWithMessage = priorReply;
     (PermissionsUtil as any).hasRole = priorRole;
@@ -129,14 +166,28 @@ test("scripts reconciliation rejects wrong users and duplicate presses before pu
       await gate.promise;
       return { newlyUnlocked: [], blocks: ["Published"] };
     };
-    (Channels as any).announcements = { send: async () => { publications++; } };
+    (Channels as any).announcements = {
+      send: async () => {
+        publications++;
+      },
+    };
     await command.execute({ user: { id: "ORG" } } as any);
-    const wrong = button("scripts-confirm:titles-update", "scripts-one", "OTHER");
+    const wrong = button(
+      "scripts-confirm:titles-update",
+      "scripts-one",
+      "OTHER"
+    );
     await command.handleButtonPress(wrong);
-    await command.handleButtonPress(button("scripts-confirm:titles-update", "old-message"));
+    await command.handleButtonPress(
+      button("scripts-confirm:titles-update", "old-message")
+    );
     assertEqual(runs, 0, "Stale/wrong-user requests are inert");
-    const first = command.handleButtonPress(button("scripts-confirm:titles-update", "scripts-one"));
-    await command.handleButtonPress(button("scripts-confirm:titles-update", "scripts-one"));
+    const first = command.handleButtonPress(
+      button("scripts-confirm:titles-update", "scripts-one")
+    );
+    await command.handleButtonPress(
+      button("scripts-confirm:titles-update", "scripts-one")
+    );
     gate.resolve();
     await first;
     assertEqual(runs, 1, "One reconciliation");
@@ -158,9 +209,13 @@ test("restart confirmation requires its exact message and is single-use", async 
   try {
     GameRecoveryCoordinator.resetForTests();
     (PermissionsUtil as any).hasRole = () => true;
-    command.restartBot = () => { restarts++; };
+    command.restartBot = () => {
+      restarts++;
+    };
     await command.execute({
-      member: {}, guildId: "guild", user: { id: "ORG" },
+      member: {},
+      guildId: "guild",
+      user: { id: "ORG" },
       options: { getBoolean: () => false },
       reply: async (payload: any) => {
         id = payload.components[0].components[0].data.custom_id;
@@ -182,8 +237,6 @@ test("restart confirmation requires its exact message and is single-use", async 
   }
 });
 
-
-
 test("scripts reconciliation failure consumes the message without an unsafe retry", async () => {
   const command = new ScriptsCommand();
   const priorReply = DiscordUtil.replyWithMessage;
@@ -194,7 +247,9 @@ test("scripts reconciliation failure consumes the message without an unsafe retr
   try {
     (PermissionsUtil as any).isUserAuthorised = async () => true;
     (PermissionsUtil as any).hasRole = () => true;
-    (DiscordUtil as any).replyWithMessage = async () => ({ id: "scripts-failure" });
+    (DiscordUtil as any).replyWithMessage = async () => ({
+      id: "scripts-failure",
+    });
     (TitleService as any).reconcile = async () => {
       calls++;
       throw new Error("Partial reconciliation");
@@ -202,9 +257,14 @@ test("scripts reconciliation failure consumes the message without an unsafe retr
     await command.execute({ user: { id: "ORG" } } as any);
     const first = button("scripts-confirm:titles-update", "scripts-failure");
     await command.handleButtonPress(first);
-    await command.handleButtonPress(button("scripts-confirm:titles-update", "scripts-failure"));
+    await command.handleButtonPress(
+      button("scripts-confirm:titles-update", "scripts-failure")
+    );
     assertEqual(calls, 1, "An ambiguous failed reconciliation is not replayed");
-    assert(first.responses.some((s: string) => s.includes("partially completed")), "Organiser is told to inspect");
+    assert(
+      first.responses.some((s: string) => s.includes("partially completed")),
+      "Organiser is told to inspect"
+    );
   } finally {
     (DiscordUtil as any).replyWithMessage = priorReply;
     (PermissionsUtil as any).isUserAuthorised = priorAuth;
@@ -222,16 +282,24 @@ test("expunge write failure is single-use and requires inspection", async () => 
   try {
     (PermissionsUtil as any).hasRole = () => true;
     (prismaClient.playerPunishment as any).findFirst = async () => ({
-      id: "record", reasons: ["Late", "AFK"],
-      punishmentDates: [new Date(100), new Date(200)], punishmentExpiry: null, strikeCount: 2,
+      id: "record",
+      reasons: ["Late", "AFK"],
+      punishmentDates: [new Date(100), new Date(200)],
+      punishmentExpiry: null,
+      strikeCount: 2,
     });
     (prismaClient.playerPunishment as any).update = async () => {
       writes++;
       throw new Error("Uncertain DB acknowledgement");
     };
     command.expungeSessions.set("ORG", {
-      userId: "ORG", playerId: "P1", createdAt: Date.now(), messageId: "expunge-failure",
-      recordId: "record", reasons: ["Late", "AFK"], punishmentDates: [new Date(100), new Date(200)],
+      userId: "ORG",
+      playerId: "P1",
+      createdAt: Date.now(),
+      messageId: "expunge-failure",
+      recordId: "record",
+      reasons: ["Late", "AFK"],
+      punishmentDates: [new Date(100), new Date(200)],
     });
     const first = button("punish-expunge-select", "expunge-failure");
     first.values = ["idx:0"];
@@ -239,8 +307,15 @@ test("expunge write failure is single-use and requires inspection", async () => 
     const duplicate = button("punish-expunge-select", "expunge-failure");
     duplicate.values = ["idx:0"];
     await command.handleSelectMenu(duplicate);
-    assertEqual(writes, 1, "Failed write must not be reissued from original menu");
-    assert(first.responses.some((s: string) => s.includes("uncertain")), "Organiser sees uncertain status");
+    assertEqual(
+      writes,
+      1,
+      "Failed write must not be reissued from original menu"
+    );
+    assert(
+      first.responses.some((s: string) => s.includes("uncertain")),
+      "Organiser sees uncertain status"
+    );
   } finally {
     (PermissionsUtil as any).hasRole = priorRole;
     (prismaClient.playerPunishment as any).findFirst = priorFind;
@@ -259,10 +334,27 @@ test("expunge validates message and claims session before DB access", async () =
     (PermissionsUtil as any).hasRole = () => true;
     (prismaClient.playerPunishment as any).findFirst = async () => {
       await gate.promise;
-      return { id: "rec", reasons: ["Late", "AFK"], punishmentDates: [new Date(100), new Date(200)], punishmentExpiry: null, strikeCount: 2 };
+      return {
+        id: "rec",
+        reasons: ["Late", "AFK"],
+        punishmentDates: [new Date(100), new Date(200)],
+        punishmentExpiry: null,
+        strikeCount: 2,
+      };
     };
-    (prismaClient.playerPunishment as any).update = async () => { writes++; return {}; };
-    command.expungeSessions.set("ORG", { userId: "ORG", playerId: "P1", createdAt: Date.now(), messageId: "expunge-one", recordId: "rec", reasons: ["Late", "AFK"], punishmentDates: [new Date(100), new Date(200)] });
+    (prismaClient.playerPunishment as any).update = async () => {
+      writes++;
+      return {};
+    };
+    command.expungeSessions.set("ORG", {
+      userId: "ORG",
+      playerId: "P1",
+      createdAt: Date.now(),
+      messageId: "expunge-one",
+      recordId: "rec",
+      reasons: ["Late", "AFK"],
+      punishmentDates: [new Date(100), new Date(200)],
+    });
     const wrongUser = button("punish-expunge-select", "expunge-one", "OTHER");
     wrongUser.values = ["idx:0"];
     await command.handleSelectMenu(wrongUser);
@@ -281,7 +373,15 @@ test("expunge validates message and claims session before DB access", async () =
     await run;
     assertEqual(writes, 1, "Concurrent selections make one write");
 
-    command.expungeSessions.set("ORG", { userId: "ORG", playerId: "P1", createdAt: Date.now(), messageId: "expunge-two", recordId: "rec", reasons: ["Late", "AFK"], punishmentDates: [new Date(100), new Date(200)] });
+    command.expungeSessions.set("ORG", {
+      userId: "ORG",
+      playerId: "P1",
+      createdAt: Date.now(),
+      messageId: "expunge-two",
+      recordId: "rec",
+      reasons: ["Late", "AFK"],
+      punishmentDates: [new Date(100), new Date(200)],
+    });
     const cancel = button("punish-expunge-select", "expunge-two");
     cancel.values = ["cancel"];
     await command.handleSelectMenu(cancel);

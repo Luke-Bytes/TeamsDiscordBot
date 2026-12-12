@@ -140,12 +140,26 @@ export default class ShotbowCommand implements Command {
       Promise.resolve().then(() => this.api.getStatus()),
       Promise.resolve().then(() => this.services.getStatus()),
     ]);
-    const status: ShotbowStatus = shotbowResult.status === "fulfilled"
-      ? shotbowResult.value : { kind: "unavailable" };
-    const services: MinecraftServicesStatus = servicesResult.status === "fulfilled"
-      ? servicesResult.value : { sessionProbe: "unknown", keysProbe: "unknown", microsoftProbe: "unknown" };
-    if (shotbowResult.status === "rejected") console.warn("event=shotbow.check source=shotbow reason=unexpected-failure");
-    if (servicesResult.status === "rejected") console.warn("event=shotbow.check source=minecraft-services reason=unexpected-failure");
+    const status: ShotbowStatus =
+      shotbowResult.status === "fulfilled"
+        ? shotbowResult.value
+        : { kind: "unavailable" };
+    const services: MinecraftServicesStatus =
+      servicesResult.status === "fulfilled"
+        ? servicesResult.value
+        : {
+            sessionProbe: "unknown",
+            keysProbe: "unknown",
+            microsoftProbe: "unknown",
+          };
+    if (shotbowResult.status === "rejected")
+      console.warn(
+        "event=shotbow.check source=shotbow reason=unexpected-failure"
+      );
+    if (servicesResult.status === "rejected")
+      console.warn(
+        "event=shotbow.check source=minecraft-services reason=unexpected-failure"
+      );
     await interaction.editReply({
       embeds: [addMinecraftServices(buildShotbowEmbed(status), services)],
       allowedMentions: { parse: [] },

@@ -132,54 +132,57 @@ test("Groq offline transport handles text, tools and fixed wire contract", async
   );
 });
 
-virtualTimerTest("Groq transport rejects malformed, huge, 401, 429 and 5xx responses without dumping them", async () => {
-  for (const [status, data, kind] of [
-    [429, {}, "busy"],
-    [401, {}, "unavailable"],
-    [503, {}, "unavailable"],
-    [200, { choices: [{ message: { content: "" } }] }, "invalid"],
-    [
-      200,
-      { choices: [{ message: { content: "x".repeat(70000) } }] },
-      "invalid",
-    ],
-    [
-      200,
-      {
-        choices: [
-          {
-            message: {
-              tool_calls: [
-                {
-                  id: "bad",
-                  type: "function",
-                  function: {
-                    name: "get_my_stats",
-                    arguments: "x".repeat(3000),
+virtualTimerTest(
+  "Groq transport rejects malformed, huge, 401, 429 and 5xx responses without dumping them",
+  async () => {
+    for (const [status, data, kind] of [
+      [429, {}, "busy"],
+      [401, {}, "unavailable"],
+      [503, {}, "unavailable"],
+      [200, { choices: [{ message: { content: "" } }] }, "invalid"],
+      [
+        200,
+        { choices: [{ message: { content: "x".repeat(70000) } }] },
+        "invalid",
+      ],
+      [
+        200,
+        {
+          choices: [
+            {
+              message: {
+                tool_calls: [
+                  {
+                    id: "bad",
+                    type: "function",
+                    function: {
+                      name: "get_my_stats",
+                      arguments: "x".repeat(3000),
+                    },
                   },
-                },
-              ],
+                ],
+              },
             },
-          },
-        ],
-      },
-      "invalid",
-    ],
-  ] as Array<[number, unknown, string]>) {
-    try {
-      await fakeGroq(status, data).inference(
-        [{ role: "user", content: "test" }],
-        []
-      );
-      assert(false, "Rejected provider status " + status);
-    } catch (error) {
-      assert(
-        error instanceof AiTransportError && error.kind === kind,
-        "Expected safe classified provider error"
-      );
+          ],
+        },
+        "invalid",
+      ],
+    ] as Array<[number, unknown, string]>) {
+      try {
+        await fakeGroq(status, data).inference(
+          [{ role: "user", content: "test" }],
+          []
+        );
+        assert(false, "Rejected provider status " + status);
+      } catch (error) {
+        assert(
+          error instanceof AiTransportError && error.kind === kind,
+          "Expected safe classified provider error"
+        );
+      }
     }
   }
-});
+);
 
 test("Groq cancellation is checked before credential load or fetch", async () => {
   const controller = new AbortController();
@@ -628,35 +631,41 @@ test("Organiser summary is read-only and reports only approved counts", async ()
   }
 });
 
-virtualTimerTest("Groq aborts stalled requests at the configured deadline", async () => {
-  const began = Date.now();
-  let aborted = false;
-  const inference = createGroqInference({
-    model: "offline-test",
-    timeoutMs: 1000,
-    credential: () => "offline-credential-not-real",
-    fetchImpl: (async (_url: string, init: RequestInit) =>
-      new Promise<Response>((_resolve, reject) => {
-        (init.signal as AbortSignal).addEventListener(
-          "abort",
-          () => {
-            aborted = true;
-            reject(new Error("aborted"));
-          },
-          { once: true }
-        );
-      })) as typeof fetch,
-  });
-  try {
-    await inference([{ role: "user", content: "test" }], []);
-    assert(false, "Should time out");
-  } catch (error) {
-    assert(
-      error instanceof AiTransportError && error.kind === "timeout" && aborted && Date.now() - began === 1000,
-      "Deadline enforced without real network"
-    );
+virtualTimerTest(
+  "Groq aborts stalled requests at the configured deadline",
+  async () => {
+    const began = Date.now();
+    let aborted = false;
+    const inference = createGroqInference({
+      model: "offline-test",
+      timeoutMs: 1000,
+      credential: () => "offline-credential-not-real",
+      fetchImpl: (async (_url: string, init: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          (init.signal as AbortSignal).addEventListener(
+            "abort",
+            () => {
+              aborted = true;
+              reject(new Error("aborted"));
+            },
+            { once: true }
+          );
+        })) as typeof fetch,
+    });
+    try {
+      await inference([{ role: "user", content: "test" }], []);
+      assert(false, "Should time out");
+    } catch (error) {
+      assert(
+        error instanceof AiTransportError &&
+          error.kind === "timeout" &&
+          aborted &&
+          Date.now() - began === 1000,
+        "Deadline enforced without real network"
+      );
+    }
   }
-});
+);
 
 test("Enabled /ask refuses unsupported guild channel types and private contexts before provider access", async () => {
   const replies: any[] = [];
@@ -682,41 +691,44 @@ test("Enabled /ask refuses unsupported guild channel types and private contexts 
   );
 });
 
-virtualTimerTest("Stalled read-only tool yields a verified-data-unavailable answer", async () => {
-  const original = prismaClient.player.findUnique;
-  let turns = 0;
-  try {
-    (prismaClient.player as any).findUnique = async () =>
-      new Promise(() => undefined);
-    const result = await answerAiQuestion({
-      question: "What are my wins?",
-      organiser: false,
-      caller,
-      knowledge: [],
-      infer: async () => {
-        turns++;
-        return turns === 1
-          ? {
-              content: "",
-              calls: [
-                {
-                  id: "call_wait",
-                  type: "function" as const,
-                  function: { name: "get_my_stats", arguments: "{}" },
-                },
-              ],
-            }
-          : { content: "Unverified result", calls: [] };
-      },
-    });
-    assert(
-      turns === 1 && result.text.includes("couldn't retrieve verified data"),
-      "Read timeout does not become invented statistics"
-    );
-  } finally {
-    prismaClient.player.findUnique = original;
+virtualTimerTest(
+  "Stalled read-only tool yields a verified-data-unavailable answer",
+  async () => {
+    const original = prismaClient.player.findUnique;
+    let turns = 0;
+    try {
+      (prismaClient.player as any).findUnique = async () =>
+        new Promise(() => undefined);
+      const result = await answerAiQuestion({
+        question: "What are my wins?",
+        organiser: false,
+        caller,
+        knowledge: [],
+        infer: async () => {
+          turns++;
+          return turns === 1
+            ? {
+                content: "",
+                calls: [
+                  {
+                    id: "call_wait",
+                    type: "function" as const,
+                    function: { name: "get_my_stats", arguments: "{}" },
+                  },
+                ],
+              }
+            : { content: "Unverified result", calls: [] };
+        },
+      });
+      assert(
+        turns === 1 && result.text.includes("couldn't retrieve verified data"),
+        "Read timeout does not become invented statistics"
+      );
+    } finally {
+      prismaClient.player.findUnique = original;
+    }
   }
-});
+);
 
 test("Organiser guidance is public but privileged tool schemas still require the verified role", async () => {
   const knowledge = reviewedKnowledge();

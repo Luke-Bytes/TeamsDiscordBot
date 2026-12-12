@@ -214,13 +214,16 @@ export default class HelpCommand implements Command {
 
     const directMessage = isBotDirectMessage(interaction);
     const commands = this.getCommands().filter(
-      (cmd) => cmd.name !== this.name && (!directMessage || !isGuildOnlyCommand(cmd.name))
+      (cmd) =>
+        cmd.name !== this.name &&
+        (!directMessage || !isGuildOnlyCommand(cmd.name))
     );
     const filtered = commands.flatMap((command) => {
       const category = this.inferCategory(command);
       if (MIXED_ROOTS.has(command.name)) {
         return commandPaths(command).filter(
-          (entry) => (USER_PATHS.has(entry.name) ? "user" : "organiser") === scope &&
+          (entry) =>
+            (USER_PATHS.has(entry.name) ? "user" : "organiser") === scope &&
             (!directMessage || USER_PATHS.has(entry.name))
         );
       }
@@ -241,8 +244,10 @@ export default class HelpCommand implements Command {
       for (const [index, value] of splitLines(lines, 1024).entries()) {
         const fieldName = index ? name + " (continued)" : name;
         // Leave room for titles and any footer.
-        if ((embed.data.fields?.length ?? 0) >= 25 ||
-            embed.length + fieldName.length + value.length > 5500) {
+        if (
+          (embed.data.fields?.length ?? 0) >= 25 ||
+          embed.length + fieldName.length + value.length > 5500
+        ) {
           embed = new EmbedBuilder().setTitle(title);
           pages.push(embed);
         }
@@ -266,26 +271,38 @@ export default class HelpCommand implements Command {
         }
       }
       if (remaining.size) {
-        addSection("Other commands", [...remaining.values()]
-          .sort((a, b) => a.name.localeCompare(b.name))
-          .map((cmd) => formatCommand(cmd, true)));
+        addSection(
+          "Other commands",
+          [...remaining.values()]
+            .sort((a, b) => a.name.localeCompare(b.name))
+            .map((cmd) => formatCommand(cmd, true))
+        );
       }
       if (!filtered.length) {
         embed.setDescription("No commands matched this category.");
       }
     } else {
-      const descriptions = splitLines(filtered.map((cmd) => formatCommand(cmd))
-        .sort((a, b) => a.localeCompare(b)), 4096);
-      embed.setDescription(descriptions[0] ?? "No commands matched this category.");
+      const descriptions = splitLines(
+        filtered
+          .map((cmd) => formatCommand(cmd))
+          .sort((a, b) => a.localeCompare(b)),
+        4096
+      );
+      embed.setDescription(
+        descriptions[0] ?? "No commands matched this category."
+      );
       for (const description of descriptions.slice(1)) {
-        pages.push(new EmbedBuilder().setTitle(title).setDescription(description));
+        pages.push(
+          new EmbedBuilder().setTitle(title).setDescription(description)
+        );
       }
     }
 
     if (scope === "dev" && !ConfigManager.getConfig().dev.enabled) {
-      for (const page of pages) page.setFooter({
-        text: "Dev mode is disabled in config.",
-      });
+      for (const page of pages)
+        page.setFooter({
+          text: "Dev mode is disabled in config.",
+        });
     }
 
     await interaction.reply({ embeds: [pages[0]] });

@@ -7,7 +7,11 @@ import {
   type EventTeamMembershipKind,
 } from "@prisma/client";
 import { eventQuestions } from "../logic/EventService";
-import { escapeText } from "../util/Utils";
+import {
+  eventStatusLabel,
+  presentationText,
+  presentationColour,
+} from "../util/DiscordPresentation";
 
 export type EventTeamAssignment = {
   teamName: string;
@@ -62,7 +66,10 @@ export function eventRosterText(
     );
     const heading = `**Confirmed players without a team (${unassigned.length})**`;
     const names = unassigned
-      .map((row, index) => `${index + 1}. ${eventDisplay(row.minecraftUsername)} — <@${row.discordUserId}>`)
+      .map(
+        (row, index) =>
+          `${index + 1}. ${eventDisplay(row.minecraftUsername)} — <@${row.discordUserId}>`
+      )
       .join("\n");
     return `${heading}\n${names || "No confirmed players without a team."}`;
   }
@@ -70,7 +77,7 @@ export function eventRosterText(
     rows
       .map((row) => {
         const assignment = assignments.get(row.id);
-        return `${eventDisplay(row.minecraftUsername)} — ${row.status} (${row.discordUserId})${assignment ? ` — ${eventTeamAssignmentText(assignment)}` : ""}`;
+        return `${eventDisplay(row.minecraftUsername)} — ${eventStatusLabel(row.status)} — <@${row.discordUserId}>${assignment ? ` — ${eventTeamAssignmentText(assignment)}` : ""}`;
       })
       .join("\n") || "No sign-ups."
   );
@@ -82,7 +89,7 @@ export function eventTeamSummary(
   draftStatus?: EventDraftStatus | null
 ): string {
   if (!teams.length && !draftStatus) return "";
-  return `Teams: ${teams.length} (${event.teamsConfirmedAt ? "Confirmed" : "Not confirmed"})\nDraft: ${draftStatus?.toLowerCase().replace(/_/g, " ") ?? "Not started"}\n`;
+  return `Teams: ${teams.length} (${event.teamsConfirmedAt ? "Confirmed" : "Not confirmed"})\nDraft: ${draftStatus ? eventStatusLabel(draftStatus) : "Not started"}\n`;
 }
 
 export function eventExportCsv(
@@ -148,7 +155,7 @@ export function eventPages(text: string, limit = 1800): string[] {
 }
 
 export function eventDisplay(value: string): string {
-  return escapeText(value);
+  return presentationText(value);
 }
 
 /** Public team list: preserve every roster entry and Discord's embed limits. */
@@ -160,7 +167,7 @@ export function eventTeamListEmbeds(
   const names = new Map(rows.map((row) => [row.id, row.minecraftUsername]));
   const makeEmbed = () =>
     new EmbedBuilder()
-      .setColor(0x5865f2)
+      .setColor(presentationColour.information)
       .setTitle("Event teams")
       .setDescription(
         `**${eventDisplay(event.title.slice(0, 150))}**\n${teams.length ? `${teams.length} teams · ${teams.reduce((sum, team) => sum + team.memberships.filter((m) => m.kind !== "NON_PLAYING_CAPTAIN").length, 0)} playing` : "No event teams yet."}`
@@ -168,7 +175,9 @@ export function eventTeamListEmbeds(
   const pages = [makeEmbed()];
   let page = pages[0];
   for (const team of teams) {
-    const playing = team.memberships.filter((m) => m.kind !== "NON_PLAYING_CAPTAIN").length;
+    const playing = team.memberships.filter(
+      (m) => m.kind !== "NON_PLAYING_CAPTAIN"
+    ).length;
     const heading = `${eventDisplay(team.name).slice(0, 210)} — ${playing}/${team.playingCapacity ?? "∞"}`;
     const ordered = [
       ...team.memberships.filter((m) => m.kind !== "PLAYER"),
@@ -202,12 +211,15 @@ export function eventTeamListEmbeds(
         pages.push(page);
         spacer = false;
       }
-      if (spacer) page.addFields({ name: "\u200b", value: "\u200b", inline: true });
+      if (spacer)
+        page.addFields({ name: "\u200b", value: "\u200b", inline: true });
       page.addFields({ name, value: chunk, inline: true });
     }
   }
   if (pages.length > 1)
-    pages.forEach((embed, index) => embed.setFooter({ text: `Page ${index + 1}/${pages.length}` }));
+    pages.forEach((embed, index) =>
+      embed.setFooter({ text: `Page ${index + 1}/${pages.length}` })
+    );
   return pages;
 }
 
@@ -250,6 +262,7 @@ export function eventResponseGrid(
     page * RESPONSE_PAGE_SIZE
   );
   const embed = new EmbedBuilder()
+    .setColor(presentationColour.information)
     .setTitle("Event responses")
     .setDescription(
       `**${eventDisplay(event.title.slice(0, 100))}**\n${question ? `Question ${questionNumber}/${questions.length}: ${eventDisplay(question.label)}` : "No questionnaire questions."}\n\n${rows.length} total entries (including withdrawn). ${rows.length ? "Use `question` and `page` to browse; long answers may be shortened." : "No responses yet."}`
@@ -260,7 +273,7 @@ export function eventResponseGrid(
   for (const row of shown) {
     const answers = row.answers as Record<string, unknown>;
     embed.addFields({
-      name: `${eventDisplay(row.minecraftUsername.slice(0, 64))} — ${row.status}`.slice(
+      name: `${eventDisplay(row.minecraftUsername.slice(0, 64))} — ${eventStatusLabel(row.status)}`.slice(
         0,
         256
       ),
@@ -283,9 +296,10 @@ export function eventStatsEmbed(
   const remaining =
     capacity === null ? null : Math.max(0, capacity - confirmed);
   return new EmbedBuilder()
+    .setColor(presentationColour.information)
     .setTitle("Event statistics")
     .setDescription(
-      `**${eventDisplay(event.title.slice(0, 150))}** — ${event.state}`
+      `**${eventDisplay(event.title.slice(0, 150))}** — ${eventStatusLabel(event.state)}`
     )
     .addFields(
       { name: "Total entries", value: String(rows.length), inline: true },

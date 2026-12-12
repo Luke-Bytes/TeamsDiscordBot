@@ -115,7 +115,17 @@ async function databaseProbe() {
         [["eventId", "signupId"], ["teamId"], ["eventId", "draftRunId"]],
       ],
       ["EventDraft", [["eventId"], ["runId"]]],
-      ["EventGame", [["eventId", "number"], ["requestId"], ["eventId", "type", "status", "number"], ["eventId", "availabilityStatus"], ["eventId", "map"], ["eventId", "teamIds"]]],
+      [
+        "EventGame",
+        [
+          ["eventId", "number"],
+          ["requestId"],
+          ["eventId", "type", "status", "number"],
+          ["eventId", "availabilityStatus"],
+          ["eventId", "map"],
+          ["eventId", "teamIds"],
+        ],
+      ],
       ["EventGuildState", [["guildId"]]],
       [
         "SeasonAnnouncement",

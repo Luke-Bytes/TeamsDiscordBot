@@ -4,7 +4,11 @@ import { Client } from "discord.js";
 import { ConfigManager } from "../ConfigManager";
 import { prismaClient } from "../database/prismaClient";
 import { eventService } from "./EventService";
-import { queueReturningEventTeamMember, syncEventTeams, EventTeamSyncResult } from "./EventTeamDiscordSync";
+import {
+  queueReturningEventTeamMember,
+  syncEventTeams,
+  EventTeamSyncResult,
+} from "./EventTeamDiscordSync";
 import { recoverEventDraftDisplay } from "../commands/EventDraftPresentation";
 
 const running = new Set<string>();
@@ -44,7 +48,12 @@ export async function syncEventDiscord(client: Client, guildId?: string) {
       await eventService.reconcile(id);
       const pending = await prismaClient.eventSignup.findMany({
         where: { event: { guildId: id }, roleSyncPending: true },
-        select: { id: true, discordUserId: true, updatedAt: true, roleSyncToken: true },
+        select: {
+          id: true,
+          discordUserId: true,
+          updatedAt: true,
+          roleSyncToken: true,
+        },
       });
       const byMember = new Map<string, typeof pending>();
       for (const signup of pending) {
@@ -112,14 +121,16 @@ export async function syncEventDiscord(client: Client, guildId?: string) {
           }
         }
       }
-
     } catch {
       console.warn(`[events] Reconciliation pending guild=${id}`);
     } finally {
       try {
         const teams = await syncEventTeams(client, id);
         teamResults.set(id, teams);
-        if (!teams.complete) console.warn(`[events] Team reconciliation pending guild=${id} failures=${teams.failures.length} uncertain=${teams.uncertainOperations.length}`);
+        if (!teams.complete)
+          console.warn(
+            `[events] Team reconciliation pending guild=${id} failures=${teams.failures.length} uncertain=${teams.uncertainOperations.length}`
+          );
       } catch {
         console.warn(`[events] Team reconciliation pending guild=${id}`);
       } finally {

@@ -369,9 +369,13 @@ export default class SpectateCommand implements Command {
       await requesterMember.voice.setDeaf(true);
       await requesterMember.voice.setChannel(targetChannelId);
     } catch (error) {
-      console.error("Spectate accept could not complete Discord voice operations", error);
+      console.error(
+        "Spectate accept could not complete Discord voice operations",
+        error
+      );
       await interaction.reply({
-        content: "Spectate setup failed. Some roles or mute/deaf settings may have changed; check the user's voice state before retrying.",
+        content:
+          "Spectate setup failed. Some roles or mute/deaf settings may have changed; check the user's voice state before retrying.",
         flags: MessageFlags.Ephemeral,
       });
       return;

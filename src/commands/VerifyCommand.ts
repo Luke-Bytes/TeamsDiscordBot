@@ -46,13 +46,19 @@ export default class VerifyCommand implements Command {
     const namesInput = interaction.options.getString("names", true);
     const ping = interaction.options.getBoolean("pingplayers") ?? false;
     const allNames = namesInput.split(/\s+/).filter((n) => n.length > 0);
-    const names = [...new Map(allNames.map((name) => [name.toLowerCase(), name])).values()];
+    const names = [
+      ...new Map(allNames.map((name) => [name.toLowerCase(), name])).values(),
+    ];
     if (names.length > 25) {
-      await interaction.editReply("Please verify no more than 25 distinct names per request.");
+      await interaction.editReply(
+        "Please verify no more than 25 distinct names per request."
+      );
       return;
     }
     if (names.some((name) => name.length > 16)) {
-      await interaction.editReply("Minecraft usernames must be no longer than 16 characters.");
+      await interaction.editReply(
+        "Minecraft usernames must be no longer than 16 characters."
+      );
       return;
     }
 
@@ -70,7 +76,9 @@ export default class VerifyCommand implements Command {
     let length = header.length;
     for (const result of results) {
       if (length + result.length + 1 > 1800) {
-        lines.push("… Additional results omitted to stay within Discord's message limit.");
+        lines.push(
+          "… Additional results omitted to stay within Discord's message limit."
+        );
         break;
       }
       lines.push(result);
@@ -81,6 +89,4 @@ export default class VerifyCommand implements Command {
       allowedMentions: { parse: [], users: [...new Set(mentionableUserIds)] },
     });
   }
-
-
 }

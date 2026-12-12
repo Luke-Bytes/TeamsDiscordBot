@@ -90,15 +90,29 @@ test("/modcheck shows punishment history, UUID evidence and IGN verification pub
       lookedUp.push(name);
       if (name === "Old_Name") return { status: "notFound" };
       if (name === "Older_Name") return { status: "unavailable" };
-      return { status: "found", uuid: name === "Other_Name" ? secondUUID : firstUUID };
+      return {
+        status: "found",
+        uuid: name === "Other_Name" ? secondUUID : firstUUID,
+      };
     };
     MojangAPI.uuidToUsername = async () => player.latestIGN;
     (prismaClient.player as any).findFirst = async (args: any) =>
       args.where.primaryMinecraftAccount === firstUUID ? player : null;
     MinecraftNameHistoryAPI.lookupByUUID = async (uuid, scope) => {
-      assert(scope?.guildId === "guild-1", "Name history must use invoking guild");
+      assert(
+        scope?.guildId === "guild-1",
+        "Name history must use invoking guild"
+      );
       assert(uuid === firstUUID, "External lookup must use primary UUID");
-      return { status: "found", uuid, currentUsername: "New_Name", names: [], providers: [], partial: true, suppressed: false };
+      return {
+        status: "found",
+        uuid,
+        currentUsername: "New_Name",
+        names: [],
+        providers: [],
+        partial: true,
+        suppressed: false,
+      };
     };
     (PrismaUtils as any).findPlayer = async () => player;
     (prismaClient.playerPunishment as any).findMany = async () => [
@@ -164,7 +178,10 @@ test("/modcheck shows punishment history, UUID evidence and IGN verification pub
     };
     await command.execute(request);
     assert(request.deferred, "Should defer a result");
-    assert(!deferOptions?.flags && !deferOptions?.ephemeral, "Successful result must be public");
+    assert(
+      !deferOptions?.flags && !deferOptions?.ephemeral,
+      "Successful result must be public"
+    );
     const result = request.replies.find((r: any) => r.type === "editReply");
     const embed = result?.payload?.embeds?.[0];
     assert(!!embed, "Result must be an embed");
@@ -204,12 +221,32 @@ test("/modcheck shows punishment history, UUID evidence and IGN verification pub
       "Should show both confirmed UUID-overlap sources"
     );
     const verification = field(embed, "IGN verification (recorded names)");
-    for (const phrase of ["Same Minecraft account", "Different Minecraft account", "not registered", "historical match", "service unavailable"]) {
-      assert(verification.includes(phrase), `Verification should include: ${phrase}`);
+    for (const phrase of [
+      "Same Minecraft account",
+      "Different Minecraft account",
+      "not registered",
+      "historical match",
+      "service unavailable",
+    ]) {
+      assert(
+        verification.includes(phrase),
+        `Verification should include: ${phrase}`
+      );
     }
-    assert(lookedUp.length === 4, "Should check each distinct local name once, including reuse of current lookup");
-    assert(field(embed, "Name history (linked account)").includes("0 previous names found"), "External history must appear separately");
-    assert(embed.length <= 6000, "Embed must stay within the total Discord limit");
+    assert(
+      lookedUp.length === 4,
+      "Should check each distinct local name once, including reuse of current lookup"
+    );
+    assert(
+      field(embed, "Name history (linked account)").includes(
+        "0 previous names found"
+      ),
+      "External history must appear separately"
+    );
+    assert(
+      embed.length <= 6000,
+      "Embed must stay within the total Discord limit"
+    );
     assert(
       signupQueries === 2,
       "Should inspect signups and related Discord IDs"
@@ -219,14 +256,32 @@ test("/modcheck shows punishment history, UUID evidence and IGN verification pub
       "Names and reasons must never ping anyone"
     );
 
-    MinecraftNameHistoryAPI.lookupByUUID = async () => { throw new Error("Mock provider outage"); };
+    MinecraftNameHistoryAPI.lookupByUUID = async () => {
+      throw new Error("Mock provider outage");
+    };
     const failed = interaction(true);
     await command.execute(failed);
-    const failedEmbed = failed.replies.find((r: any) => r.type === "editReply")?.payload?.embeds?.[0];
-    assert(!!failedEmbed, "External outage must not prevent the moderation embed");
-    assert(field(failedEmbed, "Punishments") === field(embed, "Punishments"), "Punishment evidence must be preserved");
-    assert(field(failedEmbed, "Possible alt-account overlap") === field(embed, "Possible alt-account overlap"), "External outage must not affect alt assessment");
-    assert(field(failedEmbed, "Name history (linked account)").includes("unavailable"), "External outage must be reported separately");
+    const failedEmbed = failed.replies.find((r: any) => r.type === "editReply")
+      ?.payload?.embeds?.[0];
+    assert(
+      !!failedEmbed,
+      "External outage must not prevent the moderation embed"
+    );
+    assert(
+      field(failedEmbed, "Punishments") === field(embed, "Punishments"),
+      "Punishment evidence must be preserved"
+    );
+    assert(
+      field(failedEmbed, "Possible alt-account overlap") ===
+        field(embed, "Possible alt-account overlap"),
+      "External outage must not affect alt assessment"
+    );
+    assert(
+      field(failedEmbed, "Name history (linked account)").includes(
+        "unavailable"
+      ),
+      "External outage must be reported separately"
+    );
   } finally {
     (PrismaUtils as any).findPlayer = originalFind;
     (prismaClient.playerPunishment as any).findMany = originalPunishments;

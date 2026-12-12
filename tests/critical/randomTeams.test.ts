@@ -13,28 +13,62 @@ test("Random generation retains selected captains on their sides across rerolls"
   try {
     Math.random = () => 0;
     for (const count of [2, 3, 8, 21, 30, 60]) {
-      const rest = Array.from({ length: count - 2 }, (_, i) => mkPlayer("p" + i, "Player" + i));
+      const rest = Array.from({ length: count - 2 }, (_, i) =>
+        mkPlayer("p" + i, "Player" + i)
+      );
       game.teams = { RED: [red], BLUE: [blue], UNDECIDED: rest };
       const session = new RandomTeamPickingSession();
       await session.initialize({
         deferred: true,
         editReply: async () => ({ edit: async () => {} }),
       } as any);
-      assert(game.teams.RED.length === 1 && game.teams.BLUE.length === 1, "Preview does not commit");
-      await session.handleInteraction({ customId: "random-team-generate-reroll", update: async () => {} } as any);
+      assert(
+        game.teams.RED.length === 1 && game.teams.BLUE.length === 1,
+        "Preview does not commit"
+      );
+      await session.handleInteraction({
+        customId: "random-team-generate-reroll",
+        update: async () => {},
+      } as any);
       const preview = session.proposedTeams;
-      assert(preview.RED[0] === red && preview.BLUE[0] === blue, "Captains remain on their own sides");
-      assert(preview.BLUE.length === Math.ceil(count / 2) && preview.RED.length === Math.floor(count / 2), "Balanced sizes");
-      await session.handleInteraction({ customId: "random-team-accept", update: async () => {} } as any);
-      assert(game.getCaptainOfTeam("RED") === red && game.getCaptainOfTeam("BLUE") === blue, "Commit retains captains");
-      assert(game.teams.RED.every((p, i) => p === preview.RED[i]) && game.teams.BLUE.every((p, i) => p === preview.BLUE[i]), "Commit matches preview");
-      assert(new Set(game.getPlayers()).size === count && game.getPlayers().length === count, "Complete unique roster");
+      assert(
+        preview.RED[0] === red && preview.BLUE[0] === blue,
+        "Captains remain on their own sides"
+      );
+      assert(
+        preview.BLUE.length === Math.ceil(count / 2) &&
+          preview.RED.length === Math.floor(count / 2),
+        "Balanced sizes"
+      );
+      await session.handleInteraction({
+        customId: "random-team-accept",
+        update: async () => {},
+      } as any);
+      assert(
+        game.getCaptainOfTeam("RED") === red &&
+          game.getCaptainOfTeam("BLUE") === blue,
+        "Commit retains captains"
+      );
+      assert(
+        game.teams.RED.every((p, i) => p === preview.RED[i]) &&
+          game.teams.BLUE.every((p, i) => p === preview.BLUE[i]),
+        "Commit matches preview"
+      );
+      assert(
+        new Set(game.getPlayers()).size === count &&
+          game.getPlayers().length === count,
+        "Complete unique roster"
+      );
       assert(game.hasFinalizedPlayableTeams(), "Teams can start");
       game.changeHowTeamsDecided(null);
     }
     game.resetTeams();
     const regenerated = game.simulateShuffledTeams();
-    assert(regenerated.RED.filter(p => p.captain).length === 1 && regenerated.BLUE.filter(p => p.captain).length === 1, "Reset retains captain identities on opposite sides");
+    assert(
+      regenerated.RED.filter((p) => p.captain).length === 1 &&
+        regenerated.BLUE.filter((p) => p.captain).length === 1,
+      "Reset retains captain identities on opposite sides"
+    );
   } finally {
     Math.random = originalRandom;
     game.reset();
@@ -166,17 +200,34 @@ test("Random team reroll updates the previewed teams used on accept", async () =
     const originalEdit = session.embedMessage!.edit;
     for (const code of [10062, 50013, 10008]) {
       const failure = Object.assign(new Error("Discord failure"), { code });
-      const button = code === 10062
-        ? { ...rerollButton, update: async () => { throw failure; } }
-        : rerollButton;
-      session.embedMessage!.edit = (async () => { throw failure; }) as any;
+      const button =
+        code === 10062
+          ? {
+              ...rerollButton,
+              update: async () => {
+                throw failure;
+              },
+            }
+          : rerollButton;
+      session.embedMessage!.edit = (async () => {
+        throw failure;
+      }) as any;
       try {
         await session.handleInteraction(button);
-        assert(code === 10008, "Only a missing message is handled by the obsolete-message guard");
+        assert(
+          code === 10008,
+          "Only a missing message is handled by the obsolete-message guard"
+        );
       } catch (error) {
-        assert(error === failure && code !== 10008, "Discord failure propagates");
+        assert(
+          error === failure && code !== 10008,
+          "Discord failure propagates"
+        );
       }
-      assert(session.proposedTeams === previous, "Failed reroll must retain the visible proposal");
+      assert(
+        session.proposedTeams === previous,
+        "Failed reroll must retain the visible proposal"
+      );
     }
     session.embedMessage!.edit = originalEdit;
     await session.handleInteraction(rerollButton as any);

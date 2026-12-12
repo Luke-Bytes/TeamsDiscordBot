@@ -6,6 +6,8 @@
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
+    "incremental": true,
+    "tsBuildInfoFile": "./node_modules/.cache/teams-validation/default.tsbuildinfo",
     "allowJs": true,
     "forceConsistentCasingInFileNames": true,
     "removeComments": true,

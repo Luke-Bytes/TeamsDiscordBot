@@ -14,7 +14,7 @@ const MAX_ROWS = 40_000;
 export function requestedTeammateHistory(
   question: string
 ): TeammateRequest | null {
-  const q = question.trim().replace(/[?!\.]+$/, "");
+  const q = question.trim().replace(/[?!.]+$/, "");
   const scope =
     /\s+(?:in |during |for )?(?:season (\d{1,4})|(this|current|active) season|all[- ]time|ever|across all seasons)$/i.exec(
       q

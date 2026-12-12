@@ -362,7 +362,10 @@ export default class PlayerCommand implements Command {
         }
       }
     } catch (error) {
-      console.error(`Player command failed guild=${interaction.guild?.id ?? "unknown"} subcommand=${subcommand}`, error);
+      console.error(
+        `Player command failed guild=${interaction.guild?.id ?? "unknown"} subcommand=${subcommand}`,
+        error
+      );
       await interaction.editReply(
         "An error occurred managing players. Some changes may have succeeded; check the roster and Discord roles before retrying."
       );

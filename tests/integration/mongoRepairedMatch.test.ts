@@ -371,11 +371,62 @@ for (const unrated of [false, true]) {
               "Exact Elo history"
             );
         }
-        const caller = { guildId: guild.id, discordUserId: players[0].discordSnowflake, verifyMembership: async () => ({ member: true, organiser: false }) };
-        const captainRanking = await executeAiTool("get_statistical_ranking", JSON.stringify({ metric: "captain_win_rate", scope: "season", season: number }), caller) as any;
-        const mvpRanking = await executeAiTool("get_statistical_ranking", JSON.stringify({ metric: "mvps", scope: "season", season: number, limit: 2 }), caller) as any;
-        equal([captainRanking.status, captainRanking.population, captainRanking.entries.map((p:any)=>[p.value,p.denominator])], ["ok",2,[[100,1],[0,1]]], "Repaired completed captain records ranked from persisted winner");
-        equal([mvpRanking.status,mvpRanking.population,mvpRanking.entries.map((p:any)=>[p.value,p.rank,p.tied])], ["ok",20,[[1,1,2],[1,1,2]]], "Repaired MVP awards share first position");
+        const caller = {
+          guildId: guild.id,
+          discordUserId: players[0].discordSnowflake,
+          verifyMembership: async () => ({ member: true, organiser: false }),
+        };
+        const captainRanking = (await executeAiTool(
+          "get_statistical_ranking",
+          JSON.stringify({
+            metric: "captain_win_rate",
+            scope: "season",
+            season: number,
+          }),
+          caller
+        )) as any;
+        const mvpRanking = (await executeAiTool(
+          "get_statistical_ranking",
+          JSON.stringify({
+            metric: "mvps",
+            scope: "season",
+            season: number,
+            limit: 2,
+          }),
+          caller
+        )) as any;
+        equal(
+          [
+            captainRanking.status,
+            captainRanking.population,
+            captainRanking.entries.map((p: any) => [p.value, p.denominator]),
+          ],
+          [
+            "ok",
+            2,
+            [
+              [100, 1],
+              [0, 1],
+            ],
+          ],
+          "Repaired completed captain records ranked from persisted winner"
+        );
+        equal(
+          [
+            mvpRanking.status,
+            mvpRanking.population,
+            mvpRanking.entries.map((p: any) => [p.value, p.rank, p.tied]),
+          ],
+          [
+            "ok",
+            20,
+            [
+              [1, 1, 2],
+              [1, 1, 2],
+            ],
+          ],
+          "Repaired MVP awards share first position"
+        );
         check(retrieval > 0, "Leaderboard retrieval reached after persistence");
         equal(
           posting,

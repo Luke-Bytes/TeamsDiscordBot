@@ -55,20 +55,14 @@ export default class GameRequestCommand implements Command {
         .setName("duel")
         .setDescription("Duel?")
         .setRequired(false)
-        .addChoices(
-          { name: "Yes", value: "Yes" },
-          { name: "No", value: "No" }
-        )
+        .addChoices({ name: "Yes", value: "Yes" }, { name: "No", value: "No" })
     )
     .addStringOption((option) =>
       option
         .setName("looking_for_players")
         .setDescription("Looking for players?")
         .setRequired(false)
-        .addChoices(
-          { name: "Yes", value: "Yes" },
-          { name: "No", value: "No" }
-        )
+        .addChoices({ name: "Yes", value: "Yes" }, { name: "No", value: "No" })
     )
     .addStringOption((option) =>
       option
@@ -83,7 +77,9 @@ export default class GameRequestCommand implements Command {
         )
     );
 
-  async handleAutocomplete(interaction: AutocompleteInteraction): Promise<void> {
+  async handleAutocomplete(
+    interaction: AutocompleteInteraction
+  ): Promise<void> {
     const focused = interaction.options.getFocused(true);
     const query = String(focused.value ?? "").toLowerCase();
     if (focused.name === "banned_classes") {
@@ -135,7 +131,8 @@ export default class GameRequestCommand implements Command {
     const leaderIgn = player?.latestIGN ?? "";
     const bannedClasses = interaction.options.getString("banned_classes", true);
     const map = interaction.options.getString("map", true);
-    const phase5Type = interaction.options.getString("phase_5_type") ?? "Nothing";
+    const phase5Type =
+      interaction.options.getString("phase_5_type") ?? "Nothing";
     const duel = interaction.options.getString("duel") ?? "Yes";
     const lookingForPlayers =
       interaction.options.getString("looking_for_players") ?? "No";

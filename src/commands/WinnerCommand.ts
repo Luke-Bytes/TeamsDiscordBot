@@ -59,7 +59,10 @@ export default class WinnerCommand implements Command {
     try {
       const game = CurrentGameManager.getCurrentGame();
       if (!game.announced || game.isRestarting) {
-        await interaction.reply({ content: "No active game can accept a winner right now.", flags: MessageFlags.Ephemeral });
+        await interaction.reply({
+          content: "No active game can accept a winner right now.",
+          flags: MessageFlags.Ephemeral,
+        });
         return;
       }
       const redCaptain = game.getCaptainOfTeam("RED");
@@ -156,11 +159,15 @@ export default class WinnerCommand implements Command {
     }
 
     const game = CurrentGameManager.getCurrentGame();
-    if (game.getLifecycleToken() !== pending.lifecycleToken ||
-        !game.announced || game.isRestarting) {
+    if (
+      game.getLifecycleToken() !== pending.lifecycleToken ||
+      !game.announced ||
+      game.isRestarting
+    ) {
       this.pendingConfirmations.delete(interaction.message.id);
       await interaction.reply({
-        content: "This winner confirmation has expired or the game is shutting down.",
+        content:
+          "This winner confirmation has expired or the game is shutting down.",
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -196,7 +203,10 @@ export default class WinnerCommand implements Command {
         components: [],
       });
     } catch (error) {
-      console.warn("Winner was set, but confirmation response failed; do not retry blindly", error);
+      console.warn(
+        "Winner was set, but confirmation response failed; do not retry blindly",
+        error
+      );
     }
   }
 }

@@ -19,43 +19,46 @@ test("season configure parses UTC dates, explicit offsets, and off, and rejects 
   try {
     (PermissionsUtil as any).isUserAuthorised = async () => true;
     for (const option of ["start", "end"]) {
-    for (const [input, expected] of [
-      ["2099-11-13", "2099-11-13T00:00:00.000Z"],
-      ["2099-11-13T18:30:00+01:00", "2099-11-13T17:30:00.000Z"],
-      ["off", null],
-      ["Friday", "invalid"],
-      ["2099-02-30", "invalid"],
-      ["2099-11-13T18:30", "invalid"],
-    ]) {
-      let called = false;
-      let reply = "";
-      (SeasonService as any).configure = async (configuration: any) => {
-        called = true;
+      for (const [input, expected] of [
+        ["2099-11-13", "2099-11-13T00:00:00.000Z"],
+        ["2099-11-13T18:30:00+01:00", "2099-11-13T17:30:00.000Z"],
+        ["off", null],
+        ["Friday", "invalid"],
+        ["2099-02-30", "invalid"],
+        ["2099-11-13T18:30", "invalid"],
+      ]) {
+        let called = false;
+        let reply = "";
+        (SeasonService as any).configure = async (configuration: any) => {
+          called = true;
+          assert(
+            ((option === "start"
+              ? configuration.firstRolloverAt
+              : configuration.scheduledEndAt
+            )?.toISOString() ?? null) === expected,
+            "Start parses to the intended instant"
+          );
+          return { number: 6, firstRolloverAt: configuration.firstRolloverAt };
+        };
+        await new SeasonCommand().execute({
+          options: {
+            getSubcommand: () => "configure",
+            getInteger: () => null,
+            getString: (name: string) => (name === option ? input : null),
+          },
+          reply: async ({ content }: any) => {
+            reply = content;
+          },
+        } as any);
         assert(
-          ((option === "start" ? configuration.firstRolloverAt : configuration.scheduledEndAt)?.toISOString() ?? null) === expected,
-          "Start parses to the intended instant"
+          called === (expected !== "invalid"),
+          "Only unambiguous valid dates reach the service"
         );
-        return { number: 6, firstRolloverAt: configuration.firstRolloverAt };
-      };
-      await new SeasonCommand().execute({
-        options: {
-          getSubcommand: () => "configure",
-          getInteger: () => null,
-          getString: (name: string) => (name === option ? input : null),
-        },
-        reply: async ({ content }: any) => {
-          reply = content;
-        },
-      } as any);
-      assert(
-        called === (expected !== "invalid"),
-        "Only unambiguous valid dates reach the service"
-      );
-      assert(
-        reply.length > 0,
-        "The organiser receives a result or validation error"
-      );
-    }
+        assert(
+          reply.length > 0,
+          "The organiser receives a result or validation error"
+        );
+      }
     }
   } finally {
     SeasonService.configure = originalConfigure;
@@ -369,13 +372,42 @@ test("configure preserves omitted scheduling and ranked limits, supports clearin
 });
 
 test("public progress reveals a game cap only near it when a deadline applies", () => {
-  const season = { gameLimit: 30, rolloverDeadline: new Date(), firstRolloverAt: null };
-  assert(SeasonService.formatGameProgress(season, 11) === "11 games", "Distant cap hidden");
-  assert(SeasonService.formatGameProgress(season, 24) === "24 games", "Six games left");
-  assert(SeasonService.formatGameProgress(season, 25) === "25/30 games", "Five games left");
-  assert(SeasonService.formatGameProgress({...season, gameLimit: null}, 1) === "1 game", "Date-only count");
-  assert(SeasonService.formatGameProgress({...season, rolloverDeadline: null}, 11) === "11/30 games", "Game-only cap visible");
-  assert(SeasonService.formatGameProgress({...season, firstRolloverAt: new Date()}, 29) === "29 games", "Legacy scheduled rollover ignores cap");
+  const season = {
+    gameLimit: 30,
+    rolloverDeadline: new Date(),
+    firstRolloverAt: null,
+  };
+  assert(
+    SeasonService.formatGameProgress(season, 11) === "11 games",
+    "Distant cap hidden"
+  );
+  assert(
+    SeasonService.formatGameProgress(season, 24) === "24 games",
+    "Six games left"
+  );
+  assert(
+    SeasonService.formatGameProgress(season, 25) === "25/30 games",
+    "Five games left"
+  );
+  assert(
+    SeasonService.formatGameProgress({ ...season, gameLimit: null }, 1) ===
+      "1 game",
+    "Date-only count"
+  );
+  assert(
+    SeasonService.formatGameProgress(
+      { ...season, rolloverDeadline: null },
+      11
+    ) === "11/30 games",
+    "Game-only cap visible"
+  );
+  assert(
+    SeasonService.formatGameProgress(
+      { ...season, firstRolloverAt: new Date() },
+      29
+    ) === "29 games",
+    "Legacy scheduled rollover ignores cap"
+  );
 });
 
 test("custom end date persists, replaces calendar deadline and permits date-only rollover", async () => {
@@ -399,21 +431,50 @@ test("custom end date persists, replaces calendar deadline and permits date-only
     let games = 11;
     (prismaClient.game as any).count = async () => games;
     let reason: SeasonClosureReason | undefined;
-    service.closeSeason = async (_season: any, value: SeasonClosureReason) => { reason = value; };
+    service.closeSeason = async (_season: any, value: SeasonClosureReason) => {
+      reason = value;
+    };
     const end = new Date(Date.now() + 86_400_000);
     await SeasonService.configure({ scheduledEndAt: end });
-    assert(season.firstRolloverAt === null && season.rolloverDeadline === end && season.gameLimit === 30, "Custom date replaces legacy schedule but retains cap");
+    assert(
+      season.firstRolloverAt === null &&
+        season.rolloverDeadline === end &&
+        season.gameLimit === 30,
+      "Custom date replaces legacy schedule but retains cap"
+    );
     await SeasonService.configure({ nextTypeOverride: SeasonType.RELAXED });
-    assert(season.rolloverDeadline === end, "Unrelated configuration preserves custom date");
+    assert(
+      season.rolloverDeadline === end,
+      "Unrelated configuration preserves custom date"
+    );
     games = 30;
-    assert((await SeasonService.evaluateRollover(false)).closed && reason === SeasonClosureReason.GAME_LIMIT, "Game limit can close before custom date");
+    assert(
+      (await SeasonService.evaluateRollover(false)).closed &&
+        reason === SeasonClosureReason.GAME_LIMIT,
+      "Game limit can close before custom date"
+    );
     await SeasonService.configure({ gameLimit: null });
-    assert(!(await SeasonService.evaluateRollover(false)).closed, "Date-only ignores number of games");
+    assert(
+      !(await SeasonService.evaluateRollover(false)).closed,
+      "Date-only ignores number of games"
+    );
     season.scheduledEndAt = season.rolloverDeadline = new Date(0);
-    assert((await SeasonService.evaluateRollover(true)).pending, "Due custom end waits for current game");
-    assert((await SeasonService.evaluateRollover(false)).closed && String(reason) === SeasonClosureReason.SCHEDULED, "Date-only closes when due");
+    assert(
+      (await SeasonService.evaluateRollover(true)).pending,
+      "Due custom end waits for current game"
+    );
+    assert(
+      (await SeasonService.evaluateRollover(false)).closed &&
+        String(reason) === SeasonClosureReason.SCHEDULED,
+      "Date-only closes when due"
+    );
     await SeasonService.configure({ scheduledEndAt: null });
-    assert(season.scheduledEndAt === null && season.rolloverDeadline.getTime() === SeasonService.calculateDeadline(season.startDate, 2)?.getTime(), "Clearing custom date restores calendar deadline");
+    assert(
+      season.scheduledEndAt === null &&
+        season.rolloverDeadline.getTime() ===
+          SeasonService.calculateDeadline(season.startDate, 2)?.getTime(),
+      "Clearing custom date restores calendar deadline"
+    );
   });
 });
 
@@ -667,13 +728,29 @@ test("season admission waits for closure and rejects direct installation during 
     const game = CurrentGameManager.getCurrentGame();
     const originalClaim = prismaClient.season.updateMany;
     const originalFinish = service.finishClosure;
-    const oldSeason = { id: "old", number: 1, type: SeasonType.RANKED, gameLimit: 1, isActive: true };
-    const nextSeason = { id: "next", number: 2, type: SeasonType.RELAXED, gameLimit: null, isActive: true };
+    const oldSeason = {
+      id: "old",
+      number: 1,
+      type: SeasonType.RANKED,
+      gameLimit: 1,
+      isActive: true,
+    };
+    const nextSeason = {
+      id: "next",
+      number: 2,
+      type: SeasonType.RELAXED,
+      gameLimit: null,
+      isActive: true,
+    };
     let active: any = oldSeason;
     let entered!: () => void;
     let release!: () => void;
-    const started = new Promise<void>((resolve) => { entered = resolve; });
-    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
     let rollover: Promise<any> | undefined;
     let admission: Promise<string> | undefined;
     try {
@@ -686,13 +763,22 @@ test("season admission waits for closure and rejects direct installation during 
         await blocked;
         return { count: 1 };
       };
-      service.finishClosure = async () => { active = nextSeason; return nextSeason; };
+      service.finishClosure = async () => {
+        active = nextSeason;
+        return nextSeason;
+      };
       rollover = SeasonService.evaluateRollover();
       await started;
       let refused = false;
-      try { game.beginConfirmedAnnouncement(); }
-      catch (error) { refused = String(error).includes("rollover is in progress"); }
-      assert(refused && !game.announced, "Direct game installation cannot bypass a closure claim");
+      try {
+        game.beginConfirmedAnnouncement();
+      } catch (error) {
+        refused = String(error).includes("rollover is in progress");
+      }
+      assert(
+        refused && !game.announced,
+        "Direct game installation cannot bypass a closure claim"
+      );
 
       admission = SeasonService.withGameAdmission((season) => {
         game.isRelaxedSeason = season.type === SeasonType.RELAXED;
@@ -700,15 +786,30 @@ test("season admission waits for closure and rejects direct installation during 
         return season.id;
       });
       await Promise.resolve();
-      assert(!game.announced, "Queued admission cannot install while the claim is pending");
+      assert(
+        !game.announced,
+        "Queued admission cannot install while the claim is pending"
+      );
       release();
       assert((await rollover).closed, "Original season closes");
-      assert(await admission === "next", "Admission reads successor under the lifecycle lock");
-      assert(game.announced && game.isRelaxedSeason && game.noElo, "Successor rating rules apply to the next game");
+      assert(
+        (await admission) === "next",
+        "Admission reads successor under the lifecycle lock"
+      );
+      assert(
+        game.announced && game.isRelaxedSeason && game.noElo,
+        "Successor rating rules apply to the next game"
+      );
       let typeRejected = false;
-      try { await SeasonService.configure({ currentType: SeasonType.RANKED }); }
-      catch (error) { typeRejected = String(error).includes("while a game is announced"); }
-      assert(typeRejected, "Season type cannot change beneath an announced game");
+      try {
+        await SeasonService.configure({ currentType: SeasonType.RANKED });
+      } catch (error) {
+        typeRejected = String(error).includes("while a game is announced");
+      }
+      assert(
+        typeRejected,
+        "Season type cannot change beneath an announced game"
+      );
     } finally {
       release();
       await rollover?.catch(() => {});
@@ -726,22 +827,36 @@ test("overlapping maintenance ticks coalesce without delaying queued manual work
   const originalDelivery = service.deliverPendingAnnouncements;
   let entered!: () => void;
   let release!: () => void;
-  const started = new Promise<void>((resolve) => { entered = resolve; });
-  const blocked = new Promise<void>((resolve) => { release = resolve; });
+  const started = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   let calls = 0;
   try {
     service.maintainSeasons = async () => {
-      if (++calls === 1) { entered(); await blocked; }
+      if (++calls === 1) {
+        entered();
+        await blocked;
+      }
     };
     service.deliverPendingAnnouncements = async () => {};
     const first = service.periodicMaintenance();
     await started;
-    const ticks = Array.from({ length: 20 }, () => service.periodicMaintenance());
+    const ticks = Array.from({ length: 20 }, () =>
+      service.periodicMaintenance()
+    );
     let callsBeforeManual = -1;
-    const manual = service.serializeLifecycle(async () => { callsBeforeManual = calls; });
+    const manual = service.serializeLifecycle(async () => {
+      callsBeforeManual = calls;
+    });
     release();
     await Promise.all([first, ...ticks, manual]);
-    assert(callsBeforeManual === 2, "Only one pending pass is retained for a deadline reached mid-pass");
+    assert(
+      callsBeforeManual === 2,
+      "Only one pending pass is retained for a deadline reached mid-pass"
+    );
     assert(calls === 2, "Redundant ticks do not accumulate behind manual work");
     await service.periodicMaintenance();
     assert(calls === 3, "Later timer can run a fresh maintenance pass");
@@ -859,7 +974,14 @@ test("season command exposes the organiser lifecycle surface", () => {
   const names = (json.options ?? []).map((option) => option.name).sort();
   assert(
     JSON.stringify(names) ===
-      JSON.stringify(["activate", "configure", "end", "start", "status", "view"]),
+      JSON.stringify([
+        "activate",
+        "configure",
+        "end",
+        "start",
+        "status",
+        "view",
+      ]),
     "Season command includes confirmed activation"
   );
 });
@@ -897,7 +1019,10 @@ test("season activation captures the exact season pair and requires organiser co
     assert(previews === 0, "Unauthorised request does not reach service");
     authorised = true;
     await command.execute(interaction);
-    assert(Number(previews) === 1 && activations === 0, "Preview does not mutate");
+    assert(
+      Number(previews) === 1 && activations === 0,
+      "Preview does not mutate"
+    );
     const button = {
       user: interaction.user,
       guildId: "guild",
@@ -908,7 +1033,10 @@ test("season activation captures the exact season pair and requires organiser co
       editReply: async () => {},
       reply: async () => {},
     } as any;
-    await Promise.all([command.handleButtonPress(button), command.handleButtonPress(button)]);
+    await Promise.all([
+      command.handleButtonPress(button),
+      command.handleButtonPress(button),
+    ]);
     assert(Number(activations) === 1, "Only one confirmation mutates");
   } finally {
     PermissionsUtil.isUserAuthorised = originalAuthorised;

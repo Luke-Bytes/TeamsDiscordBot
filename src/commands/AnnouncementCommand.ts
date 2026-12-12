@@ -2,7 +2,6 @@ import {
   SlashCommandBuilder,
   ChatInputCommandInteraction,
   Message,
-  EmbedBuilder,
   ButtonInteraction,
   ButtonBuilder,
   ActionRowBuilder,
@@ -23,7 +22,12 @@ import path from "path";
 import { Command } from "../commands/CommandInterface.js";
 import { AnniClass, AnniMap, SeasonType } from "@prisma/client";
 import { prettifyName, randomEnum, formatTimestamp } from "../util/Utils.js";
-import { announcementClassChoices, announcementMapChoices, parseAnnouncementTime } from "../util/AnnouncementOptions";
+import {
+  announcementClassChoices,
+  announcementMapChoices,
+  parseAnnouncementTime,
+} from "../util/AnnouncementOptions";
+import { announcementEmbed } from "../util/AnnouncementEmbed";
 import { Channels } from "../Channels";
 import { CurrentGameManager } from "../logic/CurrentGameManager";
 import { normalPickingCleanupChannels } from "../logic/EventPickingOwnership";
@@ -38,7 +42,10 @@ import { MatchRecoveryGate } from "../logic/MatchRecoveryGate";
 import { ModifierSelector } from "../logic/ModifierSelector";
 import { SeasonService } from "../database/SeasonService";
 import { scenarioRegistry } from "../logic/scenarios/ScenarioRegistry";
-import { announcementScenarioEmbeds, publishScenarioInformation } from "../logic/scenarios/ScenarioAnnouncementInformation";
+import {
+  announcementScenarioEmbeds,
+  publishScenarioInformation,
+} from "../logic/scenarios/ScenarioAnnouncementInformation";
 import {
   GameChannelPreflight,
   formatGameChannelPreflight,
@@ -74,20 +81,39 @@ export default class AnnouncementCommand implements Command {
     "announcement-custom-value",
   ];
 
-  private get announcementPreviewMessage() { return GameInstance.getInstance().announcementPreviewMessage; }
-  private set announcementPreviewMessage(message: Message | undefined) { GameInstance.getInstance().announcementPreviewMessage = message; }
-  private get announcementMessage() { return GameInstance.getInstance().announcementMessage; }
-  private set announcementMessage(message: Message | undefined) { GameInstance.getInstance().announcementMessage = message; }
+  private get announcementPreviewMessage() {
+    return GameInstance.getInstance().announcementPreviewMessage;
+  }
+  private set announcementPreviewMessage(message: Message | undefined) {
+    GameInstance.getInstance().announcementPreviewMessage = message;
+  }
+  private get announcementMessage() {
+    return GameInstance.getInstance().announcementMessage;
+  }
+  private set announcementMessage(message: Message | undefined) {
+    GameInstance.getInstance().announcementMessage = message;
+  }
 
-  private isCurrentAnnouncementMessage(interaction: ButtonInteraction): boolean {
+  private isCurrentAnnouncementMessage(
+    interaction: ButtonInteraction
+  ): boolean {
     const message = interaction.message;
-    return !!message && [this.announcementPreviewMessage, this.announcementMessage].some(
-      (current) => !!current && (current === message || (!!current.id && current.id === message.id))
+    return (
+      !!message &&
+      [this.announcementPreviewMessage, this.announcementMessage].some(
+        (current) =>
+          !!current &&
+          (current === message || (!!current.id && current.id === message.id))
+      )
     );
   }
 
-  private async runLifecycleOperation<T>(operation: () => Promise<T>): Promise<T> {
-    return TeamCommand.instance ? TeamCommand.instance.runRosterOperation(operation) : operation();
+  private async runLifecycleOperation<T>(
+    operation: () => Promise<T>
+  ): Promise<T> {
+    return TeamCommand.instance
+      ? TeamCommand.instance.runRosterOperation(operation)
+      : operation();
   }
 
   /** Reattach the original Discord-owned message; never announce or ping again. */
@@ -183,13 +209,24 @@ export default class AnnouncementCommand implements Command {
                 )
             )
             .addBooleanOption((option) =>
-              option.setName("no_elo").setDescription("Explicitly make the game unrated (default: No)").setRequired(false)
+              option
+                .setName("no_elo")
+                .setDescription(
+                  "Explicitly make the game unrated (default: No)"
+                )
+                .setRequired(false)
             )
             .addStringOption((option) =>
-              option.setName("scenario").setDescription("Optional game scenario (default: None)").setRequired(false)
+              option
+                .setName("scenario")
+                .setDescription("Optional game scenario (default: None)")
+                .setRequired(false)
                 .addChoices(
                   { name: "None", value: "none" },
-                  ...scenarioRegistry.available().slice(0, 24).map((s) => ({ name: s.name, value: s.id }))
+                  ...scenarioRegistry
+                    .available()
+                    .slice(0, 24)
+                    .map((s) => ({ name: s.name, value: s.id }))
                 )
             )
         );
@@ -369,7 +406,9 @@ export default class AnnouncementCommand implements Command {
     interaction: ChatInputCommandInteraction
   ) {
     if (GameInstance.getInstance().announced) {
-      await interaction.editReply("A game is already announced. Finish or explicitly cancel it before starting another announcement.");
+      await interaction.editReply(
+        "A game is already announced. Finish or explicitly cancel it before starting another announcement."
+      );
       return;
     }
     const organiser = interaction.options.getString("organiser");
@@ -382,16 +421,25 @@ export default class AnnouncementCommand implements Command {
     }
 
     const scenarioId = interaction.options.getString("scenario") ?? "none";
-    const noElo = scenarioId === "the-impostors" || (interaction.options.getBoolean("no_elo") ?? false);
-    if (noElo && interaction.options.getString("doubleelo")?.toLowerCase() === "yes") {
-      await interaction.editReply("No Elo and Double Elo cannot be enabled together. Choose one.");
+    const noElo =
+      scenarioId === "the-impostors" ||
+      (interaction.options.getBoolean("no_elo") ?? false);
+    if (
+      noElo &&
+      interaction.options.getString("doubleelo")?.toLowerCase() === "yes"
+    ) {
+      await interaction.editReply(
+        "No Elo and Double Elo cannot be enabled together. Choose one."
+      );
       return;
     }
     const game = CurrentGameManager.getCurrentGame();
     try {
       game.scenarios.configure(scenarioId);
     } catch (error) {
-      await interaction.editReply(error instanceof Error ? error.message : "Scenario is unavailable.");
+      await interaction.editReply(
+        error instanceof Error ? error.message : "Scenario is unavailable."
+      );
       return;
     }
     game.organiserNoElo = noElo;
@@ -446,7 +494,6 @@ export default class AnnouncementCommand implements Command {
     GameInstance.getInstance().host = host;
 
     this.announcementPreviewMessage = await interaction.editReply(embed);
-
   }
 
   private resetModifierDerivedState(): void {
@@ -482,7 +529,6 @@ export default class AnnouncementCommand implements Command {
         break;
     }
   }
-
 
   async execute(interaction: ChatInputCommandInteraction): Promise<void> {
     const member = interaction.guild?.members.cache.get(interaction.user.id);
@@ -529,7 +575,8 @@ export default class AnnouncementCommand implements Command {
           try {
             await this.handleAnnouncementStart(interaction);
           } finally {
-            if (!game.announced && !game.announcementPreviewMessage) game.reset();
+            if (!game.announced && !game.announcementPreviewMessage)
+              game.reset();
           }
         });
         break;
@@ -537,8 +584,15 @@ export default class AnnouncementCommand implements Command {
       case "cancel": {
         const token = GameInstance.getInstance().getLifecycleToken();
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
-        const cancelled = await CurrentGameManager.cancelCurrentGame(interaction.guild!, token);
-        await interaction.editReply(cancelled ? "Cancelled announcement." : "The game changed or has already started. Use the normal game end and shutdown commands for a played game.");
+        const cancelled = await CurrentGameManager.cancelCurrentGame(
+          interaction.guild!,
+          token
+        );
+        await interaction.editReply(
+          cancelled
+            ? "Cancelled announcement."
+            : "The game changed or has already started. Use the normal game end and shutdown commands for a played game."
+        );
         break;
       }
     }
@@ -548,7 +602,9 @@ export default class AnnouncementCommand implements Command {
     // Message fetch failure after recovery must never turn an existing game
     // into a second announcement or repeat a role ping.
     if (GameInstance.getInstance().announced) {
-      throw new Error("An active game is already announced; duplicate announcement blocked.");
+      throw new Error(
+        "An active game is already announced; duplicate announcement blocked."
+      );
     }
     const blocked = MatchRecoveryGate.getBlockReason();
     if (blocked) throw new Error(`Cannot announce a new match: ${blocked}`);
@@ -562,10 +618,14 @@ export default class AnnouncementCommand implements Command {
     const token = game.getLifecycleToken();
     const embed = await SeasonService.withGameAdmission((season) => {
       if (game.getLifecycleToken() !== token || game.announced)
-        throw new Error("The announcement changed while waiting for the season.");
+        throw new Error(
+          "The announcement changed while waiting for the season."
+        );
       const relaxed = season.type === SeasonType.RELAXED;
       if (game.isRelaxedSeason !== relaxed)
-        throw new Error("The season rating rules changed. Cancel and recreate the announcement preview before confirming.");
+        throw new Error(
+          "The season rating rules changed. Cancel and recreate the announcement preview before confirming."
+        );
       const currentEmbed = this.createGameAnnouncementEmbed(false).embeds?.[0];
       game.beginConfirmedAnnouncement();
       return currentEmbed;
@@ -578,7 +638,6 @@ export default class AnnouncementCommand implements Command {
     this.announcementMessage = await Channels.announcements.send({
       embeds: [embed],
     });
-
 
     const notifyRoleId = ConfigManager.getConfig().roles.gameNotify;
     if (ping && notifyRoleId) {
@@ -593,10 +652,15 @@ export default class AnnouncementCommand implements Command {
       const game = GameInstance.getInstance();
       const scenario = game.scenarios.definition;
       await Channels.registration.send({
-        content: "**🎉 A new Friendly Wars game has been announced!**\n" +
+        content:
+          "**🎉 A new Friendly Wars game has been announced!**\n" +
           "Click **Register** to join or **Unregister** if you can no longer play. You can also use `/register` or `/unregister`." +
           (scenario ? `\n**${scenario.name}:** ${scenario.description}` : ""),
-        components: [registrationButton(lifecycle).addComponents(unregisterButton(lifecycle))],
+        components: [
+          registrationButton(lifecycle).addComponents(
+            unregisterButton(lifecycle)
+          ),
+        ],
       });
     }
 
@@ -604,7 +668,14 @@ export default class AnnouncementCommand implements Command {
     const chatChannelIds = [config.channels.gameFeed];
 
     try {
-      await DiscordUtil.cleanUpAllChannelMessages(guild, await normalPickingCleanupChannels(guild.id, chatChannelIds, config.channels.teamPickingChat));
+      await DiscordUtil.cleanUpAllChannelMessages(
+        guild,
+        await normalPickingCleanupChannels(
+          guild.id,
+          chatChannelIds,
+          config.channels.teamPickingChat
+        )
+      );
     } catch (error) {
       console.error("Failed to clean up game-feed while announcing:", error);
     }
@@ -624,7 +695,9 @@ export default class AnnouncementCommand implements Command {
         components: this.getEditComponents(true),
       });
     }
-    console.info(`event=game.announcement game=${lifecycle} outcome=succeeded duration_ms=${Date.now() - announcedAt}`);
+    console.info(
+      `event=game.announcement game=${lifecycle} outcome=succeeded duration_ms=${Date.now() - announcedAt}`
+    );
   }
 
   private async confirmWithPreflight(
@@ -646,7 +719,9 @@ export default class AnnouncementCommand implements Command {
         ? `\n\n${formatGameChannelPreflight(report)}`
         : "";
       if (!report.issues.length) {
-        console.info(`Announcement pre-flight passed (${report.checked} channels checked).`);
+        console.info(
+          `Announcement pre-flight passed (${report.checked} channels checked).`
+        );
       }
     } catch (error) {
       console.error("Announcement pre-flight could not complete:", error);
@@ -656,12 +731,18 @@ export default class AnnouncementCommand implements Command {
 
     try {
       const confirmed = await this.runLifecycleOperation(async () => {
-        if (!this.isCurrentAnnouncementMessage(interaction) || GameInstance.getInstance().announced) return false;
+        if (
+          !this.isCurrentAnnouncementMessage(interaction) ||
+          GameInstance.getInstance().announced
+        )
+          return false;
         await this.handleAnnouncementConfirm(interaction.guild!, ping);
         return true;
       });
       if (!confirmed) {
-        await interaction.editReply("This announcement has already been confirmed or is no longer active.");
+        await interaction.editReply(
+          "This announcement has already been confirmed or is no longer active."
+        );
         return;
       }
       await interaction.editReply(
@@ -672,7 +753,9 @@ export default class AnnouncementCommand implements Command {
       await interaction.editReply(
         GameInstance.getInstance().announced
           ? "Announcement may be partially published. Inspect the current game and bot logs before attempting any further action; do not retry the same confirmation."
-          : error instanceof Error && error.message === "The season rating rules changed. Cancel and recreate the announcement preview before confirming."
+          : error instanceof Error &&
+              error.message ===
+                "The season rating rules changed. Cancel and recreate the announcement preview before confirming."
             ? error.message
             : "Could not send the announcement. No permission changes were made; check the bot logs."
       );
@@ -748,7 +831,10 @@ export default class AnnouncementCommand implements Command {
     interaction: ButtonInteraction
   ): Promise<void> {
     if (!this.isOrganiserInteraction(interaction)) {
-      await interaction.reply({ content: "Only organisers can manage announcements.", flags: MessageFlags.Ephemeral });
+      await interaction.reply({
+        content: "Only organisers can manage announcements.",
+        flags: MessageFlags.Ephemeral,
+      });
       return;
     }
     if (interaction.customId.startsWith("announcement-custom-")) {
@@ -756,7 +842,10 @@ export default class AnnouncementCommand implements Command {
       return;
     }
     if (!this.isCurrentAnnouncementMessage(interaction)) {
-      await interaction.reply({ content: "This announcement is no longer active.", flags: MessageFlags.Ephemeral });
+      await interaction.reply({
+        content: "This announcement is no longer active.",
+        flags: MessageFlags.Ephemeral,
+      });
       return;
     }
     if (
@@ -797,10 +886,14 @@ export default class AnnouncementCommand implements Command {
           );
           break;
         }
-        if (await CurrentGameManager.cancelCurrentGame(interaction.guild!, token)) {
+        if (
+          await CurrentGameManager.cancelCurrentGame(interaction.guild!, token)
+        ) {
           await interaction.editReply("Cancelled announcement.");
         } else {
-          await interaction.editReply("The game changed or has already started. Use the normal game end and shutdown commands for a played game.");
+          await interaction.editReply(
+            "The game changed or has already started. Use the normal game end and shutdown commands for a played game."
+          );
         }
         return;
 
@@ -871,8 +964,6 @@ export default class AnnouncementCommand implements Command {
         await interaction.editReply("This doesn't do anything yet, sorry!");
         break;
     }
-
-
   }
 
   private isOrganiserInteraction(
@@ -1048,7 +1139,13 @@ export default class AnnouncementCommand implements Command {
     }
 
     const session = this.customModifierSessions.get(interaction.user.id);
-    if (!this.isCustomModifierSessionCurrent(session) || !["save", "reset", "cancel"].some(action => interaction.customId === `announcement-custom-${action}:${session.id}`)) {
+    if (
+      !this.isCustomModifierSessionCurrent(session) ||
+      !["save", "reset", "cancel"].some(
+        (action) =>
+          interaction.customId === `announcement-custom-${action}:${session.id}`
+      )
+    ) {
       await interaction.reply({
         content: "This custom modifier editor has expired.",
         flags: MessageFlags.Ephemeral,
@@ -1095,7 +1192,10 @@ export default class AnnouncementCommand implements Command {
       this.customModifierSessions.clear();
       await Promise.all([
         this.updateAnnouncementMessages(),
-        interaction.update({ content: "Custom modifiers saved.", components: [] }),
+        interaction.update({
+          content: "Custom modifiers saved.",
+          components: [],
+        }),
       ]);
     });
   }
@@ -1112,7 +1212,13 @@ export default class AnnouncementCommand implements Command {
     }
 
     const session = this.customModifierSessions.get(interaction.user.id);
-    if (!this.isCustomModifierSessionCurrent(session) || !["category", "value"].some(action => interaction.customId === `announcement-custom-${action}:${session.id}`)) {
+    if (
+      !this.isCustomModifierSessionCurrent(session) ||
+      !["category", "value"].some(
+        (action) =>
+          interaction.customId === `announcement-custom-${action}:${session.id}`
+      )
+    ) {
       await interaction.reply({
         content: "This custom modifier editor has expired.",
         flags: MessageFlags.Ephemeral,
@@ -1133,7 +1239,9 @@ export default class AnnouncementCommand implements Command {
         return;
       }
       session.selectedCategory = category.name;
-    } else if (interaction.customId === `announcement-custom-value:${session.id}`) {
+    } else if (
+      interaction.customId === `announcement-custom-value:${session.id}`
+    ) {
       const category = categories.find(
         (entry) => entry.name === session.selectedCategory
       );
@@ -1249,72 +1357,58 @@ export default class AnnouncementCommand implements Command {
       ? sharedBans.map((v) => prettifyName(v)).join(", ")
       : "None";
 
-    const embed = new EmbedBuilder()
-      .setColor("#00FF7F")
-      .setTitle(`🎉 FRIENDLY WAR ANNOUNCEMENT${preview ? " [PREVIEW]" : ""}`)
-      .setDescription(
-        `${ratingBanner}Sign up in <#${registrationChannelId}> to join!`
-      )
-      .addFields(
-        {
-          name: "🕒 **TIME**",
-          value: game.startTime
-            ? `**${formatTimestamp(game.startTime)}** (<t:${Math.round(game.startTime.getTime() / 1000)}:R>)`
-            : "TBD",
-          inline: true,
-        },
-        {
-          name: "🗺️ **MAP**",
-          value: game.settings.map
-            ? `**${prettifyName(game.settings.map)}**`
-            : game.mapVoteManager
-              ? `Map vote${
-                  preview
-                    ? ` **[${game.mapVoteManager.maps.map(prettifyName).join(", ")}]**`
-                    : ""
-                }`
-              : "TBD",
-          inline: true,
-        },
-
-        // {
-        //   name: "⛏️ **MINERUSHING**",
-        //   value:
-        //     game.settings.minerushing === true
-        //       ? "**Yes**"
-        //       : game.settings.minerushing === false
-        //         ? "**No**"
-        //         : game.minerushVoteManager
-        //           ? "Voting..."
-        //           : "TBD",
-        //   inline: true,
-        // },
-        {
-          name: "🚫 **BANNED CLASSES**",
-          value: bannedClassesValue,
-          inline: false,
-        },
-        {
-          name: "🎭 **SCENARIO**",
-          value: game.scenarios.definition?.name ?? "None",
-          inline: true,
-        },
-        {
-          name: "🏅 **ELO**",
-          value: eloValue,
-          inline: true,
-        },
-        {
-          name: "⚙️ **MODIFIERS**",
-          value:
-            game.settings.modifiers.length > 0
-              ? `**${game.settings.modifiers
-                  .map((m) => `${m.category}: ${m.name}`)
-                  .join("\n")}**`
-              : "**None**",
-          inline: false,
-        }
-      );
+    const embed = announcementEmbed(
+      `🎉 FRIENDLY WAR ANNOUNCEMENT${preview ? " [PREVIEW]" : ""}`,
+      `${ratingBanner}Sign up in <#${registrationChannelId}> to join!`,
+      game.startTime,
+      game.settings.map
+        ? `**${prettifyName(game.settings.map)}**`
+        : game.mapVoteManager
+          ? `Map vote${
+              preview
+                ? ` **[${game.mapVoteManager.maps.map(prettifyName).join(", ")}]**`
+                : ""
+            }`
+          : "TBD"
+    ).addFields(
+      // {
+      //   name: "⛏️ **MINERUSHING**",
+      //   value:
+      //     game.settings.minerushing === true
+      //       ? "**Yes**"
+      //       : game.settings.minerushing === false
+      //         ? "**No**"
+      //         : game.minerushVoteManager
+      //           ? "Voting..."
+      //           : "TBD",
+      //   inline: true,
+      // },
+      {
+        name: "🚫 **BANNED CLASSES**",
+        value: bannedClassesValue,
+        inline: false,
+      },
+      {
+        name: "🎭 **SCENARIO**",
+        value: game.scenarios.definition?.name ?? "None",
+        inline: true,
+      },
+      {
+        name: "🏅 **ELO**",
+        value: eloValue,
+        inline: true,
+      },
+      {
+        name: "⚙️ **MODIFIERS**",
+        value:
+          game.settings.modifiers.length > 0
+            ? `**${game.settings.modifiers
+                .map((m) => `${m.category}: ${m.name}`)
+                .join("\n")}**`
+            : "**None**",
+        inline: false,
+      }
+    );
 
     let footerText = "";
     if (organiser && host) {
@@ -1358,18 +1452,34 @@ export default class AnnouncementCommand implements Command {
 
   private preparationNotice(): string {
     const game = CurrentGameManager.getCurrentGame();
-    const missedAttendance = !!game.startTime && game.startTime.getTime() - Date.now() <= 15 * 60_000;
-    const missedScenario = game.scenarios.snapshot()?.triggers?.some(run => run.status === "missed");
+    const missedAttendance =
+      !!game.startTime && game.startTime.getTime() - Date.now() <= 15 * 60_000;
+    const missedScenario = game.scenarios
+      .snapshot()
+      ?.triggers?.some((run) => run.status === "missed");
     if (!missedAttendance && !missedScenario) return "";
-    return "\n\nSome automatic preparation deadlines have passed. " +
-      (missedAttendance ? "Prepare captains and teams manually when enough players have registered. " : "") +
-      (game.scenarios.definition ? "Use /game scenario status to check the next steps; you can prepare manually or adjust the start time." : "");
+    return (
+      "\n\nSome automatic preparation deadlines have passed. " +
+      (missedAttendance
+        ? "Prepare captains and teams manually when enough players have registered. "
+        : "") +
+      (game.scenarios.definition
+        ? "Use /game scenario status to check the next steps; you can prepare manually or adjust the start time."
+        : "")
+    );
   }
 
-  private isCollectorGameCurrent(token: string, previewMessage: Message<boolean> | undefined) {
+  private isCollectorGameCurrent(
+    token: string,
+    previewMessage: Message<boolean> | undefined
+  ) {
     const game = CurrentGameManager.getCurrentGame();
-    return game.getLifecycleToken() === token && !game.isRestarting &&
-      !game.isFinished && this.announcementPreviewMessage === previewMessage;
+    return (
+      game.getLifecycleToken() === token &&
+      !game.isRestarting &&
+      !game.isFinished &&
+      this.announcementPreviewMessage === previewMessage
+    );
   }
 
   private async handleEditTime(interaction: ButtonInteraction) {
@@ -1394,35 +1504,39 @@ export default class AnnouncementCommand implements Command {
       time: 30000,
     });
 
-    collector.on("collect", async (msg) => this.runLifecycleOperation(async () => {
-      if (!this.isCollectorGameCurrent(token, previewMessage)) {
+    collector.on("collect", async (msg) =>
+      this.runLifecycleOperation(async () => {
+        if (!this.isCollectorGameCurrent(token, previewMessage)) {
+          collector.stop();
+          await interaction.followUp(
+            "This edit has expired. Please try again."
+          );
+          return;
+        }
+        const date = parseAnnouncementTime(msg.content);
+
+        if (!date) {
+          await interaction.followUp("Invalid date format. Please try again.");
+          return;
+        }
+
+        date.setSeconds(0);
+        const game = CurrentGameManager.getCurrentGame();
+        game.startTime = date;
+        if (game.announced) {
+          CurrentGameManager.scheduleClassBanTimers();
+          CurrentGameManager.scheduleCaptainTimers(interaction.guild!);
+        }
+        await game.mapVoteManager?.rescheduleFinalization();
+        if (!this.isCollectorGameCurrent(token, previewMessage)) return;
+        await this.updateAnnouncementMessages();
+        if (!this.isCollectorGameCurrent(token, previewMessage)) return;
+        await interaction.followUp(
+          `The announcement time has been updated to ${formatTimestamp(date)}.${game.announced ? this.preparationNotice() : ""}`
+        );
         collector.stop();
-        await interaction.followUp("This edit has expired. Please try again.");
-        return;
-      }
-      const date = parseAnnouncementTime(msg.content);
-
-      if (!date) {
-        await interaction.followUp("Invalid date format. Please try again.");
-        return;
-      }
-
-      date.setSeconds(0);
-      const game = CurrentGameManager.getCurrentGame();
-      game.startTime = date;
-      if (game.announced) {
-        CurrentGameManager.scheduleClassBanTimers();
-        CurrentGameManager.scheduleCaptainTimers(interaction.guild!);
-      }
-      await game.mapVoteManager?.rescheduleFinalization();
-      if (!this.isCollectorGameCurrent(token, previewMessage)) return;
-      await this.updateAnnouncementMessages();
-      if (!this.isCollectorGameCurrent(token, previewMessage)) return;
-      await interaction.followUp(
-        `The announcement time has been updated to ${formatTimestamp(date)}.${game.announced ? this.preparationNotice() : ""}`
-      );
-      collector.stop();
-    }).catch((error) => console.error("Announcement input failed:", error)));
+      }).catch((error) => console.error("Announcement input failed:", error))
+    );
 
     collector.on("end", async (_, reason) => {
       if (reason === "time") {
@@ -1453,41 +1567,45 @@ export default class AnnouncementCommand implements Command {
       time: 30000,
     });
 
-    collector.on("collect", async (msg) => this.runLifecycleOperation(async () => {
-      if (!this.isCollectorGameCurrent(token, previewMessage)) {
+    collector.on("collect", async (msg) =>
+      this.runLifecycleOperation(async () => {
+        if (!this.isCollectorGameCurrent(token, previewMessage)) {
+          collector.stop();
+          await interaction.followUp(
+            "This edit has expired. Please try again."
+          );
+          return;
+        }
+        const chosenMap = this.getMap(msg.content);
+
+        if (chosenMap.error) {
+          await interaction.followUp(chosenMap.error);
+          return;
+        }
+
+        const game = CurrentGameManager.getCurrentGame();
+        const previousVote = game.mapVoteManager;
+        game.mapVoteManager = undefined;
+        await previousVote?.cancelVote();
+        if (!this.isCollectorGameCurrent(token, previewMessage)) return;
+        switch (chosenMap.chooseMapType) {
+          case "vote":
+            game.startMapVote(chosenMap.maps);
+            if (game.announced) await game.announce();
+            break;
+          case "random":
+          case "specific":
+            game.setMap(chosenMap.map);
+            break;
+        }
+
+        await this.updateAnnouncementMessages(); // Update both messages
+        await interaction.followUp(
+          `The map has been updated to ${chosenMap.map ?? "a voting map list."}`
+        );
         collector.stop();
-        await interaction.followUp("This edit has expired. Please try again.");
-        return;
-      }
-      const chosenMap = this.getMap(msg.content);
-
-      if (chosenMap.error) {
-        await interaction.followUp(chosenMap.error);
-        return;
-      }
-
-      const game = CurrentGameManager.getCurrentGame();
-      const previousVote = game.mapVoteManager;
-      game.mapVoteManager = undefined;
-      await previousVote?.cancelVote();
-      if (!this.isCollectorGameCurrent(token, previewMessage)) return;
-      switch (chosenMap.chooseMapType) {
-        case "vote":
-          game.startMapVote(chosenMap.maps);
-          if (game.announced) await game.announce();
-          break;
-        case "random":
-        case "specific":
-          game.setMap(chosenMap.map);
-          break;
-      }
-
-      await this.updateAnnouncementMessages(); // Update both messages
-      await interaction.followUp(
-        `The map has been updated to ${chosenMap.map ?? "a voting map list."}`
-      );
-      collector.stop();
-    }).catch((error) => console.error("Announcement input failed:", error)));
+      }).catch((error) => console.error("Announcement input failed:", error))
+    );
 
     collector.on("end", async (_, reason) => {
       if (reason === "time") {
@@ -1518,33 +1636,37 @@ export default class AnnouncementCommand implements Command {
       time: 30000,
     });
 
-    collector.on("collect", async (msg) => this.runLifecycleOperation(async () => {
-      if (!this.isCollectorGameCurrent(token, previewMessage)) {
+    collector.on("collect", async (msg) =>
+      this.runLifecycleOperation(async () => {
+        if (!this.isCollectorGameCurrent(token, previewMessage)) {
+          collector.stop();
+          await interaction.followUp(
+            "This edit has expired. Please try again."
+          );
+          return;
+        }
+        const bannedClasses = this.getBannedClasses(msg.content);
+
+        if (bannedClasses.error) {
+          await interaction.followUp(bannedClasses.error);
+          return;
+        }
+
+        CurrentGameManager.getCurrentGame().settings.organiserBannedClasses =
+          bannedClasses.bannedClasses;
+        this.initialBannedClasses = [...bannedClasses.bannedClasses];
+
+        await this.updateAnnouncementMessages(); // Update both messages
+        await interaction.followUp(
+          `The banned classes have been updated to ${
+            bannedClasses.bannedClasses.length > 0
+              ? bannedClasses.bannedClasses.join(", ")
+              : "None"
+          }.`
+        );
         collector.stop();
-        await interaction.followUp("This edit has expired. Please try again.");
-        return;
-      }
-      const bannedClasses = this.getBannedClasses(msg.content);
-
-      if (bannedClasses.error) {
-        await interaction.followUp(bannedClasses.error);
-        return;
-      }
-
-      CurrentGameManager.getCurrentGame().settings.organiserBannedClasses =
-        bannedClasses.bannedClasses;
-      this.initialBannedClasses = [...bannedClasses.bannedClasses];
-
-      await this.updateAnnouncementMessages(); // Update both messages
-      await interaction.followUp(
-        `The banned classes have been updated to ${
-          bannedClasses.bannedClasses.length > 0
-            ? bannedClasses.bannedClasses.join(", ")
-            : "None"
-        }.`
-      );
-      collector.stop();
-    }).catch((error) => console.error("Announcement input failed:", error)));
+      }).catch((error) => console.error("Announcement input failed:", error))
+    );
 
     collector.on("end", async (_, reason) => {
       if (reason === "time") {

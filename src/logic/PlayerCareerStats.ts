@@ -23,45 +23,39 @@ export async function getSavedPlayerCareerStats(player: {
       { team: Team.BLUE, game: { is: { finished: true, winner: Team.BLUE } } },
     ],
   };
-  const [
-    totals,
-    mvps,
-    captainGames,
-    captainWins,
-    bestRanked,
-    lastGame,
-  ] = await Promise.all([
-    prismaClient.playerStats.aggregate({
-      where,
-      _sum: { wins: true, losses: true },
-      _max: { biggestWinStreak: true, biggestLosingStreak: true },
-      _count: { _all: true },
-    }),
-    prismaClient.gameParticipation.count({
-      where: { ...completed, mvp: true },
-    }),
-    prismaClient.gameParticipation.count({
-      where: { ...completed, captain: true },
-    }),
-    prismaClient.gameParticipation.count({
-      where: { playerId: player.id, captain: true, ...won },
-    }),
-    prismaClient.playerStats.findFirst({
-      where: {
-        playerId: player.id,
-        season: {
-          is: { OR: [{ type: SeasonType.RANKED }, { type: null }] },
+  const [totals, mvps, captainGames, captainWins, bestRanked, lastGame] =
+    await Promise.all([
+      prismaClient.playerStats.aggregate({
+        where,
+        _sum: { wins: true, losses: true },
+        _max: { biggestWinStreak: true, biggestLosingStreak: true },
+        _count: { _all: true },
+      }),
+      prismaClient.gameParticipation.count({
+        where: { ...completed, mvp: true },
+      }),
+      prismaClient.gameParticipation.count({
+        where: { ...completed, captain: true },
+      }),
+      prismaClient.gameParticipation.count({
+        where: { playerId: player.id, captain: true, ...won },
+      }),
+      prismaClient.playerStats.findFirst({
+        where: {
+          playerId: player.id,
+          season: {
+            is: { OR: [{ type: SeasonType.RANKED }, { type: null }] },
+          },
         },
-      },
-      orderBy: { elo: "desc" },
-      select: { elo: true, season: { select: { number: true } } },
-    }),
-    prismaClient.gameParticipation.findFirst({
-      where: completed,
-      orderBy: { game: { endTime: "desc" } },
-      select: { game: { select: { endTime: true } } },
-    }),
-  ]);
+        orderBy: { elo: "desc" },
+        select: { elo: true, season: { select: { number: true } } },
+      }),
+      prismaClient.gameParticipation.findFirst({
+        where: completed,
+        orderBy: { game: { endTime: "desc" } },
+        select: { game: { select: { endTime: true } } },
+      }),
+    ]);
   if (!totals._count._all)
     return {
       status: "no_stats" as const,

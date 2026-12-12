@@ -91,47 +91,53 @@ async function rejectDelete(
   assert(!db.wasRemoved(), "blocked event must remain stored");
 }
 
-virtualTimerTest("event deletion permanently removes only an unopened same-guild draft", async () => {
-  const db = mockDatabase(draft());
-  const result = await new EventService(db.db).deleteDraft("guild", "draft-id");
-  assertEqual(result.id, "draft-id", "correct draft deleted");
-  assert(db.wasRemoved(), "draft record removed");
+virtualTimerTest(
+  "event deletion permanently removes only an unopened same-guild draft",
+  async () => {
+    const db = mockDatabase(draft());
+    const result = await new EventService(db.db).deleteDraft(
+      "guild",
+      "draft-id"
+    );
+    assertEqual(result.id, "draft-id", "correct draft deleted");
+    assert(db.wasRemoved(), "draft record removed");
 
-  // MongoDB-backed drafts commonly omit openedAt instead of storing null.
-  const draftWithoutOpenedAt = draft();
-  delete draftWithoutOpenedAt.openedAt;
-  const missingFieldDb = mockDatabase(draftWithoutOpenedAt);
-  const missingFieldResult = await new EventService(
-    missingFieldDb.db
-  ).deleteDraft("guild", "draft-id");
-  assertEqual(
-    missingFieldResult.id,
-    "draft-id",
-    "draft with no openedAt deleted"
-  );
-  assert(
-    missingFieldDb.wasRemoved(),
-    "missing optional field must not block deletion"
-  );
+    // MongoDB-backed drafts commonly omit openedAt instead of storing null.
+    const draftWithoutOpenedAt = draft();
+    delete draftWithoutOpenedAt.openedAt;
+    const missingFieldDb = mockDatabase(draftWithoutOpenedAt);
+    const missingFieldResult = await new EventService(
+      missingFieldDb.db
+    ).deleteDraft("guild", "draft-id");
+    assertEqual(
+      missingFieldResult.id,
+      "draft-id",
+      "draft with no openedAt deleted"
+    );
+    assert(
+      missingFieldDb.wasRemoved(),
+      "missing optional field must not block deletion"
+    );
 
-  await rejectDelete(draft({ state: "OPEN", openedAt: new Date() }));
-  await rejectDelete(draft({ state: "CLOSED", openedAt: new Date() }));
-  await rejectDelete(draft({ state: "FINISHED", openedAt: new Date() }));
-  await rejectDelete(draft({ state: "DRAFT", openedAt: new Date() }));
-  await rejectDelete(draft(), 1);
-  await rejectDelete(draft(), 0, "draft-id");
-  await rejectDelete(draft(), 0, undefined, "other-guild");
+    await rejectDelete(draft({ state: "OPEN", openedAt: new Date() }));
+    await rejectDelete(draft({ state: "CLOSED", openedAt: new Date() }));
+    await rejectDelete(draft({ state: "FINISHED", openedAt: new Date() }));
+    await rejectDelete(draft({ state: "DRAFT", openedAt: new Date() }));
+    await rejectDelete(draft(), 1);
+    await rejectDelete(draft(), 0, "draft-id");
+    await rejectDelete(draft(), 0, undefined, "other-guild");
 
-  const raced = mockDatabase(draft());
-  raced.simulateRace();
-  let rejected = false;
-  try {
-    await new EventService(raced.db).deleteDraft("guild", "draft-id");
-  } catch {
-    rejected = true;
+    const raced = mockDatabase(draft());
+    raced.simulateRace();
+    let rejected = false;
+    try {
+      await new EventService(raced.db).deleteDraft("guild", "draft-id");
+    } catch {
+      rejected = true;
+    }
+    assert(rejected && !raced.wasRemoved(), "changed drafts cannot be deleted");
   }
-  assert(rejected && !raced.wasRemoved(), "changed drafts cannot be deleted");
-});
+);
 
 test("event delete requires a selected event and a user-bound confirmation", async () => {
   const originalGet = eventService.get;

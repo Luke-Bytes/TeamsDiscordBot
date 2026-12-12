@@ -100,7 +100,11 @@ export class MinecraftServicesAPI {
                 // Minecraft publishes base64-encoded DER SubjectPublicKeyInfo.
                 if (!/^[A-Za-z0-9+/]+={0,2}$/.test(key)) return false;
                 const der = Buffer.from(key, "base64");
-                if (der.toString("base64").replace(/=+$/, "") !== key.replace(/=+$/, "")) return false;
+                if (
+                  der.toString("base64").replace(/=+$/, "") !==
+                  key.replace(/=+$/, "")
+                )
+                  return false;
                 createPublicKey({ key: der, format: "der", type: "spki" });
                 return true;
               } catch {

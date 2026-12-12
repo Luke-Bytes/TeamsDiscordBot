@@ -29,6 +29,12 @@ import { escapeText } from "../util/Utils";
 import { addPlayerListFields } from "../util/PlayerListFields";
 import type { TeamPlanRecord } from "../util/PlanUtil";
 import { GameRecoveryCoordinator } from "../logic/ActiveGameRecovery";
+import { Channels } from "../Channels";
+import { ConfigManager } from "../ConfigManager";
+import {
+  RECOVERED_FEED_PAUSED,
+  resumeRecoveredGameFeed,
+} from "../logic/gameFeed/RecoveredGameFeed";
 
 type Pending = {
   guildId: string;
@@ -43,7 +49,8 @@ type Pending = {
 
 export default class RecoverGameCommand implements Command {
   name = "recover-game";
-  description = "Rebuild a lost live game from the bot's Discord messages";
+  description =
+    "Recover a Friendly War only; use /event-game recover for event announcements";
   buttonIds = ["recover-game-confirm:", "recover-game-cancel:"];
   private readonly pending = new Map<string, Pending>();
   private committing = false;
@@ -110,7 +117,9 @@ export default class RecoverGameCommand implements Command {
     .addBooleanOption((o) =>
       o
         .setName("no_elo")
-        .setDescription("Confirm organiser-selected No Elo if missing from Discord evidence")
+        .setDescription(
+          "Confirm organiser-selected No Elo if missing from Discord evidence"
+        )
     )
     .addStringOption((o) =>
       o
@@ -293,17 +302,38 @@ export default class RecoverGameCommand implements Command {
     const list = (name: string, entries: string[], empty: string) => {
       const escaped = entries.map(escapeText);
       const codeBlock = escaped.join("\n").length > 1024;
-      return { name, entries: entries.length ? (codeBlock ? entries : escaped) : [empty], inline: true, codeBlock };
+      return {
+        name,
+        entries: entries.length ? (codeBlock ? entries : escaped) : [empty],
+        inline: true,
+        codeBlock,
+      };
     };
     const redVotes = voteText("RED");
     const blueVotes = voteText("BLUE");
-    addPlayerListFields(embed, [
-      list(`🔴 Red (${result.teams.RED.length})`, names("RED"), "None"),
-      list(`🔵 Blue (${result.teams.BLUE.length})`, names("BLUE"), "None"),
-      list(`Unassigned (${result.teams.UNDECIDED.length})`, names("UNDECIDED"), "None"),
-      list(`🔴 Verified MVP votes (${redVotes.length})`, redVotes, "No verified votes"),
-      list(`🔵 Verified MVP votes (${blueVotes.length})`, blueVotes, "No verified votes"),
-    ], true);
+    addPlayerListFields(
+      embed,
+      [
+        list(`🔴 Red (${result.teams.RED.length})`, names("RED"), "None"),
+        list(`🔵 Blue (${result.teams.BLUE.length})`, names("BLUE"), "None"),
+        list(
+          `Unassigned (${result.teams.UNDECIDED.length})`,
+          names("UNDECIDED"),
+          "None"
+        ),
+        list(
+          `🔴 Verified MVP votes (${redVotes.length})`,
+          redVotes,
+          "No verified votes"
+        ),
+        list(
+          `🔵 Verified MVP votes (${blueVotes.length})`,
+          blueVotes,
+          "No verified votes"
+        ),
+      ],
+      true
+    );
     return embed;
   }
 
@@ -498,10 +528,15 @@ export default class RecoverGameCommand implements Command {
           "Teams, settings and existing ELO values were not replaced. Verify the result before /game shutdown.";
       } else {
         await SeasonService.withGameAdmission((season) => {
-          if (season.id !== current.seasonId ||
-              (season.type === "RELAXED") !== current.relaxed ||
-              GameInstance.getInstance().getLifecycleToken() !== pending.lifecycleToken)
-            throw new Error("Season or game changed during recovery. Run /recover-game again.");
+          if (
+            season.id !== current.seasonId ||
+            (season.type === "RELAXED") !== current.relaxed ||
+            GameInstance.getInstance().getLifecycleToken() !==
+              pending.lifecycleToken
+          )
+            throw new Error(
+              "Season or game changed during recovery. Run /recover-game again."
+            );
           installDiscordRecovery(current);
         });
         installed = true;
@@ -510,14 +545,35 @@ export default class RecoverGameCommand implements Command {
             current.announcementMessage
           );
         }
+        let feedsResumed = false;
+        const feedChannel = Channels.gameFeed;
+        if (
+          current.feedIds &&
+          feedChannel?.id === ConfigManager.getConfig().channels.gameFeed &&
+          feedChannel.guild?.id === interaction.guild.id
+        ) {
+          try {
+            await resumeRecoveredGameFeed(feedChannel, current.feedIds);
+            const game = GameInstance.getInstance();
+            game.recoveryPausedWorkflows = game.recoveryPausedWorkflows.filter(
+              (item) => item !== RECOVERED_FEED_PAUSED
+            );
+            feedsResumed = true;
+          } catch (error) {
+            console.error("Could not resume recovered game feeds:", error);
+          }
+        }
         console.info(
           `event=game.discord_recovery outcome=succeeded players=${Object.values(current.teams).flat().length} phase=${current.phase}`
         );
         resultMessage =
           `✅ Game reconstructed in memory (${current.phase}${current.recoveredEndTime ? ", ended pending save" : ""}, ${Object.values(current.teams).flat().length} players). ` +
           `${current.mvpVotes.length} verified MVP vote(s) restored; inspect the preview for any skipped or missing votes. ` +
-          "No messages, Discord roles or VCs were recreated. Inspect /team list and /game diagnostics before continuing. " +
-          "Timers, vote sessions and game feeds remain paused. The reconstructed game will still be lost if the process crashes again.";
+          "Discord roles and voice channels were not changed. Inspect /team list and /game diagnostics before continuing. " +
+          (feedsResumed
+            ? "Registered player and team feed updates resumed. "
+            : "Game feeds remain paused; their channel or game period could not be verified, or setup failed. ") +
+          "Timers and vote sessions remain paused. The reconstructed game will still be lost if the process crashes again.";
       }
       this.pending.clear();
       await interaction.editReply({

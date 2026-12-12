@@ -19,7 +19,9 @@ export async function verifyIGN(
     return [`❌ **${escapedName}** – Invalid Minecraft username format`];
   }
   if (lookup.status === "unavailable") {
-    return [`⚠️ **${escapedName}** – Verification service unavailable; account status is unknown`];
+    return [
+      `⚠️ **${escapedName}** – Verification service unavailable; account status is unknown`,
+    ];
   }
   if (lookup.status === "notFound") {
     const possible = await prismaClient.player.findMany({
@@ -100,7 +102,10 @@ async function memberLabel(
     }
     return escapeText(`@${member.user.tag}`);
   } catch (error) {
-    console.warn(`Verify could not confirm guild membership member=${id}`, error);
+    console.warn(
+      `Verify could not confirm guild membership member=${id}`,
+      error
+    );
     return escapeText(`@${id} (membership unverified)`);
   }
 }

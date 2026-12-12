@@ -219,9 +219,21 @@ test("FW memes, shorthand and staff distinctions are allowlisted and retrievable
       "Missing reviewed FW vocabulary section: " + heading
     );
   const cases: Array<[string, string, string]> = [
-    ["What does APL stand for?", "APL — Annihilation clan name", "Asesinos Pro Latinos"],
-    ["What does the acronym APL mean in Annihilation?", "APL — Annihilation clan name", "not an expansion of APL"],
-    ["What is the APL clan name?", "APL — Annihilation clan name", "exact original stylisation is not independently verified"],
+    [
+      "What does APL stand for?",
+      "APL — Annihilation clan name",
+      "Asesinos Pro Latinos",
+    ],
+    [
+      "What does the acronym APL mean in Annihilation?",
+      "APL — Annihilation clan name",
+      "not an expansion of APL",
+    ],
+    [
+      "What is the APL clan name?",
+      "APL — Annihilation clan name",
+      "exact original stylisation is not independently verified",
+    ],
     ["what's a gap drop?", "Gap drop and leather scouting", "failed to eat"],
     ["what is gap dropping", "Gap drop and leather scouting", "gapple"],
     [

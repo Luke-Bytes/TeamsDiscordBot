@@ -75,11 +75,11 @@ export default class ProfileCommand implements Command {
 
     const displayName = player.latestIGN
       ? escapeIgn(player.latestIGN)
-      : escapeText(player.discordSnowflake);
+      : "Player";
 
     const embed = new EmbedBuilder()
       .setTitle(`Profile • ${displayName}`)
-      .setDescription("View a player.");
+      .setColor(0x5865f2);
 
     if (player.latestIGN) {
       embed.addFields({

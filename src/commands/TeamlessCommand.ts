@@ -1,11 +1,8 @@
 import { Command } from "./CommandInterface.js";
-import {
-  SlashCommandBuilder,
-  ChatInputCommandInteraction,
-  EmbedBuilder,
-} from "discord.js";
+import { SlashCommandBuilder, ChatInputCommandInteraction } from "discord.js";
 import { GameInstance } from "../database/GameInstance";
 import { escapeIgn } from "../util/Utils";
+import { summaryEmbeds } from "../util/DiscordPresentation";
 
 export default class TeamlessCommand implements Command {
   data = new SlashCommandBuilder()
@@ -20,17 +17,23 @@ export default class TeamlessCommand implements Command {
     const gameInstance = GameInstance.getInstance();
     const undecidedPlayers = gameInstance.getPlayersOfTeam("UNDECIDED");
 
-    const embed = new EmbedBuilder()
-      .setTitle("Teamless Players")
-      .setDescription(
-        undecidedPlayers.length
-          ? undecidedPlayers
-              .map((player) => escapeIgn(player.ignUsed ?? "Unknown Player"))
-              .join("\n")
-          : "No registered players without a team."
-      )
-      .setColor("Yellow");
+    const pages = summaryEmbeds(
+      `Registered players without a team (${undecidedPlayers.length})`,
+      undecidedPlayers.length
+        ? undecidedPlayers
+            .map((player) => escapeIgn(player.ignUsed ?? "Unknown player"))
+            .join("\n")
+        : "All registered players have a team, or no players have registered."
+    );
 
-    await interaction.reply({ embeds: [embed] });
+    await interaction.reply({
+      embeds: [pages[0]],
+      allowedMentions: { parse: [] },
+    });
+    for (const embed of pages.slice(1))
+      await interaction.followUp({
+        embeds: [embed],
+        allowedMentions: { parse: [] },
+      });
   }
 }

@@ -17,9 +17,7 @@ import {
   executeAiTool,
   permittedAiTools,
 } from "../../src/ai/AiTools";
-import {
-  retrieveApprovedKnowledge,
-} from "../../src/ai/Knowledge";
+import { retrieveApprovedKnowledge } from "../../src/ai/Knowledge";
 
 const member = (ign: string, id: string, captain = false) =>
   ({ latestIGN: ign, ignUsed: ign, discordSnowflake: id, captain }) as any;

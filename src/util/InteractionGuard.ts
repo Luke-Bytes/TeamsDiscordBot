@@ -42,12 +42,16 @@ export class InteractionGuard {
     if (now >= this.nextCleanupAt) {
       this.nextCleanupAt = now + InteractionGuard.cooldownEscalationWindowMs;
       for (const [id, entry] of this.rateState) {
-        if (entry.cooldownUntil <= now &&
-            now - entry.lastViolationAt > InteractionGuard.cooldownEscalationWindowMs &&
-            now - entry.lastAction > InteractionGuard.uniqueCommandWindowMs &&
-            entry.recentHistory.every((action) =>
+        if (
+          entry.cooldownUntil <= now &&
+          now - entry.lastViolationAt >
+            InteractionGuard.cooldownEscalationWindowMs &&
+          now - entry.lastAction > InteractionGuard.uniqueCommandWindowMs &&
+          entry.recentHistory.every(
+            (action) =>
               now - action.time > InteractionGuard.uniqueCommandWindowMs
-            )) {
+          )
+        ) {
           this.rateState.delete(id);
         }
       }

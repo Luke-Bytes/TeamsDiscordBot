@@ -40,47 +40,79 @@ test("Mojang 429 followed by fallback 404 remains unavailable", async () => {
   try {
     const result = await MojangAPI.lookupUsername("Outage429Name");
     assertEqual(primary, 2, "Transient status should retry once");
-    assertEqual(result.status, "unavailable", "Third-party miss does not prove absence");
+    assertEqual(
+      result.status,
+      "unavailable",
+      "Third-party miss does not prove absence"
+    );
   } finally {
     (globalThis as any).fetch = oldFetch;
   }
 });
 
-virtualTimerTest("Mojang timeout and fallback failure never return a UUID", async () => {
-  const oldFetch = globalThis.fetch;
-  (globalThis as any).fetch = async () => { throw new Error("offline"); };
-  try {
-    const result = await MojangAPI.lookupUsername("TimeoutName");
-    assertEqual(result.status, "unavailable", "Network failure must stay unknown");
-    assertEqual(await realUsernameToUUID.call(MojangAPI, "TimeoutName"), null,
-      "Registration compatibility API should never invent a UUID");
-  } finally {
-    (globalThis as any).fetch = oldFetch;
+virtualTimerTest(
+  "Mojang timeout and fallback failure never return a UUID",
+  async () => {
+    const oldFetch = globalThis.fetch;
+    (globalThis as any).fetch = async () => {
+      throw new Error("offline");
+    };
+    try {
+      const result = await MojangAPI.lookupUsername("TimeoutName");
+      assertEqual(
+        result.status,
+        "unavailable",
+        "Network failure must stay unknown"
+      );
+      assertEqual(
+        await realUsernameToUUID.call(MojangAPI, "TimeoutName"),
+        null,
+        "Registration compatibility API should never invent a UUID"
+      );
+    } finally {
+      (globalThis as any).fetch = oldFetch;
+    }
   }
-});
+);
 
 test("verification does not ping a departed registered Minecraft account", async () => {
   const oldGet = DiscordUtil.getGuildMember;
   const oldLookup = MojangAPI.lookupUsername;
   const oldFind = prismaClient.player.findFirst;
-  (DiscordUtil as any).getGuildMember = () => ({ roles: { cache: { has: () => true } } });
+  (DiscordUtil as any).getGuildMember = () => ({
+    roles: { cache: { has: () => true } },
+  });
   (MojangAPI as any).lookupUsername = async () => ({
-    status: "found", uuid: "0123456789abcdef0123456789abcdef"
+    status: "found",
+    uuid: "0123456789abcdef0123456789abcdef",
   });
   (prismaClient.player as any).findFirst = async () => ({
-    discordSnowflake: "12345", latestIGN: "Known"
+    discordSnowflake: "12345",
+    latestIGN: "Known",
   });
   try {
     const interaction = createChatInputInteraction("9000", {
       guild: new FakeGuild() as any,
-      strings: { names: "Known" }, booleans: { pingplayers: true },
+      strings: { names: "Known" },
+      booleans: { pingplayers: true },
     });
     await new VerifyCommand().execute(interaction);
-    const response: any = interaction.replies.find((r: any) => r.type === "editReply")?.payload;
-    assert(response?.content.includes("no longer in server"),
-      "Departed profile must be labelled correctly");
-    assert(!response.content.includes("<@12345>"), "Departed user must not be mentioned");
-    assertEqual(response.allowedMentions.users.length, 0, "No departed ping should be allowed");
+    const response: any = interaction.replies.find(
+      (r: any) => r.type === "editReply"
+    )?.payload;
+    assert(
+      response?.content.includes("no longer in server"),
+      "Departed profile must be labelled correctly"
+    );
+    assert(
+      !response.content.includes("<@12345>"),
+      "Departed user must not be mentioned"
+    );
+    assertEqual(
+      response.allowedMentions.users.length,
+      0,
+      "No departed ping should be allowed"
+    );
   } finally {
     (DiscordUtil as any).getGuildMember = oldGet;
     (MojangAPI as any).lookupUsername = oldLookup;

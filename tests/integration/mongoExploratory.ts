@@ -234,23 +234,39 @@ export function registerExploratoryTests() {
               for (let sample = 0; sample < 2; sample++) {
                 const start = performance.now();
                 const result = await command.generateLeaderboardEmbed(
-                  Math.floor(skip / 10), personal.discord, number
+                  Math.floor(skip / 10),
+                  personal.discord,
+                  number
                 );
                 const elapsed = Math.round(performance.now() - start);
                 equal(
-                  result.embed.toJSON().fields?.map(
-                    field => field.name.match(/\*\*(Probe\d+)\*\*/)?.[1]
-                  ),
-                  expected.slice(skip, skip + 10).map(row => row.name),
+                  result.embed
+                    .toJSON()
+                    .fields?.map(
+                      (field) => field.name.match(/\*\*(Probe\d+)\*\*/)?.[1]
+                    ),
+                  expected.slice(skip, skip + 10).map((row) => row.name),
                   "Measured index phase preserves production leaderboard order"
                 );
                 if (type === "RANKED")
                   check(
-                    result.embed.toJSON().footer?.text.includes("ranking: #" + size + " "),
+                    result.embed
+                      .toJSON()
+                      .footer?.text.includes("ranking: #" + size + " "),
                     "Measured index phase preserves personal rank"
                   );
-                console.log("IT INFO exploratory application ms " + phase + " " +
-                  type.toLowerCase() + " page " + skip + " sample " + sample + " " + elapsed);
+                console.log(
+                  "IT INFO exploratory application ms " +
+                    phase +
+                    " " +
+                    type.toLowerCase() +
+                    " page " +
+                    skip +
+                    " sample " +
+                    sample +
+                    " " +
+                    elapsed
+                );
               }
             }
           };
@@ -268,14 +284,20 @@ export function registerExploratoryTests() {
           try {
             for (const skip of [0, 250, 500]) {
               const shape = {
-                find: "PlayerStats", filter: { seasonId: s.id },
-                sort, skip, limit: 10,
+                find: "PlayerStats",
+                filter: { seasonId: s.id },
+                sort,
+                skip,
+                limit: 10,
               };
               await plan(type.toLowerCase() + " candidate page " + skip, shape);
             }
             await measurePages("candidate");
           } finally {
-            await db.$runCommandRaw({ dropIndexes: "PlayerStats", index: name });
+            await db.$runCommandRaw({
+              dropIndexes: "PlayerStats",
+              index: name,
+            });
           }
         }
       }

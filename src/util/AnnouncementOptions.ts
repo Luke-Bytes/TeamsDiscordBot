@@ -1,7 +1,10 @@
 import { AnniClass, AnniMap } from "@prisma/client";
 import { parseDate } from "chrono-node";
 
-export function parseAnnouncementTime(input: string, now = new Date()): Date | null {
+export function parseAnnouncementTime(
+  input: string,
+  now = new Date()
+): Date | null {
   // Preserve explicit timezone offsets, including ISO input, while matching
   // ordinary announcements for natural-language input in the bot timezone.
   const value = input.trim();
@@ -22,16 +25,24 @@ export function announcementMapChoices(query: string, includeRandom = true) {
   return entries
     .filter((entry) => entry.includes(query.trim().toLowerCase()))
     .slice(0, 25)
-    .map((entry) => ({ name: entry.charAt(0).toUpperCase() + entry.slice(1), value: entry }));
+    .map((entry) => ({
+      name: entry.charAt(0).toUpperCase() + entry.slice(1),
+      value: entry,
+    }));
 }
 
 export function announcementClassChoices(query: string) {
   const parts = query.split(",");
   const search = parts.pop()!.trim().toLowerCase();
   const previous = parts.map((part) => part.trim().toUpperCase());
-  const entries = previous.length ? Object.values(AnniClass) : ["none", ...Object.values(AnniClass)];
+  const entries = previous.length
+    ? Object.values(AnniClass)
+    : ["none", ...Object.values(AnniClass)];
   return entries
-    .filter((entry) => entry.toLowerCase().includes(search) && !previous.includes(entry))
+    .filter(
+      (entry) =>
+        entry.toLowerCase().includes(search) && !previous.includes(entry)
+    )
     .map((entry) => [...previous, entry].join(", "))
     .filter((entry) => entry.length <= 100)
     .slice(0, 25)
@@ -40,7 +51,15 @@ export function announcementClassChoices(query: string) {
 
 export function parseAnnouncementClasses(input: string): AnniClass[] | null {
   if (input.trim().toLowerCase() === "none") return [];
-  const classes = input.toUpperCase().split(",").map((part) => part.trim());
-  if (classes.some((name) => !(Object.values(AnniClass) as string[]).includes(name))) return null;
+  const classes = input
+    .toUpperCase()
+    .split(",")
+    .map((part) => part.trim());
+  if (
+    classes.some(
+      (name) => !(Object.values(AnniClass) as string[]).includes(name)
+    )
+  )
+    return null;
   return [...new Set(classes)] as AnniClass[];
 }

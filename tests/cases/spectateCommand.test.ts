@@ -385,21 +385,32 @@ test("spectate accept reports a failed voice move without creating an active ses
     };
     const guild = makeGuild([captain, requester]);
     (command as any).pendingRequests.set("REQ-FAIL-ID", {
-      requestId: "REQ-FAIL-ID", requesterId: requester.id, targetId: captain.id,
+      requestId: "REQ-FAIL-ID",
+      requesterId: requester.id,
+      targetId: captain.id,
       expiresAt: Date.now() + 10000,
     });
     const responses: any[] = [];
     await command.handleButtonPress({
       customId: "spectate-accept:REQ-FAIL-ID",
-      user: { id: captain.id }, guild,
+      user: { id: captain.id },
+      guild,
       reply: async (response: any) => responses.push(response),
     } as any);
-    assert(responses.some((response) => String(response.content).includes("setup failed")),
-      "Partial Discord failure must be reported rather than success");
-    assert(!(command as any).activeSpectates.has(requester.id),
-      "Failed voice move must not be considered active");
-    assert((command as any).pendingRequests.has("REQ-FAIL-ID"),
-      "A failed request remains inspectable for recovery");
+    assert(
+      responses.some((response) =>
+        String(response.content).includes("setup failed")
+      ),
+      "Partial Discord failure must be reported rather than success"
+    );
+    assert(
+      !(command as any).activeSpectates.has(requester.id),
+      "Failed voice move must not be considered active"
+    );
+    assert(
+      (command as any).pendingRequests.has("REQ-FAIL-ID"),
+      "A failed request remains inspectable for recovery"
+    );
   });
 });
 
@@ -412,16 +423,22 @@ test("spectate rejoin reports incomplete mute or move operations", async () => {
     };
     const guild = makeGuild([member]);
     (command as any).activeSpectates.set(member.id, {
-      targetId: "CAP", channelId: "vc-target", expiresAt: Date.now() + 10000,
+      targetId: "CAP",
+      channelId: "vc-target",
+      expiresAt: Date.now() + 10000,
     });
     const interaction = createChatInputInteraction(member.id, {
-      guild, strings: { action: "rejoin" },
+      guild,
+      strings: { action: "rejoin" },
     }) as any;
     interaction.inGuild = () => true;
     await command.execute(interaction);
-    assert(interaction.replies.some((reply: any) =>
-      String(reply.payload?.content).includes("Could not complete")),
-      "Rejoin failure must not be reported as successful");
+    assert(
+      interaction.replies.some((reply: any) =>
+        String(reply.payload?.content).includes("Could not complete")
+      ),
+      "Rejoin failure must not be reported as successful"
+    );
   });
 });
 

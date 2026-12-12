@@ -33,8 +33,19 @@ test("Navi resolves real member mentions and 'me' into comparable player IGNs", 
     );
     if (/more MVPs/i.test(question)) {
       const reads = autoReadsForAsk(result.question);
-      assert(!result.error && !result.question.includes(STEVE) && result.question.includes("Backmobe") && result.question.includes("me"), "Metric comparison preserves verified self intent");
-      assert(reads.length === 1 && reads[0].name === "get_statistical_ranking" && JSON.stringify(reads[0]).includes("compareIgn"), "One shared-population comparison read");
+      assert(
+        !result.error &&
+          !result.question.includes(STEVE) &&
+          result.question.includes("Backmobe") &&
+          result.question.includes("me"),
+        "Metric comparison preserves verified self intent"
+      );
+      assert(
+        reads.length === 1 &&
+          reads[0].name === "get_statistical_ranking" &&
+          JSON.stringify(reads[0]).includes("compareIgn"),
+        "One shared-population comparison read"
+      );
       continue;
     }
     assert(

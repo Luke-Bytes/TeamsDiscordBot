@@ -59,7 +59,9 @@ export class SeasonService {
   /** Synchronous guard for game installation, including Discord recovery. */
   static assertGameAdmission(): void {
     if (this.closureInProgress)
-      throw new Error("Season rollover is in progress. Retry after it completes.");
+      throw new Error(
+        "Season rollover is in progress. Retry after it completes."
+      );
   }
 
   /** Keep season selection and the synchronous game transition in one turn of the lifecycle queue. */
@@ -67,7 +69,9 @@ export class SeasonService {
     return this.serializeLifecycle(async () => {
       const season = await this.requireActiveSeason();
       if (season.lifecycleState === SeasonLifecycleState.CLOSING)
-        throw new Error("Season rollover is incomplete. Retry after it completes.");
+        throw new Error(
+          "Season rollover is incomplete. Retry after it completes."
+        );
       return admit(season);
     });
   }
@@ -216,7 +220,9 @@ export class SeasonService {
       configuration.currentType !== (season.type ?? SeasonType.RANKED)
     ) {
       if (CurrentGameManager.getCurrentGame().announced)
-        throw new Error("The current season type cannot change while a game is announced.");
+        throw new Error(
+          "The current season type cannot change while a game is announced."
+        );
       const finishedGames = await prismaClient.game.count({
         where: { seasonId: season.id, finished: true },
       });
@@ -259,7 +265,8 @@ export class SeasonService {
           ? { rolloverPending: false, closureReason: null }
           : {}),
         rolloverDeadline:
-          scheduledEndAt ?? this.calculateDeadline(season.startDate, limits.monthLimit),
+          scheduledEndAt ??
+          this.calculateDeadline(season.startDate, limits.monthLimit),
       },
     });
     const { closed } = await this.evaluateRolloverInternal();
@@ -284,7 +291,11 @@ export class SeasonService {
             );
           }
           return prismaClient.$transaction(
-            (tx) => restorePreviousSeason(tx as unknown as Prisma.TransactionClient, request),
+            (tx) =>
+              restorePreviousSeason(
+                tx as unknown as Prisma.TransactionClient,
+                request
+              ),
             { maxWait: 10_000, timeout: 30_000 }
           );
         });
@@ -527,7 +538,9 @@ export class SeasonService {
         "The season cannot be ended while a game is announced or underway. Finish or cancel that game first."
       );
     }
-    return this.withClosure(() => this.claimAndFinishClosure(active, reason, nextType));
+    return this.withClosure(() =>
+      this.claimAndFinishClosure(active, reason, nextType)
+    );
   }
 
   private static async claimAndFinishClosure(
@@ -593,8 +606,11 @@ export class SeasonService {
     for (const season of closing) {
       // A recovered active match must finish before an incomplete rollover
       // changes its season. Closed-season outbox/checkpoint repair is safe.
-      if (season.lifecycleState === SeasonLifecycleState.CLOSING &&
-          CurrentGameManager.getCurrentGame().announced) continue;
+      if (
+        season.lifecycleState === SeasonLifecycleState.CLOSING &&
+        CurrentGameManager.getCurrentGame().announced
+      )
+        continue;
       await this.withClosure(() => this.finishClosure(season.id));
     }
   }

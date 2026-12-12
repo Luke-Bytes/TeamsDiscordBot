@@ -394,7 +394,9 @@ export default class FixGameCommand implements Command {
           // The counted queue owns the pick and all its asynchronous presentation.
           result = await GameRecoveryCoordinator.runIdleRepair(() =>
             this.teamCommand.runRosterOperation(async () => {
-              const blocked = await normalPickingBlockReason(interaction.guildId ?? undefined);
+              const blocked = await normalPickingBlockReason(
+                interaction.guildId ?? undefined
+              );
               if (blocked) throw new Error(blocked);
               const game = verify();
               const change = describeRepair(game, this.teamCommand, repair);
@@ -410,7 +412,9 @@ export default class FixGameCommand implements Command {
         } else if (repair.kind === "resume" || repair.kind === "set-turn") {
           result = await GameRecoveryCoordinator.runIdleRepair(() =>
             this.teamCommand.runRosterOperation(async () => {
-              const blocked = await normalPickingBlockReason(interaction.guildId ?? undefined);
+              const blocked = await normalPickingBlockReason(
+                interaction.guildId ?? undefined
+              );
               if (blocked) throw new Error(blocked);
               const change = applyRepair(verify(), this.teamCommand, repair);
               changed = true;

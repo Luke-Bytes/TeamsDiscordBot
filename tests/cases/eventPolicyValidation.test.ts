@@ -86,7 +86,12 @@ test("event reserves promote FIFO after closure without mutating queue input", (
     "no overbooking"
   );
   assertEqual(
-    eventReservePromotions({ ...open, capacity: null }, 2, reserves, before).join(","),
+    eventReservePromotions(
+      { ...open, capacity: null },
+      2,
+      reserves,
+      before
+    ).join(","),
     "first,later",
     "unlimited promotions"
   );

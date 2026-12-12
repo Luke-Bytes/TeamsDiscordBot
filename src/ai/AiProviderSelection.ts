@@ -1,6 +1,9 @@
 import { AI_DEFAULTS, AiSettings } from "./AiConfig";
 import { AiProviderName, loadAiCredential } from "./AiCredentials";
-import { createCloudflareInference, validCloudflareAccountId } from "./CloudflareClient";
+import {
+  createCloudflareInference,
+  validCloudflareAccountId,
+} from "./CloudflareClient";
 import { createGeminiInference } from "./GeminiClient";
 import { createGroqInference } from "./GroqClient";
 import { AiInference, AiTransportError } from "./AiProvider";
@@ -8,7 +11,10 @@ import { AiInference, AiTransportError } from "./AiProvider";
 /** Selection happens once per accepted question, never after a live failure. */
 export type AiProviderSelection =
   | { ok: true; provider: AiProviderName; model: string; infer: AiInference }
-  | { ok: false; reason: "disabled" | "missing-credentials" | "cloudflare-account" };
+  | {
+      ok: false;
+      reason: "disabled" | "missing-credentials" | "cloudflare-account";
+    };
 
 export function selectAiProvider(options: {
   settings: AiSettings;
@@ -31,8 +37,7 @@ export function selectAiProvider(options: {
       // Do not expose credential-provider failure details.
       continue;
     }
-    if (!key || key.length < 8 || key.length > 4096 || /\s/.test(key))
-      continue;
+    if (!key || key.length < 8 || key.length > 4096 || /\s/.test(key)) continue;
     const model = AI_DEFAULTS.models[provider];
     const opts = { model, fetchImpl: options.fetchImpl, credential: () => key };
     if (provider === "groq")
@@ -55,6 +60,8 @@ export function selectAiProvider(options: {
   }
   return {
     ok: false,
-    reason: missingCloudflareAccount ? "cloudflare-account" : "missing-credentials",
+    reason: missingCloudflareAccount
+      ? "cloudflare-account"
+      : "missing-credentials",
   };
 }

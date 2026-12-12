@@ -80,12 +80,20 @@ async function chooseCustomModifier(
   value: string
 ) {
   await command.handleSelectMenu(
-    makeInteraction(`announcement-custom-category:${command.customModifierSessions.get(userId).id}`, userId, guild, [
-      category,
-    ]) as any
+    makeInteraction(
+      `announcement-custom-category:${command.customModifierSessions.get(userId).id}`,
+      userId,
+      guild,
+      [category]
+    ) as any
   );
   await command.handleSelectMenu(
-    makeInteraction(`announcement-custom-value:${command.customModifierSessions.get(userId).id}`, userId, guild, [value]) as any
+    makeInteraction(
+      `announcement-custom-value:${command.customModifierSessions.get(userId).id}`,
+      userId,
+      guild,
+      [value]
+    ) as any
   );
 }
 
@@ -430,7 +438,11 @@ test("Custom reset and cancel discard staged modifier changes", async () => {
     "Staged edits must not apply early"
   );
 
-  const reset = makeInteraction(`announcement-custom-reset:${command.customModifierSessions.get("org").id}`, "org", guild);
+  const reset = makeInteraction(
+    `announcement-custom-reset:${command.customModifierSessions.get("org").id}`,
+    "org",
+    guild
+  );
   await command.handleButtonPress(reset as any);
   const session = command.customModifierSessions.get("org");
   assert(
@@ -443,7 +455,11 @@ test("Custom reset and cancel discard staged modifier changes", async () => {
   );
 
   await chooseCustomModifier(command, guild, "org", "Nexus HP", "125");
-  const cancel = makeInteraction(`announcement-custom-cancel:${command.customModifierSessions.get("org").id}`, "org", guild);
+  const cancel = makeInteraction(
+    `announcement-custom-cancel:${command.customModifierSessions.get("org").id}`,
+    "org",
+    guild
+  );
   await command.handleButtonPress(cancel as any);
   assertEqual(
     command.customModifierSessions.size,
@@ -482,7 +498,11 @@ test("Custom save applies all staged choices atomically and refreshes preview", 
     "1 Captain Ban Each (Shared)"
   );
 
-  const save = makeInteraction(`announcement-custom-save:${command.customModifierSessions.get("org").id}`, "org", guild);
+  const save = makeInteraction(
+    `announcement-custom-save:${command.customModifierSessions.get("org").id}`,
+    "org",
+    guild
+  );
   await command.handleButtonPress(save as any);
 
   assertEqual(
@@ -542,9 +562,17 @@ test("Older Custom sessions expire after another organiser saves", async () => {
   await chooseCustomModifier(command, guild, "org-a", "Nexus HP", "100");
   await chooseCustomModifier(command, guild, "org-b", "Nexus HP", "125");
 
-  const staleSave = makeInteraction(`announcement-custom-save:${command.customModifierSessions.get("org-b").id}`, "org-b", guild);
+  const staleSave = makeInteraction(
+    `announcement-custom-save:${command.customModifierSessions.get("org-b").id}`,
+    "org-b",
+    guild
+  );
   await command.handleButtonPress(
-    makeInteraction(`announcement-custom-save:${command.customModifierSessions.get("org-a").id}`, "org-a", guild) as any
+    makeInteraction(
+      `announcement-custom-save:${command.customModifierSessions.get("org-a").id}`,
+      "org-a",
+      guild
+    ) as any
   );
   await command.handleButtonPress(staleSave as any);
 
@@ -572,7 +600,9 @@ test("Every preview mode offers a customiser seeded with current modifier choice
       if (mode === "randomised") {
         game.settings.modifiers = [{ category: "Nexus HP", name: "125" }];
       }
-      const components = command.getEditComponents(false)[1].toJSON().components;
+      const components = command
+        .getEditComponents(false)[1]
+        .toJSON().components;
       const customiser = components.find(
         (component: any) =>
           component.custom_id === "announcement-open-custom-modifiers"
@@ -582,12 +612,19 @@ test("Every preview mode offers a customiser seeded with current modifier choice
         "Customiser must be enabled in " + mode
       );
       assertEqual(
-        components.some((component: any) => component.custom_id === "announcement-edit-modifiers"),
+        components.some(
+          (component: any) =>
+            component.custom_id === "announcement-edit-modifiers"
+        ),
         mode === "randomised",
         "Only randomised previews expose reroll"
       );
       await command.handleButtonPress(
-        makeInteraction("announcement-open-custom-modifiers", "org", guild) as any
+        makeInteraction(
+          "announcement-open-custom-modifiers",
+          "org",
+          guild
+        ) as any
       );
       const session = command.customModifierSessions.get("org");
       assertEqual(
@@ -600,15 +637,32 @@ test("Every preview mode offers a customiser seeded with current modifier choice
         mode === "default" ? "1 Captain Ban Each (Shared)" : "No Bans",
         `Class ban choice is seeded correctly for ${mode}`
       );
-      assertEqual(game.modifierMode, mode, "Opening alone must not change mode");
-      await command.handleButtonPress(
-        makeInteraction(`announcement-custom-save:${session.id}`, "org", guild) as any
-      );
-      assertEqual(game.modifierMode, "custom", "Saving switches to custom mode");
-      assertEqual(game.classBanLimit, mode === "default" ? 2 : 0, `Saving preserves the class ban limit for ${mode}`);
       assertEqual(
-        game.settings.modifiers.some((modifier: any) =>
-          modifier.category === "Nexus HP" && modifier.name === "125"
+        game.modifierMode,
+        mode,
+        "Opening alone must not change mode"
+      );
+      await command.handleButtonPress(
+        makeInteraction(
+          `announcement-custom-save:${session.id}`,
+          "org",
+          guild
+        ) as any
+      );
+      assertEqual(
+        game.modifierMode,
+        "custom",
+        "Saving switches to custom mode"
+      );
+      assertEqual(
+        game.classBanLimit,
+        mode === "default" ? 2 : 0,
+        `Saving preserves the class ban limit for ${mode}`
+      );
+      assertEqual(
+        game.settings.modifiers.some(
+          (modifier: any) =>
+            modifier.category === "Nexus HP" && modifier.name === "125"
         ),
         mode === "randomised",
         "Saving should retain existing randomised selections"
@@ -646,8 +700,16 @@ test("Reroll invalidates open custom modifier sessions", async () => {
       /expired/.test(staleSave.replies[0].content),
       "Reroll expires older editors"
     );
-    assertEqual(game.settings.modifiers[0].name, "125", "Stale save must preserve the rerolled modifier");
-    assertEqual(game.modifierMode, "randomised", "Stale save must preserve randomised mode");
+    assertEqual(
+      game.settings.modifiers[0].name,
+      "125",
+      "Stale save must preserve the rerolled modifier"
+    );
+    assertEqual(
+      game.modifierMode,
+      "randomised",
+      "Stale save must preserve randomised mode"
+    );
   } finally {
     ModifierSelector.runSelection = originalRunSelection;
     game.reset();
@@ -668,7 +730,8 @@ test("Modifier editing and rerolling lock after announcement confirmation", asyn
   );
   await custom.command.handleButtonPress(customClick as any);
   assert(
-    customClick.replies[0].content === "Modifiers cannot be changed after announcing.",
+    customClick.replies[0].content ===
+      "Modifiers cannot be changed after announcing.",
     "Custom editor should be locked after confirmation"
   );
 
@@ -678,7 +741,9 @@ test("Modifier editing and rerolling lock after announcement confirmation", asyn
   const reroll = makeInteraction("announcement-edit-modifiers", "org", guild);
   await random.handleButtonPress(reroll as any);
   assert(
-    reroll.replies.some((reply) => String(reply).includes("Modifiers cannot be changed after announcing.")),
+    reroll.replies.some((reply) =>
+      String(reply).includes("Modifiers cannot be changed after announcing.")
+    ),
     "Random reroll should be locked after confirmation"
   );
 
@@ -692,9 +757,12 @@ test("Modifier editing and rerolling lock after announcement confirmation", asyn
     modifierButton.disabled === true,
     "Confirmed preview button should be disabled"
   );
-  const customiserButton = rows[1].toJSON().components.find(
-    (component: any) => component.custom_id === "announcement-open-custom-modifiers"
-  );
+  const customiserButton = rows[1]
+    .toJSON()
+    .components.find(
+      (component: any) =>
+        component.custom_id === "announcement-open-custom-modifiers"
+    );
   assert(
     customiserButton.disabled === true,
     "Confirmed customiser should be disabled"

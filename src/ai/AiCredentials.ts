@@ -17,7 +17,12 @@ const CREDENTIALS: Record<
 };
 
 function validSecret(secret: string | undefined): secret is string {
-  return !!secret && secret.length >= 8 && secret.length <= 4096 && !/\s/.test(secret);
+  return (
+    !!secret &&
+    secret.length >= 8 &&
+    secret.length <= 4096 &&
+    !/\s/.test(secret)
+  );
 }
 
 /** Resolve credentials lazily, only for an already-enabled /ask request. */
@@ -30,7 +35,12 @@ export function loadAiCredential(
     const file = join(env.CREDENTIALS_DIRECTORY, reference.file);
     try {
       const stat = lstatSync(file);
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.size < 1 || stat.size > 4096)
+      if (
+        !stat.isFile() ||
+        stat.isSymbolicLink() ||
+        stat.size < 1 ||
+        stat.size > 4096
+      )
         throw new AiTransportError("unavailable");
       const value = readFileSync(file, "utf8").trim();
       if (!validSecret(value)) throw new AiTransportError("unavailable");

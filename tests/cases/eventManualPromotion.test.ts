@@ -44,7 +44,10 @@ test("manual event promotion targets a reserve after closure without changing th
         ),
       count: async () => rows.filter((r) => r.status === "CONFIRMED").length,
       update: async ({ where, data }: any) =>
-        Object.assign(rows.find((r) => r.id === where.id), data),
+        Object.assign(
+          rows.find((r) => r.id === where.id),
+          data
+        ),
     },
     $transaction: async (run: any) => run(db),
   };
@@ -94,12 +97,18 @@ test("manual event promotion targets a reserve after closure without changing th
   assertEqual(event.capacity, 0, "Legacy zero capacity stays unlimited");
   event.state = "FINISHED";
   await reject("guild", "withdrawn", "active events");
-  assertEqual(rows[2].status, "WITHDRAWN", "Rejected promotions leave status unchanged");
+  assertEqual(
+    rows[2].status,
+    "WITHDRAWN",
+    "Rejected promotions leave status unchanged"
+  );
 });
 
 test("manual promotion is registered and protected by organiser permissions", async () => {
   const command = new EventCommand();
-  const option = command.data.toJSON().options?.find((o) => o.name === "promote");
+  const option = command.data
+    .toJSON()
+    .options?.find((o) => o.name === "promote");
   assert(option, "Promotion subcommand exists");
   const oldAuth = PermissionsUtil.isUserAuthorised;
   const oldPromote = eventService.promoteReserve;

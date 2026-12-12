@@ -15,24 +15,37 @@ test("winner confirmation from a previous game cannot set the new game's result"
   (PermissionsUtil as any).isUserAuthorised = async () => true;
   try {
     const interaction = createChatInputInteraction("12345", {
-      subcommand: "set", strings: { team: "RED" },
+      subcommand: "set",
+      strings: { team: "RED" },
     });
     await command.execute(interaction);
     const oldToken = game.getLifecycleToken();
     game.reset();
     game.announced = true;
-    assert(oldToken !== game.getLifecycleToken(), "Reset must create a distinct game token");
+    assert(
+      oldToken !== game.getLifecycleToken(),
+      "Reset must create a distinct game token"
+    );
 
     const replies: any[] = [];
     await command.handleButtonPress({
-      user: { id: "12345" }, customId: "winner_confirm_yes",
+      user: { id: "12345" },
+      customId: "winner_confirm_yes",
       message: { id: "msg-1" },
       reply: async (payload: any) => replies.push(payload),
-      update: async () => { throw new Error("Stale result must not update"); },
+      update: async () => {
+        throw new Error("Stale result must not update");
+      },
     } as any);
-    assertEqual(game.gameWinner, undefined, "Old confirmation may not write a new game result");
-    assert(replies.some((payload) => String(payload.content).includes("expired")),
-      "Stale confirmation should be explicitly rejected");
+    assertEqual(
+      game.gameWinner,
+      undefined,
+      "Old confirmation may not write a new game result"
+    );
+    assert(
+      replies.some((payload) => String(payload.content).includes("expired")),
+      "Stale confirmation should be explicitly rejected"
+    );
   } finally {
     (PermissionsUtil as any).isUserAuthorised = originalAuth;
     game.reset();
@@ -54,12 +67,16 @@ test("duplicate winner confirmations only commit once", async () => {
     game.gameWinner = team;
   };
   try {
-    await command.execute(createChatInputInteraction("12345", {
-      subcommand: "set", strings: { team: "BLUE" },
-    }));
+    await command.execute(
+      createChatInputInteraction("12345", {
+        subcommand: "set",
+        strings: { team: "BLUE" },
+      })
+    );
     const replies: any[] = [];
     const makeButton = () => ({
-      user: { id: "12345" }, customId: "winner_confirm_yes",
+      user: { id: "12345" },
+      customId: "winner_confirm_yes",
       message: { id: "msg-1" },
       reply: async (payload: any) => replies.push(payload),
       update: async () => {},
@@ -70,8 +87,10 @@ test("duplicate winner confirmations only commit once", async () => {
     ]);
     assertEqual(calls, 1, "Only one winner mutation can run");
     assertEqual(game.gameWinner, "BLUE", "Winner remains BLUE");
-    assert(replies.some((payload) => String(payload.content).includes("expired")),
-      "Repeated click should report expiration");
+    assert(
+      replies.some((payload) => String(payload.content).includes("expired")),
+      "Repeated click should report expiration"
+    );
   } finally {
     game.setGameWinner = originalSet;
     (PermissionsUtil as any).isUserAuthorised = originalAuth;
@@ -98,7 +117,9 @@ test("forfeit button from another game cannot override the current winner", asyn
     reply: async (payload: any) => responses.push(payload),
   } as any);
   assertEqual(game.gameWinner, "RED", "Stale forfeit must not override result");
-  assert(responses.some((payload) => String(payload.content).includes("expired")),
-    "Stale forfeit should receive a meaningful response");
+  assert(
+    responses.some((payload) => String(payload.content).includes("expired")),
+    "Stale forfeit should receive a meaningful response"
+  );
   game.reset();
 });

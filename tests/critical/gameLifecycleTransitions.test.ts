@@ -5,7 +5,9 @@ import {
   FakeGuild,
   FakeGuildMember,
 } from "../framework/mocks";
-import GameCommand, { movePlayersToTeamPickingAfterGameEnd } from "../../src/commands/GameCommand";
+import GameCommand, {
+  movePlayersToTeamPickingAfterGameEnd,
+} from "../../src/commands/GameCommand";
 import AnnouncementCommand from "../../src/commands/AnnouncementCommand";
 import RegisterCommand from "../../src/commands/RegisterCommand";
 import UnregisterCommand from "../../src/commands/UnregisterCommand";
@@ -56,16 +58,34 @@ test("Game start sends concise rating notices to all three player channels", asy
   const originalMove = DiscordUtil.moveToVC;
   const originalAssign = DiscordUtil.assignRole;
   const sent: { channel: string; content: string }[] = [];
-  (DiscordUtil as any).sendMessage = async (channel: string, content: string) => {
+  (DiscordUtil as any).sendMessage = async (
+    channel: string,
+    content: string
+  ) => {
     sent.push({ channel, content });
   };
   (DiscordUtil as any).moveToVC = async () => {};
   (DiscordUtil as any).assignRole = async () => {};
   try {
     const cases = [
-      { count: 16, organiser: false, relaxed: false, notice: "⚠️ Not enough players for Elo this game (16/20)." },
-      { count: 20, organiser: true, relaxed: false, notice: "This is a **No Elo game**." },
-      { count: 20, organiser: false, relaxed: true, notice: "This is a **Relaxed season game - no Elo**." },
+      {
+        count: 16,
+        organiser: false,
+        relaxed: false,
+        notice: "⚠️ Not enough players for Elo this game (16/20).",
+      },
+      {
+        count: 20,
+        organiser: true,
+        relaxed: false,
+        notice: "This is a **No Elo game**.",
+      },
+      {
+        count: 20,
+        organiser: false,
+        relaxed: true,
+        notice: "This is a **Relaxed season game - no Elo**.",
+      },
       { count: 20, organiser: false, relaxed: false, notice: null },
     ];
     for (const c of cases) {
@@ -79,19 +99,47 @@ test("Game start sends concise rating notices to all three player channels", asy
         guild.addMember(new FakeGuildMember(id));
         game.teams[i % 2 ? "RED" : "BLUE"].push(player(id));
       }
-      await (new GameCommand() as any).runGameStartWorkflow(guild, undefined, game);
+      await (new GameCommand() as any).runGameStartWorkflow(
+        guild,
+        undefined,
+        game
+      );
       assert(game.noElo === !!c.notice, "Effective Elo status unchanged");
       const notices = sent.filter((m) =>
-        /Not enough players for Elo|No Elo game|Relaxed season game/.test(m.content)
+        /Not enough players for Elo|No Elo game|Relaxed season game/.test(
+          m.content
+        )
       );
-      assert(notices.length === (c.notice ? 3 : 0), "Correct number of rating notices");
+      assert(
+        notices.length === (c.notice ? 3 : 0),
+        "Correct number of rating notices"
+      );
       if (c.notice) {
         for (const channel of ["gameFeed", "redTeamChat", "blueTeamChat"]) {
-          assert(notices.some((m) => m.channel === channel && m.content === c.notice), `Rating notice in ${channel}`);
+          assert(
+            notices.some(
+              (m) => m.channel === channel && m.content === c.notice
+            ),
+            `Rating notice in ${channel}`
+          );
         }
       }
-      assert(sent.some((m) => m.channel === "redTeamChat" && m.content.startsWith("🔴 Welcome to the Red Team!")), "Red welcome");
-      assert(sent.some((m) => m.channel === "blueTeamChat" && m.content.startsWith("🔵 Welcome to the Blue Team!")), "Blue welcome");
+      assert(
+        sent.some(
+          (m) =>
+            m.channel === "redTeamChat" &&
+            m.content.startsWith("🔴 Welcome to the Red Team!")
+        ),
+        "Red welcome"
+      );
+      assert(
+        sent.some(
+          (m) =>
+            m.channel === "blueTeamChat" &&
+            m.content.startsWith("🔵 Welcome to the Blue Team!")
+        ),
+        "Blue welcome"
+      );
     }
   } finally {
     DiscordUtil.sendMessage = originalSend;
@@ -270,16 +318,28 @@ test("/game end succeeds after state-only start without running Discord start op
   const originalMove = DiscordUtil.moveToVC;
   const originalAssign = DiscordUtil.assignRole;
   let startOperations = 0;
-  (DiscordUtil as any).sendMessage = async () => { startOperations++; };
-  (DiscordUtil as any).moveToVC = async () => { startOperations++; };
-  (DiscordUtil as any).assignRole = async () => { startOperations++; };
+  (DiscordUtil as any).sendMessage = async () => {
+    startOperations++;
+  };
+  (DiscordUtil as any).moveToVC = async () => {
+    startOperations++;
+  };
+  (DiscordUtil as any).assignRole = async () => {
+    startOperations++;
+  };
   try {
     applyRepair(game, team, { kind: "start", method: "DRAFT" });
-    assert(startOperations === 0, "State repair performs no Discord operations");
+    assert(
+      startOperations === 0,
+      "State repair performs no Discord operations"
+    );
     const { interaction } = await gameEndInteraction();
     await new GameCommand().execute(interaction);
     assert(game.isFinished === true, "State-only start permits normal end");
-    assert(/moving players back/i.test(replyText(interaction)), "Normal MVP flow begins");
+    assert(
+      /moving players back/i.test(replyText(interaction)),
+      "Normal MVP flow begins"
+    );
     assert(game.noElo, "Minimum attendance enforced");
   } finally {
     DiscordUtil.sendMessage = originalSend;
@@ -292,21 +352,32 @@ test("/game end succeeds after state-only start without running Discord start op
 
 function deferredEndTest() {
   let release!: () => void;
-  const promise = new Promise<void>((resolve) => { release = resolve; });
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   return { promise, release };
 }
 
-function addEndVoiceGroup(guild: FakeGuild, team: "BLUE" | "RED", size: number) {
+function addEndVoiceGroup(
+  guild: FakeGuild,
+  team: "BLUE" | "RED",
+  size: number
+) {
   const config = ConfigManager.getConfig();
-  const id = team === "BLUE" ? config.channels.blueTeamVC : config.channels.redTeamVC;
+  const id =
+    team === "BLUE" ? config.channels.blueTeamVC : config.channels.redTeamVC;
   const members = Array.from({ length: size }, (_, index) => {
     const member = new FakeGuildMember(team + index);
     member.voice.channelId = id;
     guild.addMember(member);
     return member;
   });
-  const channel = { id, name: team, isVoiceBased: () => true,
-    members: new Map(members.map(member => [member.id, member])) };
+  const channel = {
+    id,
+    name: team,
+    isVoiceBased: () => true,
+    members: new Map(members.map((member) => [member.id, member])),
+  };
   guild.addChannel(channel as any);
   return { members, channel };
 }
@@ -323,7 +394,8 @@ test("End voice movement keeps source groups together and skips changed or dupli
       if (member.id === "BLUE0") {
         blue.members[1].voice.channelId = "unrelated-voice";
         blue.members[2].voice.channelId = null;
-        blue.members[3].voice.channelId = ConfigManager.getConfig().channels.teamPickingVC;
+        blue.members[3].voice.channelId =
+          ConfigManager.getConfig().channels.teamPickingVC;
       }
       if (member.id === "BLUE4") throw new Error("Permission denied");
       await original(destination);
@@ -332,11 +404,23 @@ test("End voice movement keeps source groups together and skips changed or dupli
   // Simulate a stale member reference showing up in both sources.
   red.channel.members.set(blue.members[0].id, blue.members[0]);
   await movePlayersToTeamPickingAfterGameEnd(guild as any);
-  assert(calls.join(",") === "BLUE0,BLUE4,RED0,RED1,RED2", "Best effort and source ordering, changed members skipped");
+  assert(
+    calls.join(",") === "BLUE0,BLUE4,RED0,RED1,RED2",
+    "Best effort and source ordering, changed members skipped"
+  );
 });
 
 test("End movement handles empty, small and large source groups without duplicate requests", async () => {
-  for (const [blueSize, redSize] of [[0,0],[1,0],[5,5],[9,11],[10,10],[10,11],[11,15],[20,20]]) {
+  for (const [blueSize, redSize] of [
+    [0, 0],
+    [1, 0],
+    [5, 5],
+    [9, 11],
+    [10, 10],
+    [10, 11],
+    [11, 15],
+    [20, 20],
+  ]) {
     const guild = new FakeGuild();
     const blue = addEndVoiceGroup(guild, "BLUE", blueSize);
     const red = addEndVoiceGroup(guild, "RED", redSize);
@@ -353,7 +437,11 @@ test("End movement handles empty, small and large source groups without duplicat
       };
     }
     await movePlayersToTeamPickingAfterGameEnd(guild as any);
-    assert(order.join(",") === [...blue.members, ...red.members].map(member => member.id).join(","), "All source members attempted in group order");
+    assert(
+      order.join(",") ===
+        [...blue.members, ...red.members].map((member) => member.id).join(","),
+      "All source members attempted in group order"
+    );
   }
 });
 
@@ -380,44 +468,70 @@ test("Shutdown and duplicate end are blocked through voice movement and plan cap
   const config = ConfigManager.getConfig();
   guild.addChannel({
     id: config.channels.redTeamChat,
-    messages: { fetch: async () => {
-      planEntered.release();
-      await planRelease.promise;
-      return new Map();
-    } },
+    messages: {
+      fetch: async () => {
+        planEntered.release();
+        await planRelease.promise;
+        return new Map();
+      },
+    },
   });
   const originalSend = DiscordUtil.sendMessage;
   const originalTeam = TeamCommand.instance;
   (DiscordUtil as any).sendMessage = async () => {};
   const command = new GameCommand();
-  const makeInteraction = (subcommand: string) => createChatInputInteraction(interaction.user.id, {
-    guild, member: interaction.member, subcommand,
-  });
+  const makeInteraction = (subcommand: string) =>
+    createChatInputInteraction(interaction.user.id, {
+      guild,
+      member: interaction.member,
+      subcommand,
+    });
   let ending: Promise<void> | undefined;
   try {
     ending = command.execute(interaction);
     await movementEntered.promise;
     const duplicate = makeInteraction("end");
     await command.execute(duplicate);
-    assert(/already in progress/i.test(replyText(duplicate)), "Duplicate end rejected");
+    assert(
+      /already in progress/i.test(replyText(duplicate)),
+      "Duplicate end rejected"
+    );
     const earlyShutdown = makeInteraction("shutdown");
     await command.execute(earlyShutdown);
-    assert(/still in progress/i.test(replyText(earlyShutdown)) && !game.isRestarting, "Shutdown blocked while moving");
+    assert(
+      /still in progress/i.test(replyText(earlyShutdown)) && !game.isRestarting,
+      "Shutdown blocked while moving"
+    );
     movementRelease.release();
     await planEntered.promise;
     const planShutdown = makeInteraction("shutdown");
     await command.execute(planShutdown);
-    assert(/still in progress/i.test(replyText(planShutdown)) && !game.isRestarting, "Shutdown blocked during plan capture");
+    assert(
+      /still in progress/i.test(replyText(planShutdown)) && !game.isRestarting,
+      "Shutdown blocked during plan capture"
+    );
     planRelease.release();
     await ending;
-    assert(game.endWorkflowStatus === "idle" && game.isFinished, "End successfully released guard");
+    assert(
+      game.endWorkflowStatus === "idle" && game.isFinished,
+      "End successfully released guard"
+    );
     // Intercept the cleanup entry point; persistence and cleanup are covered by
     // the separate shutdown regression suite.
     let enteredCleanup = false;
-    TeamCommand.instance = { runRosterOperation: async () => { enteredCleanup = true; } } as any;
+    TeamCommand.instance = {
+      runRosterOperation: async () => {
+        enteredCleanup = true;
+      },
+    } as any;
     const finalShutdown = makeInteraction("shutdown");
     await command.execute(finalShutdown);
-    assert(enteredCleanup && game.isRestarting && /Game ended!/.test(replyText(finalShutdown)), "Normal shutdown admitted");
+    assert(
+      enteredCleanup &&
+        game.isRestarting &&
+        /Game ended!/.test(replyText(finalShutdown)),
+      "Normal shutdown admitted"
+    );
   } finally {
     movementRelease.release();
     planRelease.release();
@@ -444,16 +558,31 @@ test("Failed ordinary end blocks shutdown but can be explicitly retried", async 
   const command = new GameCommand();
   try {
     const { guild, interaction } = await gameEndInteraction();
-    game.calculateMeanEloAndExpectedScore = () => { throw new Error("fixture"); };
+    game.calculateMeanEloAndExpectedScore = () => {
+      throw new Error("fixture");
+    };
     await command.execute(interaction);
-    assert(game.endWorkflowStatus === "failed", "Failed workflow is not completed");
-    const shutdown = createChatInputInteraction(interaction.user.id, { guild, member: interaction.member, subcommand: "shutdown" });
+    assert(
+      game.endWorkflowStatus === "failed",
+      "Failed workflow is not completed"
+    );
+    const shutdown = createChatInputInteraction(interaction.user.id, {
+      guild,
+      member: interaction.member,
+      subcommand: "shutdown",
+    });
     await command.execute(shutdown);
-    assert(/incomplete/i.test(replyText(shutdown)) && !game.isRestarting, "Failed end prevents shutdown");
+    assert(
+      /incomplete/i.test(replyText(shutdown)) && !game.isRestarting,
+      "Failed end prevents shutdown"
+    );
     game.calculateMeanEloAndExpectedScore = originalCalculate;
     const retry = await gameEndInteraction();
     await command.execute(retry.interaction);
-    assert((game.endWorkflowStatus as string) === "idle" && game.isFinished, "Retry completes end");
+    assert(
+      (game.endWorkflowStatus as string) === "idle" && game.isFinished,
+      "Retry completes end"
+    );
   } finally {
     game.calculateMeanEloAndExpectedScore = originalCalculate;
     (DiscordUtil as any).sendMessage = originalSend;
@@ -481,10 +610,17 @@ test("Scenario end claims the guard before defer and preserves the deferred scen
   let block: string | null = "Scenario discussion is still in progress.";
   let ending: Promise<void> | undefined;
   try {
-    Object.defineProperty(game.scenarios, "hasRuntime", { value: true, configurable: true });
-    game.scenarios.endRuntime = async (callback) => { continuation = callback; };
+    Object.defineProperty(game.scenarios, "hasRuntime", {
+      value: true,
+      configurable: true,
+    });
+    game.scenarios.endRuntime = async (callback) => {
+      continuation = callback;
+    };
     game.scenarios.runtimeShutdownBlock = () => block;
-    TeamCommand.instance = { runRosterOperation: async (task: () => Promise<void>) => task() } as any;
+    TeamCommand.instance = {
+      runRosterOperation: async (task: () => Promise<void>) => task(),
+    } as any;
     (DiscordUtil as any).sendMessage = async () => {};
     const command = new GameCommand();
     const { guild, interaction } = await gameEndInteraction();
@@ -494,30 +630,55 @@ test("Scenario end claims the guard before defer and preserves the deferred scen
       await deferRelease.promise;
       return originalDefer();
     };
-    const makeInteraction = (subcommand: string) => createChatInputInteraction(interaction.user.id, {
-      guild, member: interaction.member, subcommand,
-    });
+    const makeInteraction = (subcommand: string) =>
+      createChatInputInteraction(interaction.user.id, {
+        guild,
+        member: interaction.member,
+        subcommand,
+      });
     ending = command.execute(interaction);
     await deferEntered.promise;
-    assert(game.endWorkflowStatus === "running" && !game.isFinished, "Guard acquired before asynchronous scenario acknowledgement");
+    assert(
+      game.endWorkflowStatus === "running" && !game.isFinished,
+      "Guard acquired before asynchronous scenario acknowledgement"
+    );
     const duplicate = makeInteraction("end");
     await command.execute(duplicate);
-    assert(/already in progress/i.test(replyText(duplicate)), "Duplicate scenario end rejected before isFinished");
+    assert(
+      /already in progress/i.test(replyText(duplicate)),
+      "Duplicate scenario end rejected before isFinished"
+    );
     const early = makeInteraction("shutdown");
     await command.execute(early);
-    assert(/still in progress/i.test(replyText(early)), "Shutdown rejected during scenario end admission");
+    assert(
+      /still in progress/i.test(replyText(early)),
+      "Shutdown rejected during scenario end admission"
+    );
     deferRelease.release();
     await ending;
-    assert(game.isFinished && !!continuation, "Existing scenario continuation deferred");
+    assert(
+      game.isFinished && !!continuation,
+      "Existing scenario continuation deferred"
+    );
     const discussion = makeInteraction("shutdown");
     await command.execute(discussion);
-    assert(/scenario discussion/i.test(replyText(discussion)) && !game.isRestarting, "Scenario-specific shutdown gate remains authoritative");
+    assert(
+      /scenario discussion/i.test(replyText(discussion)) && !game.isRestarting,
+      "Scenario-specific shutdown gate remains authoritative"
+    );
     await continuation!();
     block = null;
     let enteredCleanup = false;
-    TeamCommand.instance = { runRosterOperation: async () => { enteredCleanup = true; } } as any;
+    TeamCommand.instance = {
+      runRosterOperation: async () => {
+        enteredCleanup = true;
+      },
+    } as any;
     await command.execute(makeInteraction("shutdown"));
-    assert(enteredCleanup && game.isRestarting, "Scenario cleanup admitted after continuation and runtime gate");
+    assert(
+      enteredCleanup && game.isRestarting,
+      "Scenario cleanup admitted after continuation and runtime gate"
+    );
   } finally {
     deferRelease.release();
     await ending;
@@ -546,11 +707,18 @@ test("Reset during a pending voice acknowledgement cannot submit another stale m
   let secondMove = false;
   let ending: Promise<void> | undefined;
   try {
-    (DiscordUtil as any).sendMessage = async () => { messages++; };
+    (DiscordUtil as any).sendMessage = async () => {
+      messages++;
+    };
     const { guild, interaction } = await gameEndInteraction();
     const blue = addEndVoiceGroup(guild, "BLUE", 2);
-    blue.members[0].voice.setChannel = async () => { entered.release(); await release.promise; };
-    blue.members[1].voice.setChannel = async () => { secondMove = true; };
+    blue.members[0].voice.setChannel = async () => {
+      entered.release();
+      await release.promise;
+    };
+    blue.members[1].voice.setChannel = async () => {
+      secondMove = true;
+    };
     ending = new GameCommand().execute(interaction);
     await entered.promise;
     game.reset();
@@ -558,8 +726,16 @@ test("Reset during a pending voice acknowledgement cannot submit another stale m
     game.endWorkflowStatus = "running";
     release.release();
     await ending;
-    assert(!secondMove && messages === 0, "No additional voice moves or MVP notices after lifecycle change");
-    assert(game.getLifecycleToken() === newToken && game.endWorkflowStatus === "running" && !game.isFinished, "Old workflow cannot release or mutate new lifecycle guard");
+    assert(
+      !secondMove && messages === 0,
+      "No additional voice moves or MVP notices after lifecycle change"
+    );
+    assert(
+      game.getLifecycleToken() === newToken &&
+        game.endWorkflowStatus === "running" &&
+        !game.isFinished,
+      "Old workflow cannot release or mutate new lifecycle guard"
+    );
   } finally {
     release.release();
     await ending;
@@ -603,8 +779,10 @@ test("confirmed announcement transition preserves configuration and clears stale
   assert(!game.isFinished, "Stale finished flag should be cleared");
   assert(!game.isRestarting, "Stale shutdown flag should be cleared");
   assert(
-    !game.gameWinner && game.gameId === game.getLifecycleToken() &&
-      game.gameId !== "stale-game" && !game.endTime,
+    !game.gameWinner &&
+      game.gameId === game.getLifecycleToken() &&
+      game.gameId !== "stale-game" &&
+      !game.endTime,
     "Old result should clear and new match must receive a distinct durable ID"
   );
   assert(game.getPlayers().length === 0, "Old players should clear");
@@ -722,8 +900,12 @@ test("Cancellation waits for the roster lock, rejects duplicate requests and pre
   DiscordUtil.cleanUpAllChannelMessages = async () => {};
   let release!: () => void;
   let entered!: () => void;
-  const enteredLock = new Promise<void>(resolve => { entered = resolve; });
-  const pendingIO = new Promise<void>(resolve => { release = resolve; });
+  const enteredLock = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const pendingIO = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   try {
     game.reset();
     game.beginConfirmedAnnouncement();
@@ -736,28 +918,46 @@ test("Cancellation waits for the roster lock, rejects duplicate requests and pre
     await enteredLock;
     const first = CurrentGameManager.cancelCurrentGame(guild, token);
     const second = CurrentGameManager.cancelCurrentGame(guild, token);
-    assert(game.getLifecycleToken() === token, "cancellation cannot reset a pending roster operation");
+    assert(
+      game.getLifecycleToken() === token,
+      "cancellation cannot reset a pending roster operation"
+    );
     release();
     await registration;
     assert(await first, "first cancellation succeeds after roster operation");
     assert(!(await second), "duplicate cancellation is obsolete");
-    assert(game.getPlayers().length === 0, "registration cannot survive the reset");
+    assert(
+      game.getPlayers().length === 0,
+      "registration cannot survive the reset"
+    );
     game.beginConfirmedAnnouncement();
     game.teamsDecidedBy = "RANDOMISED";
     game.teams.RED.push(player("red"));
     game.teams.BLUE.push(player("blue"));
-    assert(await CurrentGameManager.cancelCurrentGame(guild), "finalised but unplayed game can be explicitly cancelled");
+    assert(
+      await CurrentGameManager.cancelCurrentGame(guild),
+      "finalised but unplayed game can be explicitly cancelled"
+    );
     game.beginConfirmedAnnouncement();
     game.teamsDecidedBy = "RANDOMISED";
     game.teams.RED.push(player("red"));
     game.teams.BLUE.push(player("blue"));
     game.tryBeginGameStart();
     game.completeGameStart();
-    assert(!(await CurrentGameManager.cancelCurrentGame(guild)), "started match cannot be discarded");
+    assert(
+      !(await CurrentGameManager.cancelCurrentGame(guild)),
+      "started match cannot be discarded"
+    );
     game.isFinished = true;
     game.gameWinner = "RED";
-    assert(!(await CurrentGameManager.cancelCurrentGame(guild)), "completed match cannot be discarded");
-    assert(game.gameWinner === "RED" && game.getPlayers().length === 2, "result and roster retained");
+    assert(
+      !(await CurrentGameManager.cancelCurrentGame(guild)),
+      "completed match cannot be discarded"
+    );
+    assert(
+      game.gameWinner === "RED" && game.getPlayers().length === 2,
+      "result and roster retained"
+    );
   } finally {
     release();
     game.reset();
@@ -807,7 +1007,8 @@ test("accidental game end cannot poison registration after a new announcement", 
   (prismaClient as any).playerPunishment.updateMany = async () => ({
     count: 0,
   });
-  (MojangAPI as any).usernameToUUID = async () => "0123456789abcdef0123456789abcdef";
+  (MojangAPI as any).usernameToUUID = async () =>
+    "0123456789abcdef0123456789abcdef";
   (MojangAPI as any).uuidToUsername = async () => "FreshPlayer";
   (prismaClient.profile as any).findUnique = async () => null;
   (game as any).addPlayerByDiscordId = async (id: string, ign: string) => {

@@ -83,7 +83,9 @@ export function planBulkTeam(
   for (const token of parseBulkPlayers(input.players)) {
     const mention = /^<@!?(\d{17,20})>$/.exec(token);
     const id = mention?.[1] ?? (/^\d{17,20}$/.test(token) ? token : null);
-    const signupId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(token);
+    const signupId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(
+      token
+    );
     const matches = roster.filter((r) =>
       id
         ? r.discordUserId === id
@@ -194,7 +196,8 @@ export class EventTeamBulkService {
       const event = await tx.standaloneEvent.findFirst({
         where: { id: input.eventId, guildId: input.guildId },
       });
-      if (!event) throw new EventRequestError("Event not found in this server.");
+      if (!event)
+        throw new EventRequestError("Event not found in this server.");
       return this.plan(tx, event, input);
     });
   }
@@ -226,7 +229,10 @@ export class EventTeamBulkService {
         const details = plan.errors.join("\n");
         throw new EventRequestError(
           "No players assigned. Correct the following errors:\n" +
-            (details.length > 1700 ? details.slice(0, 1700) + "… (more errors; check the remaining players)" : details)
+            (details.length > 1700
+              ? details.slice(0, 1700) +
+                "… (more errors; check the remaining players)"
+              : details)
         );
       }
       const changed = plan.entries.filter((e) => e.action !== "skip");
@@ -242,7 +248,9 @@ export class EventTeamBulkService {
           })),
         });
         if (result.count !== added.length)
-          throw new EventRequestError("Team membership changed; run the command again.");
+          throw new EventRequestError(
+            "Team membership changed; run the command again."
+          );
       }
       if (moved.length) {
         const result = await tx.eventTeamMembership.updateMany({
@@ -254,7 +262,9 @@ export class EventTeamBulkService {
           data: { teamId: input.teamId },
         });
         if (result.count !== moved.length)
-          throw new EventRequestError("Team membership changed; run the command again.");
+          throw new EventRequestError(
+            "Team membership changed; run the command again."
+          );
       }
       await queueTeamRoleSync(
         tx,

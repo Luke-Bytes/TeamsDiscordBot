@@ -1,4 +1,8 @@
-import type { VoiceCleanup, VoiceEffectRequest, VoiceEffectService } from "../shared/VoiceEffectService";
+import type {
+  VoiceCleanup,
+  VoiceEffectRequest,
+  VoiceEffectService,
+} from "../shared/VoiceEffectService";
 import type { ScenarioRandom } from "../shared/ScenarioRandom";
 import type { ImpostorTeam } from "./ImpostorMissions";
 import { ImpostorRound, type ImpostorStage } from "./ImpostorRound";
@@ -14,7 +18,10 @@ export interface ImpostorRuntimeEnvironment {
   current(): boolean;
   canPlay(): boolean;
   rosterMatches(): boolean;
-  voiceRequest(team: ImpostorTeam, slot: ImpostorVoiceSlot): Omit<VoiceEffectRequest, "token" | "slotId" | "effect" | "latestStart">;
+  voiceRequest(
+    team: ImpostorTeam,
+    slot: ImpostorVoiceSlot
+  ): Omit<VoiceEffectRequest, "token" | "slotId" | "effect" | "latestStart">;
   stageChanged(stage: ImpostorStage): Promise<void>;
   cleanupRequired(cleanup: VoiceCleanup): void;
 }
@@ -27,7 +34,8 @@ interface TimedSlot {
   status: "pending" | "reserved" | "finished";
 }
 
-const hasFailures = (cleanup: VoiceCleanup) => cleanup.unresolved.length > 0 || cleanup.channels.length > 0;
+const hasFailures = (cleanup: VoiceCleanup) =>
+  cleanup.unresolved.length > 0 || cleanup.channels.length > 0;
 
 /** Match-local timers only. Normal game lifecycle and winner remain authoritative. */
 export class ImpostorRuntime {
@@ -49,8 +57,13 @@ export class ImpostorRuntime {
   ) {}
 
   start(announcedStart: number): void {
-    if (!this.environment.current() || !this.environment.canPlay() || !this.environment.rosterMatches() ||
-        !Number.isFinite(announcedStart) || this.stopped)
+    if (
+      !this.environment.current() ||
+      !this.environment.canPlay() ||
+      !this.environment.rosterMatches() ||
+      !Number.isFinite(announcedStart) ||
+      this.stopped
+    )
       throw new Error("Scenario cannot start safely.");
     this.round.beginPlaying();
     for (const { team, slot } of this.round.scheduledSlots()) {
@@ -60,7 +73,8 @@ export class ImpostorRuntime {
       const entry: TimedSlot = { team, slot, timing, job, status: "pending" };
       this.slots.set(slot.ownerId, entry);
       const at = Math.max(this.clock.now() + 1, timing.fallback);
-      if (at <= timing.latestStart) this.schedule(job, at, () => this.activate(entry));
+      if (at <= timing.latestStart)
+        this.schedule(job, at, () => this.activate(entry));
       else entry.status = "finished";
     }
   }
@@ -68,7 +82,12 @@ export class ImpostorRuntime {
   ownTiming(token: string, actor: string) {
     this.round.ownVoiceSlot(token, actor);
     const entry = this.slots.get(actor);
-    if (!entry || !this.environment.current() || !this.environment.canPlay() || this.stopped)
+    if (
+      !entry ||
+      !this.environment.current() ||
+      !this.environment.canPlay() ||
+      this.stopped
+    )
       throw new Error("That scenario interaction is no longer available.");
     return { ...entry.timing, status: entry.status, now: this.clock.now() };
   }
@@ -77,33 +96,60 @@ export class ImpostorRuntime {
     const timing = this.ownTiming(token, actor);
     const entry = this.slots.get(actor)!;
     const now = this.clock.now();
-    if (timing.status !== "pending" || now < timing.opens || now > timing.latestStart ||
-        !Number.isSafeInteger(delay) || delay < 0 || delay > 120_000 ||
-        now + Math.max(delay, 1) > timing.latestStart)
+    if (
+      timing.status !== "pending" ||
+      now < timing.opens ||
+      now > timing.latestStart ||
+      !Number.isSafeInteger(delay) ||
+      delay < 0 ||
+      delay > 120_000 ||
+      now + Math.max(delay, 1) > timing.latestStart
+    )
       throw new Error("That scenario interaction is no longer available.");
     entry.status = "reserved";
     this.cancelJob(entry.job);
-    this.schedule(entry.job, now + Math.max(delay, 1), () => this.activate(entry));
+    this.schedule(entry.job, now + Math.max(delay, 1), () =>
+      this.activate(entry)
+    );
   }
 
   randomDelay(token: string, actor: string): void {
     const timing = this.ownTiming(token, actor);
-    const max = Math.min(90, Math.floor((timing.latestStart - this.clock.now()) / 1000));
-    if (max < 15) throw new Error("That scenario interaction is no longer available.");
+    const max = Math.min(
+      90,
+      Math.floor((timing.latestStart - this.clock.now()) / 1000)
+    );
+    if (max < 15)
+      throw new Error("That scenario interaction is no longer available.");
     const seconds = 15 + Math.floor(this.random() * (max - 15 + 1));
     this.delayActivation(token, actor, seconds * 1000);
   }
 
   private async activate(entry: TimedSlot): Promise<void> {
-    if (entry.status === "finished" || this.stopped || !this.environment.current()) return;
+    if (
+      entry.status === "finished" ||
+      this.stopped ||
+      !this.environment.current()
+    )
+      return;
     entry.status = "finished"; // Claim before any asynchronous effect call.
-    if (!this.environment.rosterMatches()) { await this.abort(); return; }
+    if (!this.environment.rosterMatches()) {
+      await this.abort();
+      return;
+    }
     const now = this.clock.now();
-    if (this.round.stage !== "playing" || !this.environment.canPlay() ||
-        now < entry.timing.opens || now > entry.timing.latestStart) return;
+    if (
+      this.round.stage !== "playing" ||
+      !this.environment.canPlay() ||
+      now < entry.timing.opens ||
+      now > entry.timing.latestStart
+    )
+      return;
     const result = await this.voice.activate({
       ...this.environment.voiceRequest(entry.team, entry.slot),
-      token: this.round.token, slotId: entry.job, effect: entry.slot.effect,
+      token: this.round.token,
+      slotId: entry.job,
+      effect: entry.slot.effect,
       latestStart: entry.timing.latestStart,
     });
     this.round.recordVoiceResult(entry.slot.ownerId, result);
@@ -126,8 +172,16 @@ export class ImpostorRuntime {
     this.stopped = true;
     this.clearJobs();
     await this.restoreEffects();
-    if (!this.environment.current() || this.aborting || this.round.stage !== "playing") return;
-    if (this.cleanup && hasFailures(this.cleanup) || !this.environment.rosterMatches()) {
+    if (
+      !this.environment.current() ||
+      this.aborting ||
+      this.round.stage !== "playing"
+    )
+      return;
+    if (
+      (this.cleanup && hasFailures(this.cleanup)) ||
+      !this.environment.rosterMatches()
+    ) {
       await this.abort();
       return;
     }
@@ -142,13 +196,27 @@ export class ImpostorRuntime {
     const stage = this.round.stage;
     const id = `scenario-runtime:${this.round.token}:stage:${stage}`;
     this.schedule(id, Math.max(this.clock.now() + 1, deadline), async () => {
-      if (!this.environment.current() || this.aborting || this.round.stage !== stage) return;
-      if (!this.environment.rosterMatches()) { await this.abort(); return; }
-      if (this.clock.now() < deadline) { this.scheduleStage(); return; }
+      if (
+        !this.environment.current() ||
+        this.aborting ||
+        this.round.stage !== stage
+      )
+        return;
+      if (!this.environment.rosterMatches()) {
+        await this.abort();
+        return;
+      }
+      if (this.clock.now() < deadline) {
+        this.scheduleStage();
+        return;
+      }
       const next = this.round.advance();
       this.scheduleStage();
-      try { await this.environment.stageChanged(next); }
-      catch { await this.abort(); }
+      try {
+        await this.environment.stageChanged(next);
+      } catch {
+        await this.abort();
+      }
     });
   }
 
@@ -175,7 +243,9 @@ export class ImpostorRuntime {
       if (this.manuallyReconciled) return;
       this.cleanup = cleanup;
       if (hasFailures(cleanup)) this.environment.cleanupRequired(cleanup);
-    } finally { this.restorePending--; }
+    } finally {
+      this.restorePending--;
+    }
   }
 
   shutdownBlock(): string | null {
@@ -189,13 +259,20 @@ export class ImpostorRuntime {
 
   /** Call only after an authenticated organiser explicitly confirms manual cleanup. */
   confirmManualCleanup(): void {
-    if (this.restorePending || (this.round.stage !== "aborted" && this.round.stage !== "result-ready"))
+    if (
+      this.restorePending ||
+      (this.round.stage !== "aborted" && this.round.stage !== "result-ready")
+    )
       throw new Error("Stop the scenario before confirming cleanup.");
     this.manuallyReconciled = true;
     this.cleanup = undefined;
   }
 
-  private schedule(id: string, at: number, callback: () => Promise<void>): void {
+  private schedule(
+    id: string,
+    at: number,
+    callback: () => Promise<void>
+  ): void {
     const generation = Symbol();
     this.jobs.set(id, generation);
     this.clock.schedule(id, at, async () => {

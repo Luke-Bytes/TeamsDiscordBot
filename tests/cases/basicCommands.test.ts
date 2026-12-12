@@ -73,7 +73,8 @@ test("AnnouncementCommand allows consecutive modifier rerolls without a cooldown
 
     assert(rerolls === 2, "Both consecutive rerolls should succeed");
     assert(
-      replies.filter((r) => /Modifiers have been rerolled/i.test(r)).length === 2,
+      replies.filter((r) => /Modifiers have been rerolled/i.test(r)).length ===
+        2,
       "Both rerolls should return a success message"
     );
   } finally {
