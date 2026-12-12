@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 type Test = { name: string; fn: () => Promise<void> | void };
+type ParallelGroup = { lanes: readonly (readonly Test[])[] };
 type TestContext = { failure?: Error; finished: boolean };
 const context = new AsyncLocalStorage<TestContext>();
 
@@ -13,7 +14,7 @@ export function recordTestFailure(error: Error): void {
     console.error("Failure outside an active test:", error);
   }
 }
-const registry: Test[] = [];
+const registry: (Test | ParallelGroup)[] = [];
 const realSetTimeout = global.setTimeout;
 const realClearTimeout = global.clearTimeout;
 const realSetImmediate = global.setImmediate;
@@ -23,9 +24,22 @@ export function test(name: string, fn: () => Promise<void> | void) {
   registry.push({ name, fn });
 }
 
+/** Only for independent real-process scenarios, never tests with shared mocks,
+ * globals or application singletons. Tests in a lane run in declared order. */
+export function isolatedProcessGroup(lanes: readonly (readonly Test[])[]) {
+  registry.push({ lanes });
+}
+
 export async function runAll() {
   let passed = 0;
-  for (const t of registry) {
+  let stopped = false;
+  const total = registry.reduce((count, entry) =>
+    count + ("lanes" in entry ? entry.lanes.reduce((n, lane) => n + lane.length, 0) : 1), 0);
+  const suiteStart = performance.now();
+  const timings: { name: string; ms: number }[] = [];
+
+  async function runTest(t: Test) {
+    const start = performance.now();
     const current: TestContext = { finished: false };
     let timedOut = false;
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
@@ -47,24 +61,54 @@ export async function runAll() {
       console.error(`✗ ${t.name}`);
       console.error(e);
       process.exitCode = 1;
-      // Promise.race cannot cancel an in-flight test. Running more tests
-      // before its finally blocks execute can leak mocks and fake timers.
+      // Promise.race cannot cancel an in-flight test. Never schedule more
+      // tests after a timeout; other active isolated lanes may finish.
       if (timedOut) {
+        stopped = true;
         console.error(
           "Stopping suite after timeout to prevent cascading test failures."
         );
-        break;
       }
     } finally {
+      timings.push({ name: t.name, ms: performance.now() - start });
       current.finished = true;
       if (timeoutId) realClearTimeout(timeoutId);
     }
   }
-  if (registry.length === 0) {
+
+  for (const entry of registry) {
+    if (stopped) break;
+    if ("lanes" in entry) {
+      const { lanes } = entry;
+      let next = 0;
+      async function runLane() {
+        while (!stopped && next < lanes.length) {
+          const lane = lanes[next++];
+          for (const t of lane) {
+            if (stopped) break;
+            await runTest(t);
+          }
+        }
+      }
+      // Bound child-process pressure; the race scenario itself spawns two.
+      await Promise.all(Array.from({ length: Math.min(3, entry.lanes.length) }, runLane));
+    } else await runTest(entry);
+  }
+
+  if (total === 0) {
     console.error("No tests registered.");
     process.exitCode = 1;
   } else {
-    console.log(`Finished: ${passed}/${registry.length} passed.`);
+    console.log(`Finished: ${passed}/${total} passed.`);
+  }
+  console.log(`Test execution: ${(performance.now() - suiteStart).toFixed(0)}ms`);
+  const slowest = timings
+    .filter((t) => t.ms >= 100)
+    .sort((a, b) => b.ms - a.ms)
+    .slice(0, 10);
+  if (slowest.length) {
+    console.log("Slowest tests:");
+    for (const t of slowest) console.log(`  ${t.ms.toFixed(0)}ms ${t.name}`);
   }
   realSetImmediate(() => {
     realExit(process.exitCode ?? 0);

@@ -148,6 +148,14 @@ test("Career tools reuse saved seasonal totals and completed-match achievements 
       seen.every((w) => !!w.OR || w.game?.is?.finished === true),
       "All achievements require a saved finished match"
     );
+    const selfOverview = await answerAiQuestion({
+      question: "stats", caller, organiser: false, knowledge: [],
+      infer: async () => { throw new Error("Bare stats should not need a model"); },
+    });
+    assert(selfOverview.kind === "deterministic" &&
+      selfOverview.text.includes("Your FW career") &&
+      selfOverview.text.includes("60 games") && selfOverview.text.includes("70%") &&
+      !selfOverview.text.includes("peak"), "Bare stats use exact career records with no inference");
     const overview = await answerAiQuestion({
       question: "backmobe", caller, organiser: false, knowledge: [],
       infer: async () => { throw new Error("Standalone verified player should not need a model"); },

@@ -1,4 +1,5 @@
 import { test } from "../framework/test";
+import { virtualTimerTest } from "../framework/virtualTimers";
 import { assert } from "../framework/assert";
 import { getAiSettings, AI_DEFAULTS } from "../../src/ai/AiConfig";
 import { selectAiProvider } from "../../src/ai/AiProviderSelection";
@@ -95,7 +96,7 @@ test("AI credential selection is deterministic, lazy while off, and skips invali
   );
 });
 
-test("Selected provider retries transient failure only on the same provider", async () => {
+virtualTimerTest("Selected provider retries transient failure only on the same provider", async () => {
   const mock = fakeResponses(
     Array.from({ length: 3 }, () => ({ status: 503, value: { error: "suppressed" } }))
   );
@@ -271,7 +272,7 @@ test("Cloudflare Workers AI parses traditional and completion forms with real to
     "Fixed Workers AI URL, native tool schema, and tool-result continuation");
 });
 
-test("Provider adapters reject error status, malformed responses and pre-cancelled requests offline", async () => {
+virtualTimerTest("Provider adapters reject error status, malformed responses and pre-cancelled requests offline", async () => {
   for (const provider of ["gemini", "cloudflare"] as const) {
     for (const item of [
       { status: 429, value: {}, kind: "busy" },
@@ -319,8 +320,9 @@ test("Provider adapters reject error status, malformed responses and pre-cancell
   }
 });
 
-test("Gemini and Cloudflare enforce request deadlines with aborts", async () => {
+virtualTimerTest("Gemini and Cloudflare enforce request deadlines with aborts", async () => {
   for (const provider of ["gemini", "cloudflare"] as const) {
+    const began = Date.now();
     let aborted = false;
     const neverRespond = (async (_url: string, init: RequestInit) =>
       new Promise<Response>((_resolve, reject) => {
@@ -347,7 +349,7 @@ test("Gemini and Cloudflare enforce request deadlines with aborts", async () => 
       await infer([{ role: "user", content: "test" }], []);
       assert(false, "Provider must time out");
     } catch (error) {
-      assert(aborted && error instanceof AiTransportError && error.kind === "timeout",
+      assert(aborted && error instanceof AiTransportError && error.kind === "timeout" && Date.now() - began === 1000,
         `${provider}: bounded timeout`);
     }
   }

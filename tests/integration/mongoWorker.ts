@@ -115,6 +115,7 @@ async function databaseProbe() {
         [["eventId", "signupId"], ["teamId"], ["eventId", "draftRunId"]],
       ],
       ["EventDraft", [["eventId"], ["runId"]]],
+      ["EventGame", [["eventId", "number"], ["requestId"], ["eventId", "type", "status", "number"], ["eventId", "availabilityStatus"], ["eventId", "map"], ["eventId", "teamIds"]]],
       ["EventGuildState", [["guildId"]]],
       [
         "SeasonAnnouncement",
@@ -129,6 +130,8 @@ async function databaseProbe() {
       "EventTeamMembership.eventId.signupId",
       "EventDraft.eventId",
       "EventDraft.runId",
+      "EventGame.eventId.number",
+      "EventGame.requestId",
       "EventGuildState.guildId",
     ]);
     for (const [collection, keys] of expected) {
@@ -159,6 +162,7 @@ import "./mongoIdentity.test";
 import "./mongoRegistrationCommands.test";
 import "./mongoEvents.test";
 import "./mongoEventTeams.test";
+import "./mongoEventGames.test";
 import "./mongoEventDrafts.test";
 import "./mongoEventTeamDiscord.test";
 import "./mongoEventCommandWorkflow.test";

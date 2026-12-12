@@ -31,6 +31,7 @@ model StandaloneEvent {
   teams EventTeam[]
   teamMemberships EventTeamMembership[]
   draft EventDraft?
+  games EventGame[]
 
   @@index([guildId, createdAt])
 }
@@ -144,6 +145,145 @@ model EventDraft {
   displayMessageIds String[] @default([])
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+}
+
+// Standalone event match history, independent of Game and GameParticipation.
+enum EventGameType {
+  PRACTICE
+  OFFICIAL
+}
+enum EventGameStatus {
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+  ABANDONED
+}
+enum EventAvailabilityStatus {
+  OPEN
+  CLOSING
+  CLOSED
+  CANCELLED
+}
+enum EventGameDeliveryStatus {
+  PENDING
+  SENDING
+  SENT
+  READY
+  SKIPPED
+}
+enum EventGameColour {
+  RED
+  BLUE
+  GREEN
+  YELLOW
+}
+enum EventGameParticipationStatus {
+  UNRECORDED
+  PARTIAL
+  COMPLETE
+}
+enum EventGameOutcome {
+  WIN
+  DRAW
+  FORFEIT
+  VOID
+  ABANDONED
+  CANCELLED
+}
+type EventGameTeamSnapshot {
+  teamId String
+  name String
+}
+type EventGameSide {
+  id String
+  label String
+  colour EventGameColour?
+  teams EventGameTeamSnapshot[]
+}
+type EventGameDelivery {
+  teamId String
+  channelId String
+  roleId String
+  status EventGameDeliveryStatus
+  messageId String?
+  attemptId String?
+  attemptedAt DateTime?
+}
+type EventGamePlayerSnapshot {
+  signupId String
+  discordUserId String
+  minecraftUUID String
+  minecraftUsername String
+  teamId String
+  sideId String
+}
+type EventGameAvailability {
+  teamId String
+  verified Boolean
+  eligible EventGamePlayerSnapshot[]
+  available EventGamePlayerSnapshot[]
+}
+type EventGamePlacement {
+  sideId String
+  rank Int
+}
+type EventGameResult {
+  outcome EventGameOutcome
+  winnerSideId String?
+  forfeitingSideIds String[]
+  placements EventGamePlacement[]
+  notes String?
+  recordedBy String
+  recordedAt DateTime
+}
+type EventGameAudit {
+  action String
+  actor String
+  at DateTime
+  reason String?
+  previous Json?
+  next Json?
+}
+model EventGame {
+  id String @id @default(uuid()) @map("_id")
+  eventId String
+  event StandaloneEvent @relation(fields: [eventId], references: [id])
+  number Int
+  requestId String @unique
+  title String
+  type EventGameType
+  status EventGameStatus @default(SCHEDULED)
+  availabilityStatus EventAvailabilityStatus @default(OPEN)
+  scheduledAt DateTime
+  actualStartAt DateTime?
+  actualEndAt DateTime?
+  map String
+  settings String
+  sides EventGameSide[]
+  teamIds String[]
+  playersNeeded Int?
+  sidePlayersNeeded Int?
+  deliveries EventGameDelivery[]
+  availability EventGameAvailability[]
+  availabilityClosedAt DateTime?
+  availabilityClosedBy String?
+  availabilityToken String?
+  result EventGameResult?
+  participationStatus EventGameParticipationStatus @default(UNRECORDED)
+  recordedTeamIds String[]
+  participants EventGamePlayerSnapshot[]
+  audit EventGameAudit[]
+  revision Int @default(0)
+  createdBy String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([eventId, number])
+  @@index([eventId, type, status, number])
+  @@index([eventId, availabilityStatus])
+  @@index([eventId, map])
+  @@index([eventId, teamIds])
 }
 
 model EventGuildState {

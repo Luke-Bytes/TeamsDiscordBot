@@ -1,4 +1,5 @@
 import { test } from "../framework/test";
+import { virtualTimerTest } from "../framework/virtualTimers";
 import { assert } from "../framework/assert";
 import { requestAiJson } from "../../src/ai/AiHttp";
 import { AiTransportError } from "../../src/ai/AiProvider";
@@ -6,7 +7,7 @@ import { AiTransportError } from "../../src/ai/AiProvider";
 const url = "https://example.invalid/ai";
 const payload = { message: "hello" };
 
-test("AI retries a short 429 and transient server errors with unchanged request details", async () => {
+virtualTimerTest("AI retries a short 429 and transient server errors with unchanged request details", async () => {
   for (const statuses of [
     [429, 200],
     [503, 502, 200],
@@ -43,7 +44,7 @@ test("AI retries a short 429 and transient server errors with unchanged request 
   }
 });
 
-test("AI waits for a short provider Retry-After before retrying", async () => {
+virtualTimerTest("AI waits for a short provider Retry-After before retrying", async () => {
   let calls = 0;
   const began = Date.now();
   let retriedAt = 0;
@@ -61,7 +62,7 @@ test("AI waits for a short provider Retry-After before retrying", async () => {
     ok: boolean;
   };
   assert(
-    reply.ok && calls === 2 && retriedAt - began >= 650,
+    reply.ok && calls === 2 && retriedAt - began === 700,
     "A short Retry-After is observed before another HTTP request"
   );
 });
@@ -92,7 +93,7 @@ test("AI does not retry non-transient errors or a long Retry-After", async () =>
   }
 });
 
-test("AI retries only twice, then keeps the original 429 error classification", async () => {
+virtualTimerTest("AI retries only twice, then keeps the original 429 error classification", async () => {
   let calls = 0;
   const fetchImpl = (async () => {
     calls++;
@@ -112,7 +113,7 @@ test("AI retries only twice, then keeps the original 429 error classification", 
   }
 });
 
-test("AI cancellation interrupts the backoff without making another request", async () => {
+virtualTimerTest("AI cancellation interrupts the backoff without making another request", async () => {
   const controller = new AbortController();
   let calls = 0;
   const fetchImpl = (async () => {
@@ -133,7 +134,8 @@ test("AI cancellation interrupts the backoff without making another request", as
   }
 });
 
-test("AI retries share one overall timeout rather than resetting it", async () => {
+virtualTimerTest("AI retries share one overall timeout rather than resetting it", async () => {
+  const began = Date.now();
   let calls = 0;
   const fetchImpl = (async (_target: string, init: RequestInit) => {
     calls++;
@@ -153,7 +155,7 @@ test("AI retries share one overall timeout rather than resetting it", async () =
     assert(
       error instanceof AiTransportError &&
         error.kind === "timeout" &&
-        calls === 2,
+        calls === 2 && Date.now() - began === 1000,
       "The timeout covers the initial call, backoff and subsequent request"
     );
   }

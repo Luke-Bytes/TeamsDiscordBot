@@ -1,11 +1,12 @@
 import { test } from "../framework/test";
+import { reviewedKnowledge } from "../framework/knowledgeFixture";
 import { assert } from "../framework/assert";
 import { autoReadsForAsk, standalonePlayerCandidate } from "../../src/ai/AiAutoReads";
 import { resolveAiPlayerReferences } from "../../src/ai/AiPlayerReferences";
 import { NaviTrace, safeNaviLogText } from "../../src/ai/NaviTrace";
 import { executeAiTool } from "../../src/ai/AiTools";
 import { prismaClient } from "../../src/database/prismaClient";
-import { buildApprovedKnowledge, retrieveApprovedKnowledge } from "../../src/ai/Knowledge";
+import { retrieveApprovedKnowledge } from "../../src/ai/Knowledge";
 
 test("Production Navi intents select the right scope without interpreting ordinary chat as stats", async () => {
   for (const name of ["SmallSpoon", "backmobe", "alyX0x", "JOJOB3AN", "wized", "AgentPanda_", "Deshigh", "The_Yoyodude", "SunNika", "xNolva"])
@@ -23,7 +24,7 @@ test("Production Navi intents select the right scope without interpreting ordina
   const references = await resolveAiPlayerReferences("is <@222222222222222222> good player?", "111111111111111111", { status: "linked", ign: "Caller" }, async () => ({ status: "linked", ign: "SmallSpoon" }));
   assert(references.question === "is SmallSpoon good player?", "Natural mention resolution");
   assert(autoReadsForAsk(references.question).some((read) => read.name === "get_player_all_time_stats"), "Assessment uses career evidence");
-  const docs = retrieveApprovedKnowledge(buildApprovedKnowledge(process.cwd()), "how do i end the announcement poll for maps", true);
+  const docs = retrieveApprovedKnowledge(reviewedKnowledge(), "how do i end the announcement poll for maps", true);
   assert(docs.some((doc) => doc.heading === "Map choice and voting" && doc.content.includes("10 minutes") && doc.content.includes("no supported slash command")), "Map poll instructions are retrieved");
 });
 

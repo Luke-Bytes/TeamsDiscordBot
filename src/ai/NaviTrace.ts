@@ -40,7 +40,7 @@ type ToolTrace = {
 /** Request-local diagnostics only; never stores raw prompts or provider bodies. */
 export class NaviTrace {
   readonly request_id = randomUUID();
-  readonly revision = "navi-quality-2";
+  readonly revision = "navi-quality-3";
   private readonly started = Date.now();
   private readonly tools: ToolTrace[] = [];
   private metadataOnly: boolean;

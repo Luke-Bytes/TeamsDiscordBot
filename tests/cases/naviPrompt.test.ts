@@ -1,4 +1,5 @@
 import { test } from "../framework/test";
+import { reviewedKnowledge } from "../framework/knowledgeFixture";
 import { assert } from "../framework/assert";
 import { SeasonType } from "@prisma/client";
 import { prismaClient } from "../../src/database/prismaClient";
@@ -13,7 +14,6 @@ import {
   toolsForAsk,
 } from "../../src/ai/AiPrompt";
 import {
-  buildApprovedKnowledge,
   KnowledgeChunk,
   retrieveApprovedKnowledge,
 } from "../../src/ai/Knowledge";
@@ -178,7 +178,7 @@ test("Navi answers introductions and everyday questions without requiring server
 });
 
 test("A public FW lifecycle question retrieves a reviewed high-level guide", () => {
-  const knowledge = buildApprovedKnowledge(process.cwd());
+  const knowledge = reviewedKnowledge();
   const retrieved = retrieveApprovedKnowledge(
     knowledge,
     "whats the process to announce a fw game start to finish",
@@ -227,7 +227,7 @@ test("Navi still refuses invented player statistics or game state without tools"
 });
 
 test("Navi omits tool schemas only for exact documented command help", async () => {
-  const knowledge = buildApprovedKnowledge(process.cwd());
+  const knowledge = reviewedKnowledge();
   let sentTools = -1;
   let observed: AiMessage[] = [];
   const result = await answerAiQuestion({
@@ -285,7 +285,7 @@ test("Navi omits tool schemas only for exact documented command help", async () 
 });
 
 test("End-to-end organiser guidance prefers approved instructions without live reads", () => {
-  const knowledge = buildApprovedKnowledge(process.cwd());
+  const knowledge = reviewedKnowledge();
   for (const question of [
     "How do I organise a game? start to finish",
     "Walk me through hosting a FW match from beginning to end",
@@ -424,7 +424,7 @@ test("Navi maintains system instructions across injected tool text in a second r
 });
 
 test("Navi denies unexpected calls when no tools were offered", async () => {
-  const knowledge = buildApprovedKnowledge(process.cwd());
+  const knowledge = reviewedKnowledge();
   const result = await answerAiQuestion({
     question: "How do I register?",
     organiser: false,
@@ -549,7 +549,7 @@ function contextCosts(
 }
 
 test("Navi seven-scenario offline context estimate stays within budget", () => {
-  const knowledge = buildApprovedKnowledge(process.cwd());
+  const knowledge = reviewedKnowledge();
   const sampleStats = {
     status: "ok",
     player: "Example",

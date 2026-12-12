@@ -20,6 +20,7 @@ import {
 } from "../../src/ai/NaviCoinFlips";
 import { requestedTeammateHistory } from "../../src/ai/NaviTeammateHistory";
 import { Team } from "@prisma/client";
+import { formatPlayerAssessment, requestedPlayerAssessment } from "../../src/ai/NaviPlayerAssessment";
 
 const caller: AiCaller = {
   guildId: "offline-guild",
@@ -162,6 +163,102 @@ test("Navi teammate superlatives use caller's finished same-team records", async
     prismaClient.gameParticipation.findMany = beforeParticipation;
     prismaClient.season.findUnique = beforeSeason;
   }
+});
+
+test("Production Navi questions use verified recent teams, host counts and clan names", async () => {
+  const beforePlayer = prismaClient.player.findUnique;
+  const beforeNames = prismaClient.player.findMany;
+  const beforeGames = prismaClient.game.findMany;
+  const beforeParticipation = prismaClient.gameParticipation.findMany;
+  const beforeHosts = prismaClient.game.groupBy;
+  const ask = (question: string) => answerAiQuestion({
+    question, caller, organiser: false, knowledge: [],
+    infer: async () => { throw new Error("No provider needed"); },
+  });
+  try {
+    (prismaClient.player as any).findUnique = async (args: any) => {
+      assert(args.where.discordSnowflake === caller.discordUserId, "Caller-bound identity");
+      return { id: "self", latestIGN: "Caller" };
+    };
+    (prismaClient.player as any).findMany = async (args: any) => {
+      assert(args.take === 2 && args.where.OR.some((row: any) =>
+        row.latestIGN.equals.toLowerCase() === "agentpanda_"), "Bounded spaced IGN resolution");
+      return [{ id: "other", latestIGN: "AgentPanda_" }];
+    };
+    (prismaClient.game as any).findMany = async (args: any) => {
+      assert(args.where.finished && args.take === 2 && args.orderBy[0].endTime === "desc", "Latest finished FW matches");
+      return [
+        { id: "g2", endTime: new Date("2026-12-10") },
+        { id: "g1", endTime: new Date("2026-12-09") },
+      ];
+    };
+    (prismaClient.gameParticipation as any).findMany = async (args: any) => {
+      assert(args.where.playerId.in.join(",") === "self,other", "Only the requested pair");
+      return [
+        { gameId: "g2", playerId: "self", team: Team.RED },
+        { gameId: "g2", playerId: "other", team: Team.RED },
+        { gameId: "g1", playerId: "self", team: Team.BLUE },
+      ];
+    };
+    (prismaClient.game as any).groupBy = async (args: any) => {
+      assert(args.where.finished && args.by[0] === "host" && args.take === 201, "Bounded completed host aggregation");
+      return [
+        { host: "HostOne", _count: { _all: 3 } },
+        { host: "hostone", _count: { _all: 2 } },
+        { host: "HostTwo", _count: { _all: 1 } },
+        { host: "Unknown", _count: { _all: 4 } },
+        { host: "private free text", _count: { _all: 1 } },
+      ];
+    };
+    const teams = await ask("was i on the same team as agent panda for the last 2 FWs");
+    assert(teams.kind === "deterministic" && teams.text.includes("1 of the latest 2") &&
+      teams.text.includes("other player not recorded") && teams.text.includes("same team (RED)"),
+      "Same team and missing participation are distinct");
+    const hosts = await ask("give the number of times each host has hosted an event");
+    assert(hosts.kind === "deterministic" && hosts.text.includes("HostOne: 5") &&
+      hosts.text.includes("HostTwo: 1") && hosts.text.includes("5 matches had unknown") &&
+      !hosts.text.includes("private free text") && hosts.text.includes("not standalone events"),
+      "Host counts are case-normalised, scoped and safe");
+    for (const question of ["what means the acronym APL", "What does APL stand for?", "What does the acronym APL mean?", "what is APL?"]) {
+      const acronym = await ask(question);
+      assert(acronym.kind === "deterministic" && acronym.text.includes("Asesinos Pro Latinos") &&
+        acronym.text.includes("spelling isn't confirmed") &&
+        !acronym.text.includes("ABOMINACIÓN") && !acronym.text.includes("Average Player Level") &&
+        acronym.toolNames.length === 0, "Use the community-supplied clan name without claiming verified official spelling");
+    }
+    (prismaClient.player as any).findMany = async () => [
+      { id: "other", latestIGN: "AgentPanda_" }, { id: "other2", latestIGN: "AgentPanda" },
+    ];
+    const ambiguous = await ask("was i on the same team as agent panda for the last 2 FWs");
+    assert(ambiguous.text.includes("More than one"), "Ambiguous names are not guessed");
+  } finally {
+    prismaClient.player.findUnique = beforePlayer;
+    prismaClient.player.findMany = beforeNames;
+    prismaClient.game.findMany = beforeGames;
+    prismaClient.gameParticipation.findMany = beforeParticipation;
+    prismaClient.game.groupBy = beforeHosts;
+  }
+});
+
+test("Production player assessments never confuse current Elo with peak or invent skill tiers", () => {
+  assert(requestedPlayerAssessment("is Agentpanda_ a good player") === "Agentpanda_", "Exact logged request");
+  assert(requestedPlayerAssessment("is Agentpanda_ a good player for our draft tonight") === null, "Contextual draft advice stays flexible");
+  const career: Parameters<typeof formatPlayerAssessment>[0] = {
+    status: "ok", player: "Agentpanda_", scope: "FW career across all seasons",
+    wins: 12, losses: 8, gamesPlayed: 20, winRatePercent: 60,
+    seasonsWithStats: 4, bestSingleSeasonWinStreak: 4, bestSingleSeasonLosingStreak: 3,
+    mvps: 7, captainGames: 1, captainWins: 1, captainWinRatePercent: 100,
+    highestSavedRankedSeasonElo: { season: 5, elo: 1200 },
+    mostRecentFinishedGameAt: null, notes: [],
+  };
+  const result = formatPlayerAssessment(career, { status: "ok", season: 7, wins: 3, losses: 5, elo: 989 });
+  assert(result.includes("12 wins from 20 FWs (60% win rate)") &&
+    result.includes("7 MVPs") && result.includes("current Elo 989") &&
+    !/peak|1100|mid-tier|1200/.test(result), "Exact production evidence with correct scope");
+  const relaxed = formatPlayerAssessment(career, { status: "ok", season: 8, wins: 0, losses: 0, elo: null });
+  assert(!relaxed.includes("Elo"), "Relaxed season does not get a fabricated rating");
+  const missing = formatPlayerAssessment({ status: "player_not_found" }, { status: "no_stats" });
+  assert(missing.includes("couldn't find"), "Missing data is not poor performance");
 });
 
 test("Conversational comparisons preload both season and lifetime metrics", () => {
@@ -327,15 +424,22 @@ test("Unknown commands and subcommands are identified from registered paths", as
 test("Elo explanation context follows actual config and calculation constant", async () => {
   const original = ConfigManager.getConfig;
   const previousIdentity = prismaClient.player.findUnique;
+  const previousNames = prismaClient.player.findMany;
+  const previousSeason = SeasonService.getActiveSeason;
+  let inferred = false;
   try {
     (ConfigManager as any).getConfig = () => ({ captainBonus: 9, mvpBonus: 7 });
     (prismaClient.player as any).findUnique = async () => null;
+    // Comparison heuristics may interpret words in the question as IGNs.
+    (prismaClient.player as any).findMany = async () => [];
+    (SeasonService as any).getActiveSeason = async () => null;
     await answerAiQuestion({
       question: "How do Elo captain MVP and vote bonuses work with double Elo?",
       caller,
       organiser: false,
       knowledge: [],
       infer: async (messages) => {
+        inferred = true;
         const evidence = messages[1]?.content ?? "";
         assert(
           evidence.includes("captain bonus +9") &&
@@ -348,9 +452,12 @@ test("Elo explanation context follows actual config and calculation constant", a
         return { content: "Bonuses are additive even on a loss.", calls: [] };
       },
     });
+    assert(inferred, "The configured bonus explanation reaches the inference fixture");
   } finally {
     ConfigManager.getConfig = original;
     prismaClient.player.findUnique = previousIdentity;
+    prismaClient.player.findMany = previousNames;
+    SeasonService.getActiveSeason = previousSeason;
   }
 });
 

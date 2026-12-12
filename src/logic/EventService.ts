@@ -1,5 +1,6 @@
 import { EventRequestError, EventUsernameRequired } from "./EventRequestError";
 import { randomUUID } from "crypto";
+import { assertEventGamesReadyToFinish } from "./EventGameService";
 import { EVENT_DRAFT_DISCLOSURE_VERSION } from "./EventDraftDisclosure";
 import {
   eventTransaction,
@@ -335,7 +336,10 @@ export class EventService {
       const event = await this.lock(tx, guildId, eventId);
       if (!["OPEN", "CLOSED"].includes(event.state))
         throw new EventRequestError("This event is not active.");
-      if (state === "FINISHED") await assertEventTeamsReadyToFinish(tx, event);
+      if (state === "FINISHED") {
+        await assertEventTeamsReadyToFinish(tx, event);
+        await assertEventGamesReadyToFinish(tx, eventId);
+      }
       const result = await tx.standaloneEvent.update({
         where: { id: eventId },
         data: {

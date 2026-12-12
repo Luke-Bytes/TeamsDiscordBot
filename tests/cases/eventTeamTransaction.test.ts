@@ -1,4 +1,5 @@
 import { test } from "../framework/test";
+import { virtualTimerTest } from "../framework/virtualTimers";
 import { assert, assertEqual } from "../framework/assert";
 import { eventTransaction, lockEvent } from "../../src/logic/EventTransaction";
 import {
@@ -7,21 +8,29 @@ import {
   normalizeEventTeamName,
 } from "../../src/logic/EventTeamService";
 
-test("shared event transaction retries conflicts but not domain errors", async () => {
+virtualTimerTest("shared event transaction retries conflicts but not domain errors", async () => {
+  const times: number[] = [];
   let attempts = 0;
   const db: any = {
     $transaction: async (operation: any) => operation(db),
   };
   const result = await eventTransaction(db, async () => {
     attempts++;
+    times.push(Date.now());
     const code = ["P2034", "P2002", "EVENT_CONFLICT"][attempts - 1];
     if (code) throw Object.assign(new Error("conflict"), { code });
     return "committed";
   });
   assertEqual(result, "committed", "transaction returned the committed result");
   assertEqual(attempts, 4, "all three conflict codes retried");
+  for (let i = 1; i < times.length; i++) {
+    const base = 25 * 2 ** (i - 1);
+    const elapsed = times[i] - times[i - 1];
+    assert(elapsed >= base && elapsed < base + 25, "Exponential retry delay includes bounded jitter");
+  }
   attempts = 0;
   let rejected = false;
+  const conflictStart = Date.now();
   try {
     await eventTransaction(db, async () => {
       attempts++;
@@ -32,7 +41,9 @@ test("shared event transaction retries conflicts but not domain errors", async (
   }
   assert(rejected, "persistent conflict rejected");
   assertEqual(attempts, 5, "retry limit preserved");
+  assert(Date.now() - conflictStart >= 375 && Date.now() - conflictStart <= 471, "Only four bounded backoffs are performed");
   attempts = 0;
+  const domainStart = Date.now();
   try {
     await eventTransaction(db, async () => {
       attempts++;
@@ -46,9 +57,10 @@ test("shared event transaction retries conflicts but not domain errors", async (
     );
   }
   assertEqual(attempts, 1, "domain errors are not retried");
+  assertEqual(Date.now(), domainStart, "Domain failure does not wait");
 });
 
-test("shared event lock scopes lookup to guild and checks revision", async () => {
+virtualTimerTest("shared event lock scopes lookup to guild and checks revision", async () => {
   let revision = 4;
   let conflict = true;
   let attempts = 0;

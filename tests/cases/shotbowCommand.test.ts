@@ -1,4 +1,5 @@
 import { test } from "../framework/test";
+import { reviewedKnowledge } from "../framework/knowledgeFixture";
 import { assert } from "../framework/assert";
 import { generateKeyPairSync } from "node:crypto";
 import { ShotbowStatusAPI } from "../../src/api/ShotbowStatusAPI";
@@ -8,7 +9,6 @@ import ShotbowCommand, {
   buildShotbowEmbed,
 } from "../../src/commands/ShotbowCommand";
 import {
-  buildApprovedKnowledge,
   retrieveApprovedKnowledge,
 } from "../../src/ai/Knowledge";
 
@@ -240,7 +240,7 @@ test("Shotbow command defers publicly and edits with a clean embed for every out
 });
 
 test("Navi retrieves the Shotbow status command for common player questions", () => {
-  const knowledge = buildApprovedKnowledge(process.cwd());
+  const knowledge = reviewedKnowledge();
   for (const question of [
     "Is Shotbow online?",
     "Is Shotbow down?",

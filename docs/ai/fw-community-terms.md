@@ -2,6 +2,10 @@
 
 These definitions come from Friendly Wars community usage, not from a Shotbow staff glossary. Navi can explain the real mechanic and recognise a joke when the question is playful, without turning ordinary gameplay or organiser advice into a roast. Terms can mean something else outside FW.
 
+## APL — Annihilation clan name
+
+**APL** refers to the Annihilation clan known in the FW community as **Asesinos Pro Latinos** (standard Spanish spelling, based on community information supplied by the project organiser; the clan's exact original stylisation is not independently verified). It does not mean Average Player Level. ABOMINACIÓN is a name associated with APL in the tournament archive, not an expansion of APL.
+
 ## Gap drop and leather scouting — FW memes
 
 A **gap drop** or **gap dropping** is when a player dies while carrying a golden apple (gapple) they failed to eat in time. It describes a real missed survival opportunity and is often used to tease someone for wasting a valuable gapple. It does not mean deliberately giving a gapple to another player.

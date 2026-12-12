@@ -1,4 +1,5 @@
 import { test } from "../framework/test";
+import { reviewedKnowledge } from "../framework/knowledgeFixture";
 import { assert } from "../framework/assert";
 import { answerAiQuestion } from "../../src/ai/AiAssistant";
 import {
@@ -6,11 +7,10 @@ import {
   asksAboutFwTournament,
   asksAboutFwVocabulary,
   asksAboutShotbow,
-  buildApprovedKnowledge,
   retrieveApprovedKnowledge,
 } from "../../src/ai/Knowledge";
 
-const knowledge = buildApprovedKnowledge(process.cwd());
+const knowledge = reviewedKnowledge();
 const shotbowSources = APPROVED.filter((source) => source.topic === "shotbow");
 
 test("Shotbow articles are explicitly allowlisted, bounded and fully chunked", () => {

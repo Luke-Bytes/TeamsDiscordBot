@@ -1,6 +1,8 @@
 import "./framework/offlineEnvironment";
+import "./framework/offlinePrisma";
 import "./cases/eventPickingOwnership.test";
 import "./cases/eventRegression.test";
+import "./cases/eventGameRules.test";
 import "./cases/eventTeamTransaction.test";
 import "./cases/eventTeamBulk.test";
 import "./cases/eventDraftRules.test";

@@ -24,7 +24,7 @@ export async function resolveAiPlayerReferences(
   caller: MentionedPlayer,
   lookup?: (discordUserId: string) => Promise<MentionedPlayer>
 ): Promise<{ question: string; error?: string }> {
-  const playerQuestion = PLAYER_QUESTION.test(question) || /^<@!?\d{17,20}>[?]?$/.test(question.trim());
+  const playerQuestion = /\b(?:same team as|same team with|teamed with)\b/i.test(question) || PLAYER_QUESTION.test(question) || /^<@!?\d{17,20}>[?]?$/.test(question.trim());
   if (
     playerQuestion &&
     /(?:^|[\s(])@(?!everyone\b|here\b)[a-z][a-z0-9_.-]{1,31}\b/i.test(question)

@@ -1,4 +1,5 @@
 import { test } from "../framework/test";
+import { virtualTimerTest } from "../framework/virtualTimers";
 import { assert, assertEqual } from "../framework/assert";
 import { EventService, eventService } from "../../src/logic/EventService";
 import EventCommand from "../../src/commands/EventCommand";
@@ -90,7 +91,7 @@ async function rejectDelete(
   assert(!db.wasRemoved(), "blocked event must remain stored");
 }
 
-test("event deletion permanently removes only an unopened same-guild draft", async () => {
+virtualTimerTest("event deletion permanently removes only an unopened same-guild draft", async () => {
   const db = mockDatabase(draft());
   const result = await new EventService(db.db).deleteDraft("guild", "draft-id");
   assertEqual(result.id, "draft-id", "correct draft deleted");

@@ -117,10 +117,11 @@ test("/help lists all reviewed executable player paths from the actual registry"
   const organiser = createChatInputInteraction("U2", {
     strings: { scope: "organiser" },
   }) as any;
+  organiser.followUp = async (payload: any) => { organiser.replies.push({ type: "followUp", payload }); };
   await handler.helpCommand.execute(organiser);
-  const description = organiser.replies.find((r: any) => r.type === "reply")
-    ?.payload?.embeds?.[0]?.toJSON().description ?? "";
-  for (const name of ["team generate", "season configure", "game scenario cancel"]) {
+  const description = organiser.replies.flatMap((r: any) => r.payload?.embeds ?? [])
+    .map((embed: any) => embed.toJSON().description ?? "").join("\n");
+  for (const name of ["team generate", "season configure", "game scenario cancel", "event game announce", "event game result", "event game stats"]) {
     assert(description.includes(`/${name} —`), `Includes organiser /${name}`);
   }
   for (const name of expected) {

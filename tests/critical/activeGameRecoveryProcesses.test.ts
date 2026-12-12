@@ -8,19 +8,20 @@ import { build } from "esbuild";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { test } from "../framework/test";
+import { isolatedProcessGroup } from "../framework/test";
 import { assert, assertEqual } from "../framework/assert";
 
 const worker = path.resolve(
   process.cwd(),
   "tests/integration/activeGameRecoveryWorker.ts"
 );
-const compiledWorker = path.resolve(
-  process.cwd(),
-  "dist/tests/activeGameRecoveryWorker.js"
-);
+const prebuiltWorker = process.env.TEAMS_TEST_PREBUILT_RECOVERY === "1";
+const compiledWorker = prebuiltWorker
+  ? path.join(__dirname, "activeGameRecoveryWorker.js")
+  : path.resolve(process.cwd(), "dist/tests/activeGameRecoveryWorker.js");
 let workerBuild: Promise<void> | undefined;
 function prepareWorker(): Promise<void> {
+  if (prebuiltWorker) return fs.access(compiledWorker);
   if (!workerBuild) {
     workerBuild = build({
       entryPoints: [worker],
@@ -97,16 +98,16 @@ async function runWorker(
     };
     child.stdout.on("data", append);
     child.stderr.on("data", append);
-    child.on("error", reject);
+    let failure: Error | undefined;
+    child.on("error", (error) => { failure = error; });
     const timeout = setTimeout(() => {
+      failure = new Error(`Test worker timed out mode=${mode}: ${output.slice(-1200)}`);
       child.kill("SIGKILL");
-      reject(
-        new Error(`Test worker timed out mode=${mode}: ${output.slice(-1200)}`)
-      );
     }, 3500);
     child.on("close", (code, signal) => {
       clearTimeout(timeout);
-      resolve({ code, signal, output });
+      if (failure) reject(failure);
+      else resolve({ code, signal, output });
     });
   });
 }
@@ -127,8 +128,15 @@ function expectWorker(
   );
 }
 
+type RecoveryTest = { name: string; fn: () => Promise<void> };
+const restartLane: RecoveryTest[] = [];
+const recoveryLanes: RecoveryTest[][] = [restartLane];
+function recoveryTest(name: string, fn: () => Promise<void>, restart = false) {
+  if (restart) restartLane.push({ name, fn });
+  else recoveryLanes.push([{ name, fn }]);
+}
 let completeRestartDirectory: string | undefined;
-test("Real child process: preserving /restart exits 51 and publishes pending snapshot", async () => {
+recoveryTest("Real child process: preserving /restart exits 51 and publishes pending snapshot", async () => {
   completeRestartDirectory = await fs.mkdtemp(
     path.join(tmpdir(), "teams-recovery-complete-")
   );
@@ -146,9 +154,9 @@ test("Real child process: preserving /restart exits 51 and publishes pending sna
     ).includes('"schemaVersion":1'),
     "snapshot not durably published"
   );
-});
+}, true);
 
-test("Real child process: a new Node process restores the game and runs normal commands", async () => {
+recoveryTest("Real child process: a new Node process restores the game and runs normal commands", async () => {
   const directory = completeRestartDirectory;
   if (!directory) throw new Error("original restart scenario did not run");
   expectWorker(
@@ -156,9 +164,9 @@ test("Real child process: a new Node process restores the game and runs normal c
     0,
     "WORKER: RESTORED_GAME_AND_COMMANDS"
   );
-});
+}, true);
 
-test("Real child process: a third Node process never replays a consumed snapshot", async () => {
+recoveryTest("Real child process: a third Node process never replays a consumed snapshot", async () => {
   const directory = completeRestartDirectory;
   if (!directory) throw new Error("original restart scenario did not run");
   try {
@@ -171,19 +179,23 @@ test("Real child process: a third Node process never replays a consumed snapshot
     await fs.rm(directory, { recursive: true, force: true });
     completeRestartDirectory = undefined;
   }
-});
+}, true);
 
-test("Real child processes: concurrent preserves cannot both publish or restart", async () => {
+recoveryTest("Real child processes: concurrent preserves cannot both publish or restart", async () => {
   await isolated(async (dir) => {
-    const [first, second] = await Promise.all([
+    // Wait for both workers to exit even if one fails, before deleting the directory.
+    const settled = await Promise.allSettled([
       runWorker("save-exit", dir),
       runWorker("save-exit", dir),
     ]);
-    const results = [first, second];
+    const results = settled.map((result) => {
+      if (result.status === "rejected") throw result.reason;
+      return result.value;
+    });
     assertEqual(
       results.filter((r) => r.code === 51).length,
       1,
-      "both processes tried to restart with competing snapshots"
+      `Expected one successful preserve: ${results.map((r) => r.output.slice(-800)).join("\\n")}`
     );
     assertEqual(
       results.filter((r) => r.code === 1).length,
@@ -227,7 +239,7 @@ test("Real child processes: concurrent preserves cannot both publish or restart"
   });
 });
 
-test("Real child process: atomic hard-link snapshot works on the repository Windows/WSL mount", async () => {
+recoveryTest("Real child process: atomic hard-link snapshot works on the repository Windows/WSL mount", async () => {
   const runtime = path.resolve(process.cwd(), ".runtime");
   const directory = path.join(runtime, `local-recovery-test-${randomUUID()}`);
   try {
@@ -241,7 +253,7 @@ test("Real child process: atomic hard-link snapshot works on the repository Wind
   }
 });
 
-test("Real child process: file write failure refuses restart and keeps all players", async () => {
+recoveryTest("Real child process: file write failure refuses restart and keeps all players", async () => {
   await isolated(async (dir) => {
     expectWorker(
       await runWorker("io-failure", dir),
@@ -251,7 +263,7 @@ test("Real child process: file write failure refuses restart and keeps all playe
   });
 });
 
-test("Real child process: SIGKILL during incomplete file write leaves forensic temp and blocks startup", async () => {
+recoveryTest("Real child process: SIGKILL during incomplete file write leaves forensic temp and blocks startup", async () => {
   await isolated(async (dir) => {
     const killed = await runWorker("partial-write-kill", dir, true);
     assertEqual(killed.signal, "SIGKILL", "worker was not actually killed");
@@ -267,7 +279,7 @@ test("Real child process: SIGKILL during incomplete file write leaves forensic t
   });
 });
 
-test("Real child process: killed after publishing pending but before temporary cleanup still recovers", async () => {
+recoveryTest("Real child process: killed after publishing pending but before temporary cleanup still recovers", async () => {
   await isolated(async (dir) => {
     expectWorker(
       await runWorker("linked-crash", dir),
@@ -287,7 +299,7 @@ test("Real child process: killed after publishing pending but before temporary c
   });
 });
 
-test("Real child process: interrupted consumed-archive publication recovers once", async () => {
+recoveryTest("Real child process: interrupted consumed-archive publication recovers once", async () => {
   await isolated(async (dir) => {
     expectWorker(
       await runWorker("save-exit", dir),
@@ -312,7 +324,7 @@ test("Real child process: interrupted consumed-archive publication recovers once
   });
 });
 
-test("Real child process: checksum corruption blocks recovery without deleting snapshot", async () => {
+recoveryTest("Real child process: checksum corruption blocks recovery without deleting snapshot", async () => {
   await isolated(async (dir) => {
     expectWorker(
       await runWorker("save-exit", dir),
@@ -337,7 +349,7 @@ test("Real child process: checksum corruption blocks recovery without deleting s
   });
 });
 
-test("Real child process: incompatible update blocks recovery and retains pending snapshot", async () => {
+recoveryTest("Real child process: incompatible update blocks recovery and retains pending snapshot", async () => {
   await isolated(async (dir) => {
     expectWorker(
       await runWorker("save-exit", dir),
@@ -361,7 +373,7 @@ test("Real child process: incompatible update blocks recovery and retains pendin
   });
 });
 
-test("Real child process: completed-match recovery gate blocks active snapshot", async () => {
+recoveryTest("Real child process: completed-match recovery gate blocks active snapshot", async () => {
   await isolated(async (dir) => {
     expectWorker(
       await runWorker("match-gate", dir),
@@ -371,7 +383,7 @@ test("Real child process: completed-match recovery gate blocks active snapshot",
   });
 });
 
-test("Real child process: unexpected worker failures report diagnostics to the parent", async () => {
+recoveryTest("Real child process: unexpected worker failures report diagnostics to the parent", async () => {
   await isolated(async (dir) => {
     expectWorker(
       await runWorker("invalid-test-mode", dir),
@@ -380,3 +392,5 @@ test("Real child process: unexpected worker failures report diagnostics to the p
     );
   });
 });
+
+isolatedProcessGroup(recoveryLanes);

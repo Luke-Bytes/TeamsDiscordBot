@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import { lstatSync, readFileSync } from "fs";
 import { resolve } from "path";
 import { test } from "../framework/test";
+import { reviewedKnowledge } from "../framework/knowledgeFixture";
 import { assert } from "../framework/assert";
 import {
   APPROVED,
@@ -326,7 +327,12 @@ const questions: Question[] = [
 
 test("Approved AI Markdown files and exact headings exist, are small and non-symlinked", () => {
   const paths = new Set<string>();
+  const sourceLines = new Map<string, string[]>();
   const chunks = buildApprovedKnowledge(root);
+  const fixture = reviewedKnowledge();
+  assert(JSON.stringify(fixture) === JSON.stringify(chunks), "Shared fixture matches the fresh approved index");
+  if (fixture.length) fixture[0].content = "test-only mutation";
+  assert(JSON.stringify(reviewedKnowledge()) === JSON.stringify(chunks), "Fixture consumers cannot mutate later tests");
   for (const source of APPROVED) {
     assert(!paths.has(source.path), `Duplicate approved path ${source.path}`);
     paths.add(source.path);
@@ -341,6 +347,7 @@ test("Approved AI Markdown files and exact headings exist, are small and non-sym
       `Source must remain explicitly in docs/ai: ${source.path}`
     );
     const lines = read(source.path).split(/\r?\n/);
+    sourceLines.set(source.path, lines);
     for (const heading of source.headings) {
       assert(
         lines.filter((line) => line === `## ${heading}`).length === 1,
@@ -381,7 +388,8 @@ test("Approved AI Markdown files and exact headings exist, are small and non-sym
       chunk.content.trim().length > 0 && chunk.content.length <= 1400,
       `Empty/oversize chunk: ${chunk.id}`
     );
-    const lines = read(chunk.source).split(/\r?\n/);
+    const lines = sourceLines.get(chunk.source);
+    if (!lines) throw new Error(`Chunk has unknown source: ${chunk.source}`);
     assert(
       lines
         .slice(chunk.startLine - 1, chunk.endLine)
@@ -561,7 +569,7 @@ test("Registered commands are categorized in a separate coverage manifest", () =
 
 test("Forty-six role-aware offline question probes retrieve relevant paragraphs", () => {
   assert(questions.length >= 30, "Maintain at least 30 realistic questions");
-  const chunks = buildApprovedKnowledge(root);
+  const chunks = reviewedKnowledge();
   for (const item of questions) {
     const organiser = item.audience === "organiser";
     const found = retrieveApprovedKnowledge(chunks, item.question, organiser);
@@ -613,7 +621,7 @@ test("Forty-six role-aware offline question probes retrieve relevant paragraphs"
 });
 
 test("Scenario knowledge matches the shared guide and excludes historical designs", () => {
-  const chunks = buildApprovedKnowledge(root);
+  const chunks = reviewedKnowledge();
   for (const scenario of Object.values(scenarioMetadata)) {
     assert(
       chunks.some((c) => c.source === "docs/ai/player-scenarios.md" &&
@@ -627,7 +635,7 @@ test("Scenario knowledge matches the shared guide and excludes historical design
 });
 
 test("Natural scenario questions retrieve the current rules and safe next steps", () => {
-  const chunks = buildApprovedKnowledge(root);
+  const chunks = reviewedKnowledge();
   const cases: [string, string, string][] = [
     ["What are Friendly Wars scenarios?", "Friendly Wars scenarios", "/game scenario guide"],
     ["How do I see all the scenarios?", "Friendly Wars scenarios", "private dropdown"],
@@ -719,7 +727,7 @@ test("Existing live AI projections never include private scenario payloads", () 
 
 test("Navi scenario prompts distinguish private choices, live evidence and organiser actions", () => {
   const question = "Who voted for me in The People's Captains?";
-  const found = retrieveApprovedKnowledge(buildApprovedKnowledge(root), question, false);
+  const found = retrieveApprovedKnowledge(reviewedKnowledge(), question, false);
   const messages = buildNaviMessages(question, false, found);
   const instructions = messages.filter((m) => m.role === "system").map((m) => m.content).join("\n");
   for (const phrase of ["individual election votes", "unrevealed masked identities", "hidden personality types", "partner preferences", "unsubmitted wildcard choices", "unrevealed curses", "General rules do not establish live scenario state", "Organisers can resend, not answer for others", "Only discuss Elo when asked", "not em dashes"]) {
@@ -728,7 +736,7 @@ test("Navi scenario prompts distinguish private choices, live evidence and organ
 });
 
 test("Unrelated general questions may be answered without invented document citations", async () => {
-  const chunks = buildApprovedKnowledge(root);
+  const chunks = reviewedKnowledge();
   assert(
     retrieveApprovedKnowledge(
       chunks,

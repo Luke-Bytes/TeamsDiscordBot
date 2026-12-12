@@ -113,7 +113,7 @@ const USER_PATHS: ReadonlySet<string> = new Set([
   "game scenario open",
   "game scenario report-class",
 ]);
-const MIXED_ROOTS = new Set(["team", "season", "game"]);
+const MIXED_ROOTS = new Set(["team", "season", "game", "event"]);
 
 type HelpEntry = Pick<Command, "name" | "description">;
 

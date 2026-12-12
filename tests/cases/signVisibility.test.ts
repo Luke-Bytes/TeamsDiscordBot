@@ -4,6 +4,8 @@ import SignCommand from "../../src/commands/SignCommand";
 import { ConfigManager } from "../../src/ConfigManager";
 import { eventService } from "../../src/logic/EventService";
 import { eventTeamService } from "../../src/logic/EventTeamService";
+import { eventDraftService } from "../../src/logic/EventDraftService";
+import { prismaClient } from "../../src/database/prismaClient";
 
 test("sign-up publishes only the committed status and keeps form answers private", async () => {
   const config = ConfigManager.getConfig();
@@ -11,6 +13,8 @@ test("sign-up publishes only the committed status and keeps form answers private
   const originalRole = config.roles.eventParticipantRole;
   const originalGet = eventService.get;
   const originalSignup = eventService.signup;
+  const originalTeams = prismaClient.eventTeam.findMany;
+  const originalDraft = eventDraftService.getActiveDraftByGuild;
   config.channels.eventSignUps = "event-channel";
   config.roles.eventParticipantRole = undefined;
   const event = {
@@ -23,11 +27,22 @@ test("sign-up publishes only the committed status and keeps form answers private
   };
   eventService.get = async () => event as any;
   let submitted = 0;
+  let teamReads = 0;
+  let draftReads = 0;
   eventService.signup = async () => {
     submitted++;
     return { status: "RESERVE" } as any;
   };
   try {
+    // No teams or active draft yet; exercise real reconciliation without DB I/O.
+    prismaClient.eventTeam.findMany = (async () => {
+      teamReads++;
+      return [];
+    }) as any;
+    eventDraftService.getActiveDraftByGuild = async () => {
+      draftReads++;
+      return null;
+    };
     const command = new SignCommand();
     const id = "private-session";
     (command as any).sessions.set(id, {
@@ -61,6 +76,8 @@ test("sign-up publishes only the committed status and keeps form answers private
     };
     await command.handleButtonPress(interaction);
     assertEqual(submitted, 1, "form submits once");
+    assertEqual(teamReads, 1, "team reconciliation runs after submission");
+    assertEqual(draftReads, 1, "draft display recovery runs after submission");
     const saved = calls.find(([action]) => action === "editReply")?.[1];
     const publicResult = calls.find(([action]) => action === "followUp")?.[1];
     assert(saved?.content.includes("RESERVE"), "private form confirms result");
@@ -89,6 +106,8 @@ test("sign-up publishes only the committed status and keeps form answers private
     config.roles.eventParticipantRole = originalRole;
     eventService.get = originalGet;
     eventService.signup = originalSignup;
+    prismaClient.eventTeam.findMany = originalTeams;
+    eventDraftService.getActiveDraftByGuild = originalDraft;
   }
 });
 

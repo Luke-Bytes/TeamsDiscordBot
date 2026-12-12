@@ -74,6 +74,7 @@ test("closed event withdrawal promotes FIFO reserves; finishing retains history 
     },
     eventDraft: { findUnique: async () => null },
     eventTeam: { count: async () => 0 },
+    eventGame: { count: async () => 0 },
     eventTeamMembership: {
       deleteMany: async () => ({ count: 0 }),
       findUnique: async () => ({ team: { eventId: "event", discordTextChannelId: "team-chat", deletedAt: null } }),

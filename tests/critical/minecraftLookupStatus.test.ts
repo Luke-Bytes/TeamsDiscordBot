@@ -1,4 +1,5 @@
 import { test } from "../framework/test";
+import { virtualTimerTest } from "../framework/virtualTimers";
 import { assert, assertEqual } from "../framework/assert";
 import { MojangAPI } from "../../src/api/MojangAPI";
 import VerifyCommand from "../../src/commands/VerifyCommand";
@@ -45,7 +46,7 @@ test("Mojang 429 followed by fallback 404 remains unavailable", async () => {
   }
 });
 
-test("Mojang timeout and fallback failure never return a UUID", async () => {
+virtualTimerTest("Mojang timeout and fallback failure never return a UUID", async () => {
   const oldFetch = globalThis.fetch;
   (globalThis as any).fetch = async () => { throw new Error("offline"); };
   try {

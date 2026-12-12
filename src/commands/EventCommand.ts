@@ -1,5 +1,6 @@
 import { EventRequestError, eventRequestMessage } from "../logic/EventRequestError";
 import { randomUUID } from "crypto";
+import { registerEventGameCommands, executeEventGame } from "./EventGameCommands";
 import { eventTeamService } from "../logic/EventTeamService";
 import { eventDraftService } from "../logic/EventDraftService";
 import { registerEventTeamCommands, executeEventTeam, eventTeamAutocomplete, teamSyncText } from "./EventTeamCommands";
@@ -65,6 +66,7 @@ export default class EventCommand implements Command {
   constructor(private readonly startDraft?: StartDraft) {
     registerEventTeamCommands(this.data);
     registerEventDraftCommands(this.data);
+    registerEventGameCommands(this.data);
     this.data.addSubcommandGroup((group) => {
       group.setName("vc").setDescription("Move standalone event teams between voice channels");
       for (const action of ["start", "end"]) {
@@ -324,6 +326,11 @@ export default class EventCommand implements Command {
         return;
       }
       const id = i.options.getString("event") ?? undefined;
+      if (group === "game") {
+        const result = await executeEventGame(i, await eventService.get(guildId, id));
+        if (result !== null) await this.respond(i, result);
+        return;
+      }
       if (group === "vc") {
         if (!i.guild || (action !== "start" && action !== "end")) throw new EventRequestError("Use /event vc start or /event vc end in the event server.");
         await this.respond(i, await moveEventVoice(i.guild, await eventService.get(guildId, id), action));

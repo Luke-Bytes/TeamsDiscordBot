@@ -1,4 +1,5 @@
 import "./framework/offlineEnvironment";
+import "./framework/offlinePrisma";
 import "./cases/aiAssistant.test";
 import "./cases/aiAskImprovements.test";
 import "./cases/aiAnswerQuality.test";

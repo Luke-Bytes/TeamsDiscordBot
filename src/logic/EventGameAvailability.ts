@@ -1,0 +1,181 @@
+import { randomUUID } from "crypto";
+import type { EventGame, EventGameAvailability } from "@prisma/client";
+import type { Guild } from "discord.js";
+import { prismaClient } from "../database/prismaClient";
+import { eventGameService, audit } from "./EventGameService";
+import { eligiblePlayers } from "./EventGameRules";
+import { reactionUsers } from "./EventGameDiscord";
+import type { EventTransaction } from "./EventTransaction";
+import { EventRequestError } from "./EventRequestError";
+
+async function eligibility(
+  db: Pick<EventTransaction, "eventSignup" | "eventTeamMembership">,
+  g: EventGame
+): Promise<EventGameAvailability[]> {
+  const [roster, memberships] = await Promise.all([
+    db.eventSignup.findMany({ where: { eventId: g.eventId } }),
+    db.eventTeamMembership.findMany({
+      where: { eventId: g.eventId, teamId: { in: g.teamIds } },
+    }),
+  ]);
+  const players = eligiblePlayers(g.sides, roster, memberships);
+  return g.teamIds.map((teamId) => ({
+    teamId,
+    verified: false,
+    eligible: players.filter((p) => p.teamId === teamId),
+    available: [],
+  }));
+}
+async function collect(
+  guild: Guild,
+  g: EventGame,
+  rows: EventGameAvailability[]
+) {
+  const result: EventGameAvailability[] = [];
+  for (const row of rows) {
+    if (row.verified) {
+      result.push(row);
+      continue;
+    }
+    const delivery = g.deliveries.find((d) => d.teamId === row.teamId);
+    const users = delivery ? await reactionUsers(guild, g, delivery) : null;
+    result.push({
+      ...row,
+      verified: users !== null,
+      available:
+        users === null
+          ? []
+          : row.eligible.filter((p) => users.has(p.discordUserId)),
+    });
+  }
+  return result;
+}
+export async function liveAvailability(guild: Guild, g: EventGame) {
+  if (g.availabilityStatus !== "OPEN") return g.availability;
+  return collect(guild, g, await eligibility(prismaClient, g));
+}
+export async function closeAvailability(
+  guild: Guild,
+  g: EventGame,
+  actor: string,
+  acceptUnknown: boolean
+) {
+  const token = randomUUID();
+  const closing = await eventGameService.mutate(
+    guild.id,
+    g.eventId,
+    g.number,
+    async (tx, current) => {
+      if (current.availabilityStatus === "CLOSED") return current;
+      if (current.availabilityStatus === "CANCELLED")
+        throw new EventRequestError("Availability was cancelled.");
+      if (current.deliveries.some((d) => d.status === "SENDING"))
+        throw new EventRequestError(
+          "Recover uncertain delivery before closing availability."
+        );
+      if (
+        current.availabilityStatus === "OPEN" &&
+        !acceptUnknown &&
+        current.deliveries.some(
+          (d) => d.status === "PENDING" || d.status === "SENT"
+        )
+      )
+        throw new EventRequestError(
+          "Finish publishing and seeding reactions first, or close with accept_unknown:true."
+        );
+      const rows =
+        current.availabilityStatus === "CLOSING"
+          ? current.availability
+          : await eligibility(tx, current);
+      return tx.eventGame.update({
+        where: { id: g.id },
+        data: {
+          availabilityStatus: "CLOSING",
+          availability: rows,
+          availabilityToken: token,
+          revision: { increment: 1 },
+        },
+      });
+    }
+  );
+  if (closing.availabilityStatus === "CLOSED") return closing;
+  const rows = await collect(guild, closing, closing.availability);
+  return eventGameService.mutate(
+    guild.id,
+    g.eventId,
+    g.number,
+    async (tx, current) => {
+      if (
+        current.availabilityStatus !== "CLOSING" ||
+        current.availabilityToken !== token
+      )
+        throw new EventRequestError(
+          "Availability finalisation changed; view the game again."
+        );
+      const complete = rows.every((r) => r.verified) || acceptUnknown;
+      return tx.eventGame.update({
+        where: { id: g.id },
+        data: {
+          availability: rows,
+          availabilityStatus: complete ? "CLOSED" : "CLOSING",
+          ...(complete
+            ? {
+                availabilityClosedAt: new Date(),
+                availabilityClosedBy: actor,
+                availabilityToken: null,
+                audit: {
+                  push: audit(
+                    "CLOSE_AVAILABILITY",
+                    actor,
+                    acceptUnknown ? "Accepted unknown reactions" : null
+                  ),
+                },
+              }
+            : {}),
+          revision: { increment: 1 },
+        },
+      });
+    }
+  );
+}
+export async function cancelAvailability(
+  guildId: string,
+  g: EventGame,
+  actor: string,
+  reason: string
+) {
+  if (!reason.trim())
+    throw new EventRequestError("Supply a cancellation reason.");
+  return eventGameService.mutate(
+    guildId,
+    g.eventId,
+    g.number,
+    async (tx, current) => {
+      if (current.availabilityStatus === "CANCELLED") return current;
+      if (current.availabilityStatus === "CLOSED")
+        throw new EventRequestError(
+          "Closed availability snapshots are preserved."
+        );
+      if (current.deliveries.some((d) => d.status === "SENDING"))
+        throw new EventRequestError("Resolve uncertain delivery first.");
+      if (
+        !["CANCELLED", "ABANDONED"].includes(current.status) &&
+        current.result?.outcome !== "VOID"
+      )
+        throw new EventRequestError(
+          "Cancel availability only for cancelled, abandoned or voided games."
+        );
+      return tx.eventGame.update({
+        where: { id: g.id },
+        data: {
+          availabilityStatus: "CANCELLED",
+          availabilityToken: null,
+          availabilityClosedAt: new Date(),
+          availabilityClosedBy: actor,
+          revision: { increment: 1 },
+          audit: { push: audit("CANCEL_AVAILABILITY", actor, reason) },
+        },
+      });
+    }
+  );
+}

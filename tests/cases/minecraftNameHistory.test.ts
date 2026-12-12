@@ -10,6 +10,7 @@ import { historyDate, normalizeHistoryUUID, NameHistoryResult } from "../../src/
 import NameHistoryCommand from "../../src/commands/NameHistoryCommand";
 import { buildNameHistoryPages } from "../../src/commands/NameHistoryPresentation";
 import { test } from "../framework/test";
+import { virtualTimerTest } from "../framework/virtualTimers";
 import { assert, assertEqual as checkEqual } from "../framework/assert";
 
 function assertEqual<T>(actual: T, expected: T, message = "Unexpected name history result"): void {
@@ -202,7 +203,7 @@ test("name history reports HTTP failures separately, retains current name and ob
   assert(retryAfterMs("120") >= 120_000, "Retry-After seconds must be honoured");
 }));
 
-test("name history handles abort and timeout independently of a successful provider", async () => offline(async () => {
+virtualTimerTest("name history handles abort and timeout independently of a successful provider", async () => offline(async () => {
   const time = Date.now();
   Date.now = () => time + 240_000;
   process.env.LABY_API_TOKEN = "test-laby";

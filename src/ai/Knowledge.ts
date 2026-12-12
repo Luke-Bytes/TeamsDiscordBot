@@ -249,6 +249,7 @@ export const APPROVED: readonly ApprovedSource[] = [
     scope: "player",
     topic: "fw-vocabulary",
     headings: [
+      "APL — Annihilation clan name",
       "Gap drop and leather scouting — FW memes",
       "Deppies and prot12 — FW gearing memes",
       "TP, rift, suc and 6 HP — FW class shorthand",

@@ -9,6 +9,8 @@ import { automaticRanking, isMetricRanking } from "./RankingIntent";
 import { formatStatisticalRanking, rankingFailure } from "./RankingAnswer";
 import type { getStatisticalRanking } from "./StatisticalRankings";
 import { escapeText } from "../util/Utils";
+import { formatPlayerAssessment, requestedPlayerAssessment } from "./NaviPlayerAssessment";
+import { answerHostCounts, answerRecentTeammate, asksForHostCounts, communityAcronymAnswer, recentTeammateRequest } from "./NaviMatchQuestions";
 import { resolveAiPlayerReferences } from "./AiPlayerReferences";
 import { AiInference, AiTransportError } from "./AiProvider";
 import { AI_DEFAULTS } from "./AiConfig";
@@ -271,6 +273,38 @@ export async function answerAiQuestion(options: {
   if (references.error)
     return { text: references.error, sources: [], toolNames: [], kind: "clarification" };
   const question = references.question;
+  const recent = recentTeammateRequest(question);
+  const hosts = asksForHostCounts(question);
+  const acronym = communityAcronymAnswer(question);
+  if (acronym) {
+    const fresh = await options.caller.verifyMembership();
+    return fresh.member && (!organiser || fresh.organiser)
+      ? { text: acronym, sources: [], toolNames: [], kind: "deterministic" }
+      : { text: "Your permissions changed. Please ask again.", sources: [], toolNames: [], kind: "guardrail" };
+  }
+  if (recent || hosts) {
+    const name = recent ? "get_my_recent_teammates" : "get_host_counts";
+    const entry = trace?.beginTool(name, "automatic", true);
+    let text: string;
+    let failed = false;
+    try {
+      text = await boundedTool(recent
+        ? answerRecentTeammate(options.caller.discordUserId, recent)
+        : answerHostCounts());
+      if (entry) {
+        entry.status = "returned";
+        entry.deterministic = true;
+      }
+    } catch {
+      failed = true;
+      if (entry) entry.status = "failed";
+      text = "I couldn't retrieve those verified FW records right now.";
+    }
+    const fresh = await options.caller.verifyMembership();
+    return fresh.member && (!organiser || fresh.organiser)
+      ? { text, sources: [], toolNames: [name], kind: failed ? "read_failed" : "deterministic" }
+      : { text: "Your permissions changed. Please ask again.", sources: [], toolNames: [], kind: "guardrail" };
+  }
   const excerpts = retrieveApprovedKnowledge(
     options.knowledge,
     question,
@@ -284,8 +318,14 @@ export async function answerAiQuestion(options: {
   const messages = buildNaviMessages(question, organiser, excerpts, identity);
   if (/\b(?:rankings?|leaderboards?|position|rank)\b/i.test(question))
     messages[1].content += " Never infer someone is unranked from a top-ten list. Use get_statistical_ranking for complete unofficial metric rankings, including career win rate; official Elo/activity standings are different.";
-  if (/\b(?:peak|highest|best)\b.{0,40}\b(?:elo|rating)\b/i.test(question))
-    messages[1].content += " A highest season rating is not a verified historical Elo peak.";
+  if (/\b(?:elo|rating|good|decent|strong|better|compare|best|draft|pick|stats?|statistics|performance|worth)\b/i.test(question))
+    messages[1].content += " Current or saved season Elo is never historical peak Elo. No invented skill tiers or Elo cutoffs; qualify small samples and zero games. If asked for only a name, use the evidence and keep it brief.";
+  if (/\b(?:internet|online|discount codes?|browse|web search)\b/i.test(question))
+    messages[1].content += " You cannot browse the internet or look up current discount codes. Explain this plainly.";
+  if (/\b(?:acronym|abbreviation|stand for|means?|meaning)\b/i.test(question))
+    messages[1].content += " Never invent a community acronym expansion. A clan tag or registration name is not proof of what its letters stand for. If no approved definition supports it, ask for context.";
+  if (/\b(?:iq|intelligen(?:ce|t))\b/i.test(question))
+    messages[1].content += " Do not judge a member's intelligence or IQ. Explain naturally that FW stats do not measure IQ and offer to compare tracked FW performance.";
   if (/\b(?:odds|chances?|probability|prediction|percent(?:age)?)\b/i.test(question) && /\bteams?\b/i.test(question))
     messages[1].content += " Distinguish proposed from confirmed teams. There is no calibrated team win probability; don't invent percentages. Team size alone does not establish relative strength.";
   // Scoped advice avoids loading extra instructions for every casual message.
@@ -387,6 +427,45 @@ export async function answerAiQuestion(options: {
       throw error;
     }
   };
+  const assessment = requestedPlayerAssessment(question);
+  if (assessment && offeredNames.has("get_player_all_time_stats") && offeredNames.has("get_player_stats")) {
+    try {
+      const args = JSON.stringify({ ign: assessment });
+      const career = await readTool("get_player_all_time_stats", args, "automatic");
+      const season = await readTool("get_player_stats", args, "automatic");
+      const fresh = await options.caller.verifyMembership();
+      if (!fresh.member || (organiser && !fresh.organiser))
+        return { text: "Your permissions changed. Please ask again.", sources: [], toolNames: [], kind: "guardrail" };
+      if (career.entry) career.entry.deterministic = true;
+      if (season.entry) season.entry.deterministic = true;
+      return {
+        text: formatPlayerAssessment(
+          career.payload as Parameters<typeof formatPlayerAssessment>[0],
+          season.payload as Parameters<typeof formatPlayerAssessment>[1]
+        ),
+        sources: [], toolNames: ["get_player_all_time_stats", "get_player_stats"], kind: "deterministic",
+      };
+    } catch {
+      return { text: "I couldn't verify that player's FW record right now.", sources: [], toolNames: [], kind: "read_failed" };
+    }
+  }
+  // Bare stats requests have a fixed career scope and never need inference.
+  if (/^(?:stats|statistics)\??$/i.test(question.trim()) && offeredNames.has("get_my_all_time_stats")) {
+    try {
+      const { payload, entry } = await readTool("get_my_all_time_stats", "{}", "automatic");
+      const record = payload as Awaited<ReturnType<typeof import("../logic/PlayerCareerStats").getSavedPlayerCareerStats>> | { status: "player_not_found" };
+      const fresh = await options.caller.verifyMembership();
+      if (!fresh.member || (organiser && !fresh.organiser))
+        return { text: "Your permissions changed. Please ask again.", sources: [], toolNames: [], kind: "guardrail" };
+      if (entry) entry.deterministic = true;
+      const text = record.status === "ok"
+        ? `**Your FW career**\n${record.gamesPlayed} games: ${record.wins} wins, ${record.losses} losses${record.winRatePercent == null ? "" : ` (${record.winRatePercent}% win rate)`}. ${record.mvps} MVP${record.mvps === 1 ? "" : "s"}. ${record.captainGames ? `Captain: ${record.captainWins} wins from ${record.captainGames} games.` : "No captain games yet."} Longest single-season win streak: ${record.bestSingleSeasonWinStreak}.${record.highestSavedRankedSeasonElo ? ` Highest saved Ranked season rating: ${record.highestSavedRankedSeasonElo.elo} (season ${record.highestSavedRankedSeasonElo.season}).` : ""}`
+        : record.status === "no_stats" ? "You have no recorded FW career stats yet." : "I couldn't find your linked FW player account.";
+      return { text, sources: [], toolNames: ["get_my_all_time_stats"], kind: "deterministic" };
+    } catch {
+      return { text: "I couldn't retrieve your FW stats right now.", sources: [], toolNames: [], kind: "read_failed" };
+    }
+  }
   // An exact one-word match is a career overview; unknown words remain chat.
   const candidate = standalonePlayerCandidate(question);
   if (candidate && offeredNames.has("get_player_all_time_stats")) {

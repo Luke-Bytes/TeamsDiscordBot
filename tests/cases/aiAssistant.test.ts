@@ -1,4 +1,6 @@
 import { test } from "../framework/test";
+import { reviewedKnowledge } from "../framework/knowledgeFixture";
+import { virtualTimerTest } from "../framework/virtualTimers";
 import { assert } from "../framework/assert";
 import { SeasonType } from "@prisma/client";
 import { prismaClient } from "../../src/database/prismaClient";
@@ -130,7 +132,7 @@ test("Groq offline transport handles text, tools and fixed wire contract", async
   );
 });
 
-test("Groq transport rejects malformed, huge, 401, 429 and 5xx responses without dumping them", async () => {
+virtualTimerTest("Groq transport rejects malformed, huge, 401, 429 and 5xx responses without dumping them", async () => {
   for (const [status, data, kind] of [
     [429, {}, "busy"],
     [401, {}, "unavailable"],
@@ -626,7 +628,8 @@ test("Organiser summary is read-only and reports only approved counts", async ()
   }
 });
 
-test("Groq aborts stalled requests at the configured deadline", async () => {
+virtualTimerTest("Groq aborts stalled requests at the configured deadline", async () => {
+  const began = Date.now();
   let aborted = false;
   const inference = createGroqInference({
     model: "offline-test",
@@ -649,7 +652,7 @@ test("Groq aborts stalled requests at the configured deadline", async () => {
     assert(false, "Should time out");
   } catch (error) {
     assert(
-      error instanceof AiTransportError && error.kind === "timeout" && aborted,
+      error instanceof AiTransportError && error.kind === "timeout" && aborted && Date.now() - began === 1000,
       "Deadline enforced without real network"
     );
   }
@@ -679,7 +682,7 @@ test("Enabled /ask refuses unsupported guild channel types and private contexts 
   );
 });
 
-test("Stalled read-only tool yields a verified-data-unavailable answer", async () => {
+virtualTimerTest("Stalled read-only tool yields a verified-data-unavailable answer", async () => {
   const original = prismaClient.player.findUnique;
   let turns = 0;
   try {
@@ -716,7 +719,7 @@ test("Stalled read-only tool yields a verified-data-unavailable answer", async (
 });
 
 test("Organiser guidance is public but privileged tool schemas still require the verified role", async () => {
-  const knowledge = buildApprovedKnowledge(process.cwd());
+  const knowledge = reviewedKnowledge();
   assert(knowledge.length > 10, "Human-reviewed AI guides are indexed");
   assert(
     knowledge.every((chunk) => chunk.source.startsWith("docs/ai/")),
@@ -793,7 +796,7 @@ test("Organiser guidance is public but privileged tool schemas still require the
 });
 
 test("Organiser role revocation mid-request stops delivery of privileged answers", async () => {
-  const knowledge = buildApprovedKnowledge(process.cwd());
+  const knowledge = reviewedKnowledge();
   let verifies = 0;
   let inferred = 0;
   const result = await answerAiQuestion({
@@ -883,7 +886,7 @@ test("A player stats question completes a safe tool round with verified data", a
       question: "How many wins do I have in the current season?",
       organiser: false,
       caller,
-      knowledge: buildApprovedKnowledge(process.cwd()),
+      knowledge: reviewedKnowledge(),
       infer: async (messages, tools) => {
         turns++;
         if (turns === 1) {

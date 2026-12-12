@@ -1,0 +1,645 @@
+import {
+  db,
+  eventTeamTest,
+  check,
+  equal,
+  rejects,
+  uuid,
+} from "./mongoFixtures";
+import { eventService as events } from "../../src/logic/EventService";
+import { eventGameService as games } from "../../src/logic/EventGameService";
+import {
+  closeAvailability,
+  cancelAvailability,
+} from "../../src/logic/EventGameAvailability";
+import {
+  publishEventGame,
+  recoverEventGameDelivery,
+  type EventGameDeliveryIO,
+} from "../../src/logic/EventGameDiscord";
+import { gameStatistics, gameCsv } from "../../src/logic/EventGameReports";
+import type { Guild, TextChannel } from "discord.js";
+import type { EventGameDelivery } from "@prisma/client";
+
+const guildId = "event-game-integration";
+const actor = "organiser";
+const guild = { id: guildId } as Guild;
+async function setup(suffix: string) {
+  const event = await events.create(guildId + "-" + suffix, actor, {
+    title: "Event games " + suffix,
+    description: "Test",
+    terms: "Agree",
+  });
+  await events.open(event.guildId, event.id);
+  const teams = await Promise.all(
+    ["Eggs", "Wized", "Meramii", "Banting"].map((name, i) =>
+      db.eventTeam.create({
+        data: {
+          eventId: event.id,
+          name,
+          nameKey: name.toLowerCase(),
+          discordRoleId: suffix + "-role-" + i,
+          discordTextChannelId: suffix + "-channel-" + i,
+        },
+      })
+    )
+  );
+  await db.standaloneEvent.update({
+    where: { id: event.id },
+    data: { teamsConfirmedAt: new Date() },
+  });
+  return { event, teams, guild: { ...guild, id: event.guildId } as Guild };
+}
+function input(requestId: string, sides: string, type = "OFFICIAL") {
+  return {
+    requestId,
+    title: "Game " + requestId,
+    type,
+    sides,
+    scheduledAt: new Date("2026-12-12T19:00:00Z"),
+    map: "Coastal",
+    settings: "Double",
+  };
+}
+eventTeamTest(
+  "standalone game persists alliances snapshots idempotent results and isolated event history",
+  async () => {
+    const { event, teams, guild } = await setup("history");
+    const id = event.id,
+      gid = event.guildId;
+    const regularGames = await db.game.count(),
+      regularParticipation = await db.gameParticipation.count(),
+      regularElo = await db.eloHistory.count();
+    const rows = await Promise.all(
+      teams.map((team, i) =>
+        db.eventSignup.create({
+          data: {
+            eventId: id,
+            discordUserId: String(200000000000000000n + BigInt(i)),
+            minecraftUUID: uuid(6000 + i),
+            minecraftUsername: "MatchPlayer" + i,
+            answers: { private: "not exported" },
+            acceptedFormRevision: 0,
+            acceptedTermsAt: new Date(),
+            status: "CONFIRMED",
+            queuedAt: new Date(),
+          },
+        })
+      )
+    );
+    for (let i = 0; i < teams.length; i++)
+      await db.eventTeamMembership.create({
+        data: {
+          eventId: id,
+          teamId: teams[i].id,
+          signupId: rows[i].id,
+          kind: "PLAYER",
+        },
+      });
+    const alliance = "red=Eggs+Meramii|blue=Wized+Banting";
+    await rejects(
+      games.schedule(gid, id, actor, input("invalid-type", alliance, "RANKED")),
+      /PRACTICE/
+    );
+    await rejects(
+      games.schedule(gid, id, actor, input("duplicate-team", "Eggs|Eggs")),
+      /once/
+    );
+    const first = await games.schedule(gid, id, actor, {
+      ...input("event-game-history-1", alliance),
+      playersNeeded: 1,
+      sidePlayersNeeded: 2,
+    });
+    const replay = await games.schedule(
+      gid,
+      id,
+      actor,
+      input("event-game-history-1", alliance)
+    );
+    equal(first.id, replay.id, "Announcement request idempotent");
+    equal(
+      first.sides.map((s) => s.teams.length),
+      [2, 2],
+      "Allied sides persisted"
+    );
+    equal(first.number, 1, "First game number");
+    await rejects(events.finish(gid, id), /Resolve all/);
+    await rejects(games.get("wrong-guild", id, first.number), /not found/);
+    const [practice, four] = await Promise.all([
+      games.schedule(
+        gid,
+        id,
+        actor,
+        input("event-game-history-2", "Eggs+Wized|Meramii", "PRACTICE")
+      ),
+      games.schedule(
+        gid,
+        id,
+        actor,
+        input("event-game-history-3", "Eggs|Wized|Meramii|Banting")
+      ),
+    ]);
+    equal(
+      [practice.number, four.number].sort(),
+      [2, 3],
+      "Concurrent schedules allocate distinct numbers"
+    );
+    await db.eventTeam.update({
+      where: { id: teams[0].id },
+      data: { name: "Renamed", nameKey: "renamed" },
+    });
+    equal(
+      (await games.get(gid, id, first.number)).sides[0].teams[0].name,
+      "Eggs",
+      "Historic name preserved"
+    );
+    const classified = await games.classify(
+      gid,
+      id,
+      practice.number,
+      actor,
+      "OFFICIAL",
+      "Originally misclassified",
+      practice.revision
+    );
+    equal(classified.type, "OFFICIAL", "Classification corrected");
+    check(
+      classified.audit.some(
+        (a) => a.action === "CLASSIFICATION" && a.previous === "PRACTICE"
+      ),
+      "Classification audit previous value persisted"
+    );
+    const official = await games.list(gid, id, { type: "OFFICIAL" });
+    equal(official.length, 3, "Query by type");
+    const result = await games.result(gid, id, first.number, actor, {
+      outcome: "WIN",
+      winner: "red",
+    });
+    equal(result.status, "COMPLETED", "Result without start");
+    equal(result.actualStartAt, null, "No fabricated actual start");
+    equal(result.actualEndAt, null, "No fabricated actual end");
+    equal(result.result?.winnerSideId, "A", "Side winner");
+    const duplicate = await games.result(gid, id, first.number, actor, {
+      outcome: "WIN",
+      winner: "A",
+    });
+    equal(duplicate.revision, result.revision, "Identical result idempotent");
+    await rejects(
+      games.result(gid, id, first.number, actor, {
+        outcome: "WIN",
+        winner: "blue",
+      }),
+      /correction/
+    );
+    const corrected = await games.result(gid, id, first.number, actor, {
+      outcome: "WIN",
+      winner: "red",
+      placements: "red|blue",
+      revision: result.revision,
+      reason: "Add verified placements",
+    });
+    equal(
+      corrected.result?.placements.map((p) => p.rank),
+      [1, 2],
+      "Correction persisted"
+    );
+    await rejects(
+      games.result(gid, id, first.number, actor, {
+        outcome: "WIN",
+        winner: "blue",
+        reason: "Stale",
+        revision: result.revision,
+      }),
+      /Game changed/
+    );
+    await rejects(
+      closeAvailability(guild, corrected, actor, false),
+      /publishing/
+    );
+    const closed = await closeAvailability(guild, corrected, actor, true);
+    equal(
+      closed.availabilityStatus,
+      "CLOSED",
+      "Explicit unknown snapshot finalisation"
+    );
+    equal(
+      closed.availability.map((r) => [r.eligible.length, r.verified]),
+      [
+        [1, false],
+        [1, false],
+        [1, false],
+        [1, false],
+      ],
+      "Unverified counts not false zero availability"
+    );
+    let current = await games.participants(
+      gid,
+      id,
+      first.number,
+      actor,
+      teams[0].id,
+      rows[0].minecraftUsername + " " + rows[1].minecraftUsername,
+      true,
+      closed.revision
+    );
+    equal(current.participationStatus, "PARTIAL", "Partial actual attendance");
+    await rejects(
+      games.participants(
+        gid,
+        id,
+        first.number,
+        actor,
+        teams[1].id,
+        rows[1].minecraftUsername,
+        false,
+        current.revision
+      ),
+      /already recorded/
+    );
+    current = await games.participants(
+      gid,
+      id,
+      first.number,
+      actor,
+      teams[1].id,
+      "none",
+      false,
+      current.revision
+    );
+    current = await games.participants(
+      gid,
+      id,
+      first.number,
+      actor,
+      teams[2].id,
+      rows[2].minecraftUsername,
+      false,
+      current.revision
+    );
+    current = await games.participants(
+      gid,
+      id,
+      first.number,
+      actor,
+      teams[3].id,
+      rows[3].minecraftUsername,
+      false,
+      current.revision
+    );
+    equal(
+      current.participationStatus,
+      "COMPLETE",
+      "All teams explicitly recorded"
+    );
+    equal(
+      current.participants.length,
+      4,
+      "No reaction requirement or duplicate participants"
+    );
+    equal(
+      (
+        await db.eventTeamMembership.findUnique({
+          where: { eventId_signupId: { eventId: id, signupId: rows[1].id } },
+        })
+      )?.teamId,
+      teams[1].id,
+      "Substitution did not move roster"
+    );
+    await db.eventSignup.update({
+      where: { id: rows[0].id },
+      data: { minecraftUsername: "ChangedLater", status: "WITHDRAWN" },
+    });
+    await db.eventTeamMembership.deleteMany({
+      where: { eventId: id, signupId: rows[0].id },
+    });
+    const historical = await games.get(gid, id, first.number);
+    check(
+      historical.participants.some(
+        (p) => p.minecraftUsername === rows[0].minecraftUsername
+      ),
+      "Actual participant identity retained"
+    );
+    check(
+      historical.availability.some((r) =>
+        r.eligible.some(
+          (p) => p.minecraftUsername === rows[0].minecraftUsername
+        )
+      ),
+      "Eligibility snapshot retained"
+    );
+    const stats = gameStatistics([historical]);
+    equal(stats.matches, 1, "One allied match");
+    equal(
+      stats.teams.filter((t) => t.wins).length,
+      2,
+      "Both winning allies credited"
+    );
+    equal(
+      stats.players.length,
+      4,
+      "Only complete actual participant rows used"
+    );
+    check(
+      !Object.values(gameCsv([historical])).some((csv) =>
+        csv.includes("not exported")
+      ),
+      "Private answers never exported"
+    );
+    const started = await games.start(
+      gid,
+      id,
+      four.number,
+      actor,
+      new Date(Date.now() - 120000)
+    );
+    await rejects(games.start(gid, id, four.number, actor), /scheduled/);
+    const draw = await games.result(gid, id, four.number, actor, {
+      outcome: "DRAW",
+      placements: "A+B|C|D",
+      end: new Date(),
+    });
+    check(
+      draw.actualStartAt?.getTime() === started.actualStartAt?.getTime(),
+      "Actual start retained"
+    );
+    equal(
+      draw.result?.placements.map((p) => p.rank),
+      [1, 1, 3, 4],
+      "Ties stored with correct ranks"
+    );
+    await closeAvailability(guild, draw, actor, true);
+    const abandoned = await games.result(gid, id, practice.number, actor, {
+      outcome: "ABANDONED",
+      notes: "Host unavailable",
+    });
+    await cancelAvailability(gid, abandoned, actor, "No game played");
+    const latest = await games.get(gid, id, first.number);
+    // Either correction serialises before finish or finish makes the correction read-only.
+    const outcomes = await Promise.allSettled([
+      games.result(gid, id, first.number, actor, {
+        outcome: "FORFEIT",
+        winner: "red",
+        forfeits: "blue",
+        reason: "Verified forfeit",
+        revision: latest.revision,
+      }),
+      events.finish(gid, id),
+    ]);
+    check(
+      outcomes[1].status === "fulfilled",
+      "Finish resolves only finalised games"
+    );
+    const finished = await events.get(gid, id);
+    equal(finished.state, "FINISHED", "Event finished");
+    await rejects(
+      games.classify(
+        gid,
+        id,
+        first.number,
+        actor,
+        "PRACTICE",
+        "Late correction",
+        latest.revision
+      ),
+      /active/
+    );
+    const after = await games.get(gid, id, first.number);
+    equal(
+      after.participants.length,
+      4,
+      "Historical participants survive finish"
+    );
+    await db.eventTeam.updateMany({
+      where: { eventId: id },
+      data: { discordRoleId: null, discordTextChannelId: null },
+    });
+    equal(
+      (await games.get(gid, id, first.number)).sides[0].teams[0].name,
+      "Eggs",
+      "History survives resource cleanup"
+    );
+    equal(
+      await db.game.count(),
+      regularGames,
+      "Normal Game collection unaffected"
+    );
+    equal(
+      await db.gameParticipation.count(),
+      regularParticipation,
+      "Normal GameParticipation unaffected"
+    );
+    equal(await db.eloHistory.count(), regularElo, "Normal Elo unaffected");
+  }
+);
+eventTeamTest(
+  "standalone match publication persists checkpoints recovers exact messages and freezes verified reactions",
+  async () => {
+    const { event, teams } = await setup("delivery");
+    const gid = event.guildId,
+      id = event.id;
+    const player = await db.eventSignup.create({
+      data: {
+        eventId: id,
+        discordUserId: "200000000000000010",
+        minecraftUUID: uuid(6010),
+        minecraftUsername: "ReactedPlayer",
+        answers: {},
+        acceptedFormRevision: 0,
+        acceptedTermsAt: new Date(),
+        status: "CONFIRMED",
+        queuedAt: new Date(),
+      },
+    });
+    await db.eventTeamMembership.create({
+      data: {
+        eventId: id,
+        teamId: teams[0].id,
+        signupId: player.id,
+        kind: "PLAYER",
+      },
+    });
+    const game = await games.schedule(
+      gid,
+      id,
+      actor,
+      input("event-game-delivery", "Eggs|Wized|Meramii")
+    );
+    const sent = new Map<string, number>(),
+      messages = new Map<string, any>();
+    let failSeed = true,
+      failFetch = true,
+      failValidation = true;
+    const buildMessage = (d: EventGameDelivery) => ({
+      author: { id: "bot" },
+      embeds: [
+        { footer: { text: "EVENT_GAME:v1:" + game.id + ":" + d.teamId } },
+      ],
+      react: async () => {
+        if (d.teamId === teams[0].id && failSeed)
+          throw new Error("Seed failure");
+      },
+      reactions: {
+        cache: {
+          find: () => ({
+            emoji: { name: "✅", id: null },
+            users: {
+              fetch: async () =>
+                new Map([
+                  [
+                    player.discordUserId,
+                    { id: player.discordUserId, bot: false },
+                  ],
+                ]),
+            },
+          }),
+        },
+      },
+    });
+    const channel = (d: EventGameDelivery) =>
+      ({
+        isTextBased: () => true,
+        isThread: () => false,
+        messages: {
+          fetch: async (arg: any) => {
+            if (
+              typeof arg === "object" &&
+              d.teamId === teams[1].id &&
+              failFetch
+            )
+              throw new Error("Fetch failure");
+            return messages.get(typeof arg === "string" ? arg : arg.message);
+          },
+        },
+      }) as unknown as TextChannel;
+    const fakeGuild = {
+      id: gid,
+      client: { user: { id: "bot" } },
+      channels: {
+        fetch: async (channelId: string) =>
+          channel(game.deliveries.find((d) => d.channelId === channelId)!),
+      },
+    } as unknown as Guild;
+    const io: EventGameDeliveryIO = {
+      validate: async (_guild, _g, ds) => {
+        if (failValidation) throw new Error("Invalid destination");
+        return new Map(ds.map((d) => [d.teamId, channel(d)]));
+      },
+      send: async (_guild, _g, d) => {
+        sent.set(d.teamId, (sent.get(d.teamId) ?? 0) + 1);
+        const messageId = "message-" + d.teamId;
+        messages.set(messageId, buildMessage(d));
+        if (d.teamId === teams[1].id)
+          throw new Error("Ambiguous POST after send");
+        return messageId;
+      },
+    };
+    await rejects(publishEventGame(fakeGuild, game, io), /Invalid destination/);
+    equal(sent.size, 0, "All destinations validated before sends");
+    failValidation = false;
+    await Promise.all([
+      publishEventGame(fakeGuild, game, io),
+      publishEventGame(fakeGuild, game, io),
+    ]);
+    let current = await games.get(gid, id, game.number);
+    equal(
+      [...sent.values()],
+      [1, 1, 1],
+      "Concurrent publication sends each team exactly once"
+    );
+    equal(
+      current.deliveries.map((d) => d.status),
+      ["SENT", "SENDING", "READY"],
+      "Seed failure and uncertain POST independently checkpointed"
+    );
+    await rejects(
+      closeAvailability(fakeGuild, current, actor, false),
+      /uncertain delivery/
+    );
+    await rejects(
+      recoverEventGameDelivery(
+        fakeGuild,
+        current,
+        teams[1].id,
+        "message-" + teams[0].id,
+        actor,
+        io
+      ),
+      /not the exact/
+    );
+    current = await recoverEventGameDelivery(
+      fakeGuild,
+      current,
+      teams[1].id,
+      "message-" + teams[1].id,
+      actor,
+      io
+    );
+    equal(current.deliveries[1].status, "READY", "Exact bot message recovered");
+    failSeed = false;
+    current = await publishEventGame(fakeGuild, current, io);
+    equal(
+      current.deliveries.map((d) => d.status),
+      ["READY", "READY", "READY"],
+      "Reaction retry completes without new sends"
+    );
+    equal([...sent.values()], [1, 1, 1], "No resend after recovery");
+    current = await closeAvailability(fakeGuild, current, actor, false);
+    equal(
+      current.availabilityStatus,
+      "CLOSING",
+      "Unverified reaction requires retry"
+    );
+    equal(
+      current.availability[0].available.length,
+      1,
+      "Confirmed playing reactor captured"
+    );
+    equal(
+      current.availability[1].verified,
+      false,
+      "Fetch failure not zero verified"
+    );
+    await db.eventSignup.update({
+      where: { id: player.id },
+      data: { status: "WITHDRAWN", minecraftUsername: "Renamed" },
+    });
+    failFetch = false;
+    current = await closeAvailability(fakeGuild, current, actor, false);
+    equal(current.availabilityStatus, "CLOSED", "Retry completes snapshot");
+    equal(
+      current.availability[0].available[0].minecraftUsername,
+      "ReactedPlayer",
+      "Verified snapshot frozen across retry and withdrawal"
+    );
+    await games.result(gid, id, game.number, actor, { outcome: "VOID" });
+    await events.finish(gid, id);
+  }
+);
+eventTeamTest(
+  "standalone event finish serialises against concurrent match creation",
+  async () => {
+    const { event } = await setup("race");
+    const [created, finished] = await Promise.allSettled([
+      games.schedule(
+        event.guildId,
+        event.id,
+        actor,
+        input("event-game-race", "Eggs|Wized")
+      ),
+      events.finish(event.guildId, event.id),
+    ]);
+    check(
+      created.status !== finished.status,
+      "Creation and finish cannot both commit"
+    );
+    const state = await events.get(event.guildId, event.id);
+    const rows = await games.list(event.guildId, event.id);
+    if (created.status === "fulfilled") {
+      equal(state.state, "OPEN", "Unresolved game blocks finish");
+      equal(rows.length, 1, "Scheduled match retained");
+    } else {
+      equal(state.state, "FINISHED", "Finish prevents later creation");
+      equal(rows.length, 0, "No orphan game");
+    }
+  }
+);

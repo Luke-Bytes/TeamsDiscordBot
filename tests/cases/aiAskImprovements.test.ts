@@ -1,5 +1,6 @@
 import { SeasonType } from "@prisma/client";
 import { test } from "../framework/test";
+import { reviewedKnowledge } from "../framework/knowledgeFixture";
 import { assert } from "../framework/assert";
 import { prismaClient } from "../../src/database/prismaClient";
 import { SeasonService } from "../../src/database/SeasonService";
@@ -7,7 +8,6 @@ import { answerAiQuestion } from "../../src/ai/AiAssistant";
 import { autoReadsForAsk } from "../../src/ai/AiAutoReads";
 import { AiCaller, executeAiTool } from "../../src/ai/AiTools";
 import {
-  buildApprovedKnowledge,
   retrieveApprovedKnowledge,
 } from "../../src/ai/Knowledge";
 
@@ -71,7 +71,7 @@ test("Verified organiser and linked IGN are available in initial context and sim
       question: "How do I play?",
       organiser: true,
       caller,
-      knowledge: buildApprovedKnowledge(process.cwd()),
+      knowledge: reviewedKnowledge(),
       infer: async (messages) => {
         assert(
           messages[1].role === "system" &&
@@ -234,7 +234,7 @@ test("A named player missing the active season still receives older saved-season
 });
 
 test("Approved guides answer player participation and post-picking replacement without invented commands", () => {
-  const guide = buildApprovedKnowledge(process.cwd());
+  const guide = reviewedKnowledge();
   const play = retrieveApprovedKnowledge(
     guide,
     "how do I play a friendly war?",

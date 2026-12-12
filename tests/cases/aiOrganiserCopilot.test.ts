@@ -1,6 +1,7 @@
 import { MatchCleanupState } from "@prisma/client";
 import type { Guild } from "discord.js";
 import { test } from "../framework/test";
+import { reviewedKnowledge } from "../framework/knowledgeFixture";
 import { assert } from "../framework/assert";
 import { GameInstance } from "../../src/database/GameInstance";
 import { prismaClient } from "../../src/database/prismaClient";
@@ -17,7 +18,6 @@ import {
   permittedAiTools,
 } from "../../src/ai/AiTools";
 import {
-  buildApprovedKnowledge,
   retrieveApprovedKnowledge,
 } from "../../src/ai/Knowledge";
 
@@ -525,7 +525,7 @@ test("Organiser prefetch provides actual scoped evidence to the provider before 
 });
 
 test("Realistic organiser problem phrasing retrieves approved safe recovery guidance", () => {
-  const chunks = buildApprovedKnowledge(process.cwd());
+  const chunks = reviewedKnowledge();
   for (const [question, heading] of [
     [
       "The RED captain has stopped picking in the draft",
