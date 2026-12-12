@@ -600,7 +600,15 @@ export function asksAboutFwVocabulary(question: string): boolean {
     /\b(?:fw|friendly wars|shotbow|annihilation|organis(?:ers?|ing)|organiz(?:ers?|ing)|staff)\b/i.test(
       question
     );
-  return specific || tp || rift || fwRole;
+  // The community clan name is relevant to acronym/Annihilation questions,
+  // not to the unrelated APL programming language or other domains.
+  const apl =
+    /\bapl\b/i.test(question) &&
+    (/\b(?:fw|friendly wars|annihilation|anni|shotbow|clans?)\b/i.test(question) ||
+      /^(?:what (?:does |means? (?:the acronym )?|is (?:the acronym )?)|meaning of )(?:the acronym )?apl(?: stand for| mean)?[?.!]?$/i.test(
+        question.trim()
+      ));
+  return specific || tp || rift || fwRole || apl;
 }
 
 /** Keep FW community tournament history separate from Shotbow staff events. */

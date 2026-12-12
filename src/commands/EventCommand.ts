@@ -1,9 +1,10 @@
 import { EventRequestError, eventRequestMessage } from "../logic/EventRequestError";
 import { randomUUID } from "crypto";
-import { registerEventGameCommands, executeEventGame } from "./EventGameCommands";
+import { executeEventGame } from "./EventGameCommands";
+import { eventAutocomplete, respondToEvent } from "./EventCommandSupport";
 import { eventTeamService } from "../logic/EventTeamService";
 import { eventDraftService } from "../logic/EventDraftService";
-import { registerEventTeamCommands, executeEventTeam, eventTeamAutocomplete, teamSyncText } from "./EventTeamCommands";
+import { registerEventTeamCommands, executeEventTeam, teamSyncText } from "./EventTeamCommands";
 import { registerEventDraftCommands, executeEventDraft, handleEventDraftButton, StartDraft } from "./EventDraftCommands";
 import { EVENT_DRAFT_CONTROL } from "./EventDraftPresentation";
 import { EVENT_BULK_CONTROL, showEventBulkPreview, handleEventBulkButton } from "./EventTeamBulkConfirmation";
@@ -32,7 +33,6 @@ import {
   eventRosterText,
   eventTeamSummary,
   eventDisplay,
-  eventPages,
   eventResponseGrid,
   eventStatsEmbed,
 } from "./EventPresentation";
@@ -66,7 +66,6 @@ export default class EventCommand implements Command {
   constructor(private readonly startDraft?: StartDraft) {
     registerEventTeamCommands(this.data);
     registerEventDraftCommands(this.data);
-    registerEventGameCommands(this.data);
     this.data.addSubcommandGroup((group) => {
       group.setName("vc").setDescription("Move standalone event teams between voice channels");
       for (const action of ["start", "end"]) {
@@ -283,32 +282,7 @@ export default class EventCommand implements Command {
   }
 
   async handleAutocomplete(i: AutocompleteInteraction): Promise<void> {
-    if (
-      !i.guildId ||
-      !PermissionsUtil.hasRole(
-        i.guild?.members.cache.get(i.user.id),
-        "organiserRole"
-      )
-    ) {
-      await i.respond([]);
-      return;
-    }
-    const focused = i.options.getFocused(true);
-    const query = focused.value.toLowerCase();
-    if (focused.name === "team" || focused.name === "participant") {
-      await eventTeamAutocomplete(i, focused.name, query);
-      return;
-    }
-    const events = await eventService.list(i.guildId);
-    await i.respond(
-      events
-        .filter((e) => `${e.title} ${e.id}`.toLowerCase().includes(query))
-        .slice(0, 25)
-        .map((e) => ({
-          name: `${e.title} (${e.state})`.slice(0, 100),
-          value: e.id,
-        }))
-    );
+    await eventAutocomplete(i);
   }
 
   async execute(i: ChatInputCommandInteraction): Promise<void> {
@@ -326,6 +300,7 @@ export default class EventCommand implements Command {
         return;
       }
       const id = i.options.getString("event") ?? undefined;
+      // Accept stale global command definitions during Discord propagation.
       if (group === "game") {
         const result = await executeEventGame(i, await eventService.get(guildId, id));
         if (result !== null) await this.respond(i, result);
@@ -587,12 +562,6 @@ export default class EventCommand implements Command {
   }
 
   private async respond(i: ChatInputCommandInteraction, text: string) {
-    const pages = eventPages(text);
-    await i.editReply({ content: pages[0], allowedMentions: { parse: [] } });
-    for (const content of pages.slice(1))
-      await i.followUp({
-        content,
-        allowedMentions: { parse: [] },
-      });
+    await respondToEvent(i, text);
   }
 }

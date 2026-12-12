@@ -1,5 +1,7 @@
 import AskCommand from "./AskCommand";
 import EventCommand from "./EventCommand";
+import EventGameCommand from "./EventGameCommand";
+import { validateCommandSizes } from "./CommandSize";
 import SignCommand from "./SignCommand";
 import NeedCommand from "./NeedCommand";
 import { REST, Routes, Interaction } from "discord.js";
@@ -85,6 +87,7 @@ export class CommandHandler {
   statsCommand = new StatsCommand();
   teamCommand = new TeamCommand();
   eventCommand = new EventCommand((input) => this.teamCommand.startEventDraft(input));
+  eventGameCommand = new EventGameCommand();
   recoverGameCommand = new RecoverGameCommand(this.announcementCommand);
   fixGameCommand = new FixGameCommand(this.teamCommand);
   needCommand = new NeedCommand(this.teamCommand, this.captainPlanDMManager);
@@ -141,6 +144,7 @@ export class CommandHandler {
     this.commands = [
       this.askCommand,
       this.eventCommand,
+      this.eventGameCommand,
       this.signCommand,
       this.announcementCommand,
       this.ignsCommand,
@@ -208,8 +212,8 @@ export class CommandHandler {
         interaction.customId.startsWith("confirm_restart"));
     const eventInteraction =
       (interaction.isChatInputCommand() &&
-        ["event", "sign"].includes(interaction.commandName)) ||
-      (interaction.isAutocomplete() && interaction.commandName === "event") ||
+        ["event", "event-game", "sign"].includes(interaction.commandName)) ||
+      (interaction.isAutocomplete() && ["event", "event-game"].includes(interaction.commandName)) ||
       ((interaction.isButton() ||
         interaction.isStringSelectMenu() ||
         interaction.isModalSubmit()) &&
@@ -392,11 +396,13 @@ export class CommandHandler {
     );
     const appId = process.env.APP_ID as string;
 
-    const commandsData = this.commands.map((cmd) =>
-      serializeCommand(cmd, config.dev.enabled)
-    );
-
     try {
+      const commandsData = this.commands.map((cmd) =>
+        serializeCommand(cmd, config.dev.enabled)
+      );
+      // Validate the complete payload before either scope is changed, including
+      // the development-mode global command clear.
+      validateCommandSizes(commandsData);
       if (config.dev.enabled) {
         console.log(
           "Dev mode: clearing global commands and registering guild commands."
@@ -427,7 +433,7 @@ export class CommandHandler {
         );
       }
     } catch (error) {
-      console.error("Failed to register commands: ", error);
+      console.error("Failed to register commands: ", error instanceof Error ? error.message : String(error));
     }
   }
 }

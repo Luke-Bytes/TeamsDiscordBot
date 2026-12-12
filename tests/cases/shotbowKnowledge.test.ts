@@ -195,13 +195,33 @@ test("FW memes, shorthand and staff distinctions are allowlisted and retrievable
   const source = APPROVED.find(
     (entry) => entry.path === "docs/ai/fw-community-terms.md"
   );
+  const expectedHeadings = [
+    "APL — Annihilation clan name",
+    "Gap drop and leather scouting — FW memes",
+    "Deppies and prot12 — FW gearing memes",
+    "TP, rift, suc and 6 HP — FW class shorthand",
+    "Organiser, admin and host — community role distinctions",
+  ];
   assert(
-    source?.scope === "player" &&
-      source.topic === "fw-vocabulary" &&
-      source.headings.length === 4,
+    source?.scope === "player" && source.topic === "fw-vocabulary",
     "Community-supplied slang is an approved, separate FW source"
   );
+  assert(
+    JSON.stringify([...source!.headings].sort()) ===
+      JSON.stringify([...expectedHeadings].sort()),
+    "Only the explicitly reviewed vocabulary headings are allowlisted"
+  );
+  for (const heading of expectedHeadings)
+    assert(
+      knowledge.some(
+        (chunk) => chunk.source === source!.path && chunk.heading === heading
+      ),
+      "Missing reviewed FW vocabulary section: " + heading
+    );
   const cases: Array<[string, string, string]> = [
+    ["What does APL stand for?", "APL — Annihilation clan name", "Asesinos Pro Latinos"],
+    ["What does the acronym APL mean in Annihilation?", "APL — Annihilation clan name", "not an expansion of APL"],
+    ["What is the APL clan name?", "APL — Annihilation clan name", "exact original stylisation is not independently verified"],
     ["what's a gap drop?", "Gap drop and leather scouting", "failed to eat"],
     ["what is gap dropping", "Gap drop and leather scouting", "gapple"],
     [
@@ -264,6 +284,8 @@ test("Unrelated mentions do not inject FW meme vocabulary", () => {
     "How does a tectonic rift form?",
     "What is Depth Strider in a regular Minecraft survival world?",
     "Tell me a joke about cats",
+    "How do I program in APL?",
+    "What does APL mean in programming?",
   ]) {
     assert(
       !asksAboutFwVocabulary(question) &&

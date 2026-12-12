@@ -121,7 +121,7 @@ test("/help lists all reviewed executable player paths from the actual registry"
   await handler.helpCommand.execute(organiser);
   const description = organiser.replies.flatMap((r: any) => r.payload?.embeds ?? [])
     .map((embed: any) => embed.toJSON().description ?? "").join("\n");
-  for (const name of ["team generate", "season configure", "game scenario cancel", "event game announce", "event game result", "event game stats"]) {
+  for (const name of ["team generate", "season configure", "game scenario cancel", "event-game announce", "event-game result", "event-game stats"]) {
     assert(description.includes(`/${name} —`), `Includes organiser /${name}`);
   }
   for (const name of expected) {

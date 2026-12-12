@@ -11,6 +11,7 @@ This is a QC inventory, **not** an AI knowledge source. The offline test compare
 | ------------------ | ---------- | ----------------------------------------------------------------------------------------------- |
 | `ask`              | brief      | player-guide: privacy and limitations                                                           |
 | `event`            | full       | organiser-events-and-admin: draft, form, roster privacy, closure                                |
+| `event-game`       | brief      | organiser-events-and-admin: separate event match commands; detailed workflow in docs/events.md |
 | `sign`             | full       | player-community: sign-up, reserves, edit/withdraw                                              |
 | `announce`         | full       | organiser-game-ops: announcement preview and cancellation; organiser-scenarios: scenario selection                                       |
 | `igns`             | brief      | player-community: command help; organiser-only diagnostics not needed                           |

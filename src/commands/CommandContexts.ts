@@ -6,7 +6,7 @@ import type { Command } from "./CommandInterface";
 // membership, channel, role, or live-game boundaries; they are not permission grants.
 const GUILD_ONLY_COMMANDS = new Set([
   // Organiser and developer operations.
-  "announce", "captain", "cleanup", "debug-scenario", "event", "fix-game",
+  "announce", "captain", "cleanup", "debug-scenario", "event", "event-game", "fix-game",
   "massregister", "modcheck", "performance", "player", "punish", "recover-game",
   "restart", "role", "scripts", "season-recap", "test", "tierlist", "title",
   "username", "verify", "winner",

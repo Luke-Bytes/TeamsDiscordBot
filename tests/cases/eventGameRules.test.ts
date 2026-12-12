@@ -22,7 +22,13 @@ import {
   gameAnnouncement,
   reactionUsers,
 } from "../../src/logic/EventGameDiscord";
-import EventCommand from "../../src/commands/EventCommand";
+import EventGameCommand from "../../src/commands/EventGameCommand";
+import { CommandHandler } from "../../src/commands/CommandHandler";
+import { eventService } from "../../src/logic/EventService";
+import { eventGameService } from "../../src/logic/EventGameService";
+import { GameRecoveryCoordinator } from "../../src/logic/ActiveGameRecovery";
+import { ConfigManager } from "../../src/ConfigManager";
+import { createChatInputInteraction } from "../framework/mocks";
 
 const teams = ["eggs", "wized", "meramii", "banting"].map((name, i) => ({
   id: "id" + i,
@@ -451,9 +457,8 @@ test("event statistics count unique matches, allied team appearances, known outc
   );
 });
 test("event game command and announcement presentation include required classification and alliance instructions", () => {
-  const json = new EventCommand().data.toJSON();
-  const group = json.options?.find((o) => o.name === "game") as any;
-  const announce = group.options.find((o: any) => o.name === "announce");
+  const json = new EventGameCommand().data.toJSON();
+  const announce = json.options?.find((o) => o.name === "announce") as any;
   assert(
     announce.options.find((o: any) => o.name === "type").required,
     "Required classification"
@@ -485,6 +490,71 @@ test("event game command and announcement presentation include required classifi
     "Alliance and checkmark instructions"
   );
 });
+test("event-game routes organiser commands and autocomplete independently of Friendly War recovery", async () => {
+  const handler = new CommandHandler();
+  handler.loadCommands();
+  const event = { id: "cup", guildId: "guild", title: "Winter Cup", state: "OPEN" } as any;
+  const originalGet = eventService.get;
+  const originalList = eventService.list;
+  const originalGames = eventGameService.list;
+  const originalEnter = GameRecoveryCoordinator.enterOperation;
+  let gameReads = 0, eventReads = 0, recoveryCalls = 0;
+  const member = { roles: { cache: new Set([ConfigManager.getConfig().roles.organiserRole]) } };
+  const guild = { id: "guild", members: { cache: new Map([["organiser", member]]) } };
+  const make = (user: string, autocomplete = false, legacy = false) => {
+    const i = createChatInputInteraction(user, { subcommand: "history", commandName: legacy ? "event" : "event-game", strings: { event: "cup" } }) as any;
+    i.user.tag = user;
+    Object.assign(i, {
+      guild, guildId: guild.id, member: guild.members.cache.get(user), inGuild: () => true,
+      isChatInputCommand: () => !autocomplete, isAutocomplete: () => autocomplete,
+      isButton: () => false, isStringSelectMenu: () => false, isUserSelectMenu: () => false,
+      isModalSubmit: () => false, isMessageContextMenuCommand: () => false,
+      respond: async (choices: unknown) => i.replies.push({ type: "autocomplete", payload: choices }),
+    });
+    i.options.getSubcommandGroup = () => legacy ? "game" : null;
+    i.options.getFocused = () => ({ name: "event", value: "winter" });
+    return i;
+  };
+  try {
+    GameRecoveryCoordinator.enterOperation = () => { recoveryCalls++; return null; };
+    eventService.get = async (guildId, id) => {
+      assertEqual(guildId, guild.id, "Guild-scoped event");
+      assertEqual(id, event.id, "Explicit event selection");
+      return event;
+    };
+    eventService.list = async () => { eventReads++; return [event]; };
+    eventGameService.list = async (guildId, eventId) => {
+      assertEqual(guildId, guild.id, "Guild-scoped games");
+      assertEqual(eventId, event.id, "Event-scoped games");
+      gameReads++;
+      return [];
+    };
+    const authorised = make("organiser");
+    await handler.handleInteraction(authorised);
+    assert(authorised.replies.some((r: any) => r.payload?.content === "No matching event games."), "New command executes match history");
+    const legacy = make("organiser", false, true);
+    await handler.handleInteraction(legacy);
+    assert(legacy.replies.some((r: any) => r.payload?.content === "No matching event games."), "Stale command still executes safely");
+    const denied = make("player");
+    await handler.handleInteraction(denied);
+    assert(denied.replies.some((r: any) => r.payload?.content?.includes("do not have permission")), "Non-organisers denied");
+    assertEqual(gameReads, 2, "Only authorised requests read games");
+    const autocomplete = make("organiser", true);
+    await handler.handleInteraction(autocomplete);
+    assertEqual(autocomplete.replies[0].payload[0].value, "cup", "Event autocomplete works");
+    const deniedAutocomplete = make("player", true);
+    await handler.handleInteraction(deniedAutocomplete);
+    assertEqual(deniedAutocomplete.replies[0].payload.length, 0, "Unauthorised autocomplete returns no events");
+    assertEqual(eventReads, 1, "No unauthorised event listing");
+    assertEqual(recoveryCalls, 0, "Event operations do not enter ordinary game recovery");
+  } finally {
+    eventService.get = originalGet;
+    eventService.list = originalList;
+    eventGameService.list = originalGames;
+    GameRecoveryCoordinator.enterOperation = originalEnter;
+  }
+});
+
 test("reaction retrieval paginates, excludes bots, and reports fetch failures as unknown", async () => {
   const g = fixture({ availabilityStatus: "OPEN" }),
     d = {

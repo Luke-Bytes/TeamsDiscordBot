@@ -25,6 +25,7 @@ const MANUAL_OVERRIDES: Record<string, HelpCategory> = {
   team: "organiser",
   game: "organiser",
   "game-request": "user",
+  "event-game": "organiser",
   season: "organiser",
   class: "user",
   forfeit: "user",
@@ -113,7 +114,7 @@ const USER_PATHS: ReadonlySet<string> = new Set([
   "game scenario open",
   "game scenario report-class",
 ]);
-const MIXED_ROOTS = new Set(["team", "season", "game", "event"]);
+const MIXED_ROOTS = new Set(["team", "season", "game", "event", "event-game"]);
 
 type HelpEntry = Pick<Command, "name" | "description">;
 

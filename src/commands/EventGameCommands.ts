@@ -70,7 +70,7 @@ function revisionOption(s: SlashCommandSubcommandBuilder, required: boolean) {
   return s.addIntegerOption((o) =>
     o
       .setName("revision")
-      .setDescription("Current revision from /event game view")
+      .setDescription("Current revision from /event-game view")
       .setMinValue(0)
       .setRequired(required)
   );
@@ -120,88 +120,103 @@ function filters(s: SlashCommandSubcommandBuilder) {
     );
 }
 export function registerEventGameCommands(data: SlashCommandBuilder) {
-  data.addSubcommandGroup((group) => {
-    group
-      .setName("game")
-      .setDescription("Schedule and record standalone event matches");
-    const sub = (
-      name: string,
-      description: string,
-      options: (
-        s: SlashCommandSubcommandBuilder
-      ) => SlashCommandSubcommandBuilder
-    ) => {
-      group.addSubcommand((s) =>
-        options(s.setName(name).setDescription(description)).addStringOption(
-          (o) =>
-            o
-              .setName("event")
-              .setDescription("Event ID (defaults to current)")
-              .setAutocomplete(true)
-        )
-      );
-    };
-    sub("announce", "Schedule and announce a practice or official match", (s) =>
-      typeOption(s, true)
-        .addStringOption((o) =>
+  const sub = (
+    name: string,
+    description: string,
+    options: (
+      s: SlashCommandSubcommandBuilder
+    ) => SlashCommandSubcommandBuilder
+  ) => {
+    data.addSubcommand((s) =>
+      options(s.setName(name).setDescription(description)).addStringOption(
+        (o) =>
           o
-            .setName("title")
-            .setDescription("Game title")
-            .setMaxLength(150)
-            .setRequired(true)
-        )
-        .addStringOption((o) =>
-          o
-            .setName("sides")
-            .setDescription(
-              "Use + for allies and | for opponents, e.g. red=eggs+meramii|blue=wized"
-            )
-            .setMaxLength(1800)
-            .setRequired(true)
-        )
-        .addStringOption((o) =>
-          o
-            .setName("time")
-            .setDescription("Scheduled ISO date/time with timezone")
-            .setRequired(true)
-        )
-        .addStringOption((o) =>
-          o
-            .setName("map")
-            .setDescription("Map name")
-            .setMaxLength(100)
-            .setRequired(true)
-        )
-        .addStringOption((o) =>
-          o
-            .setName("settings")
-            .setDescription("Game rules, damage, modifiers and other settings")
-            .setMaxLength(1200)
-        )
-        .addIntegerOption((o) =>
-          o
-            .setName("players_needed")
-            .setDescription("Minimum available players per team")
-            .setMinValue(1)
-            .setMaxValue(1000)
-        )
-        .addIntegerOption((o) =>
-          o
-            .setName("side_players_needed")
-            .setDescription("Minimum available players per side")
-            .setMinValue(1)
-            .setMaxValue(1000)
-        )
+            .setName("event")
+            .setDescription("Event ID (defaults to current)")
+            .setAutocomplete(true)
+      )
     );
-    sub(
-      "publish",
-      "Retry pending announcements or checkmark seeding without resending delivered messages",
-      gameOption
-    );
-    sub(
-      "recover",
-      "Recover an uncertain delivery using its exact bot message ID",
-      (s) =>
+  };
+  sub("announce", "Schedule and announce a practice or official match", (s) =>
+    typeOption(s, true)
+      .addStringOption((o) =>
+        o
+          .setName("title")
+          .setDescription("Game title")
+          .setMaxLength(150)
+          .setRequired(true)
+      )
+      .addStringOption((o) =>
+        o
+          .setName("sides")
+          .setDescription(
+            "Use + for allies and | for opponents, e.g. red=eggs+meramii|blue=wized"
+          )
+          .setMaxLength(1800)
+          .setRequired(true)
+      )
+      .addStringOption((o) =>
+        o
+          .setName("time")
+          .setDescription("Scheduled ISO date/time with timezone")
+          .setRequired(true)
+      )
+      .addStringOption((o) =>
+        o
+          .setName("map")
+          .setDescription("Map name")
+          .setMaxLength(100)
+          .setRequired(true)
+      )
+      .addStringOption((o) =>
+        o
+          .setName("settings")
+          .setDescription("Game rules, damage, modifiers and other settings")
+          .setMaxLength(1200)
+      )
+      .addIntegerOption((o) =>
+        o
+          .setName("players_needed")
+          .setDescription("Minimum available players per team")
+          .setMinValue(1)
+          .setMaxValue(1000)
+      )
+      .addIntegerOption((o) =>
+        o
+          .setName("side_players_needed")
+          .setDescription("Minimum available players per side")
+          .setMinValue(1)
+          .setMaxValue(1000)
+      )
+  );
+  sub(
+    "publish",
+    "Retry pending announcements or checkmark seeding without resending delivered messages",
+    gameOption
+  );
+  sub(
+    "recover",
+    "Recover an uncertain delivery using its exact bot message ID",
+    (s) =>
+      gameOption(s)
+        .addStringOption((o) =>
+          o
+            .setName("team")
+            .setDescription("Team name or ID")
+            .setRequired(true)
+        )
+        .addStringOption((o) =>
+          o
+            .setName("message")
+            .setDescription("Exact Discord message ID")
+            .setRequired(true)
+        )
+  );
+  sub(
+    "resolve-delivery",
+    "Resolve an uncertain POST after inspecting Discord for the exact announcement",
+    (s) =>
+      reasonOption(
         gameOption(s)
           .addStringOption((o) =>
             o
@@ -211,205 +226,184 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
           )
           .addStringOption((o) =>
             o
-              .setName("message")
-              .setDescription("Exact Discord message ID")
+              .setName("attempt")
+              .setDescription("Exact uncertain attempt token from view")
               .setRequired(true)
           )
-    );
-    sub(
-      "resolve-delivery",
-      "Resolve an uncertain POST after inspecting Discord for the exact announcement",
-      (s) =>
-        reasonOption(
+          .addStringOption((o) =>
+            o
+              .setName("decision")
+              .setDescription(
+                "Retry only after verifying no message, or skip the delivery"
+              )
+              .setRequired(true)
+              .addChoices(
+                { name: "Retry after investigation", value: "retry" },
+                { name: "Skip", value: "skip" }
+              )
+          ),
+        true
+      )
+  );
+  sub(
+    "availability",
+    "Show current or frozen reaction availability per side and team",
+    gameOption
+  );
+  sub("close", "Freeze availability; retries only unverified teams", (s) =>
+    gameOption(s).addBooleanOption((o) =>
+      o
+        .setName("accept_unknown")
+        .setDescription(
+          "Explicitly finalise even if some Discord reactions cannot be verified"
+        )
+    )
+  );
+  sub(
+    "cancel-availability",
+    "Cancel availability for a cancelled, abandoned or voided game",
+    (s) => reasonOption(gameOption(s), true)
+  );
+  sub(
+    "start",
+    "Record the actual start without affecting normal games or voice channels",
+    (s) =>
+      gameOption(s).addStringOption((o) =>
+        o
+          .setName("actual_start")
+          .setDescription("Actual ISO start time (defaults to now)")
+      )
+  );
+  sub("result", "Record or explicitly correct the match result", (s) =>
+    gameOption(s)
+      .addStringOption((o) =>
+        o
+          .setName("outcome")
+          .setDescription(
+            "Default WIN; choose another outcome if appropriate"
+          )
+          .addChoices(
+            ...[
+              "WIN",
+              "DRAW",
+              "FORFEIT",
+              "VOID",
+              "ABANDONED",
+              "CANCELLED",
+            ].map((value) => ({ name: value, value }))
+          )
+      )
+      .addStringOption((o) =>
+        o
+          .setName("winner")
+          .setDescription("Winning side ID, label or explicit colour")
+      )
+      .addStringOption((o) =>
+        o
+          .setName("placements")
+          .setDescription(
+            "Placements: green|red|yellow+blue; explicit gaps: 1=green|3=yellow"
+          )
+      )
+      .addStringOption((o) =>
+        o
+          .setName("forfeits")
+          .setDescription("Forfeiting sides separated by |")
+      )
+      .addStringOption((o) =>
+        o
+          .setName("notes")
+          .setDescription("Optional match notes")
+          .setMaxLength(1000)
+      )
+      .addStringOption((o) =>
+        o
+          .setName("actual_start")
+          .setDescription("Known actual ISO start time, or unknown to clear")
+      )
+      .addStringOption((o) =>
+        o
+          .setName("actual_end")
+          .setDescription("Known actual ISO end time, or unknown to clear")
+      )
+      .addIntegerOption((o) =>
+        o
+          .setName("revision")
+          .setDescription("Current revision required for result corrections")
+          .setMinValue(0)
+      )
+      .addStringOption((o) =>
+        o
+          .setName("reason")
+          .setDescription("Required reason for correcting an existing result")
+          .setMaxLength(500)
+      )
+  );
+  sub(
+    "classify",
+    "Correct a game's practice/official classification with audit history",
+    (s) =>
+      reasonOption(
+        revisionOption(typeOption(gameOption(s), true), true),
+        true
+      )
+  );
+  sub(
+    "participants",
+    "Record or correct actual participants for a playing team",
+    (s) =>
+      reasonOption(
+        revisionOption(
           gameOption(s)
             .addStringOption((o) =>
               o
                 .setName("team")
-                .setDescription("Team name or ID")
+                .setDescription("Playing team name or ID")
                 .setRequired(true)
             )
             .addStringOption((o) =>
               o
-                .setName("attempt")
-                .setDescription("Exact uncertain attempt token from view")
-                .setRequired(true)
-            )
-            .addStringOption((o) =>
-              o
-                .setName("decision")
+                .setName("players")
                 .setDescription(
-                  "Retry only after verifying no message, or skip the delivery"
+                  "Space/comma separated IGNs, Discord or signup IDs; none for empty team"
                 )
+                .setMaxLength(2000)
                 .setRequired(true)
-                .addChoices(
-                  { name: "Retry after investigation", value: "retry" },
-                  { name: "Skip", value: "skip" }
-                )
             ),
           true
-        )
-    );
-    sub(
-      "availability",
-      "Show current or frozen reaction availability per side and team",
-      gameOption
-    );
-    sub("close", "Freeze availability; retries only unverified teams", (s) =>
-      gameOption(s).addBooleanOption((o) =>
-        o
-          .setName("accept_unknown")
-          .setDescription(
-            "Explicitly finalise even if some Discord reactions cannot be verified"
-          )
-      )
-    );
-    sub(
-      "cancel-availability",
-      "Cancel availability for a cancelled, abandoned or voided game",
-      (s) => reasonOption(gameOption(s), true)
-    );
-    sub(
-      "start",
-      "Record the actual start without affecting normal games or voice channels",
-      (s) =>
-        gameOption(s).addStringOption((o) =>
+        ).addBooleanOption((o) =>
           o
-            .setName("actual_start")
-            .setDescription("Actual ISO start time (defaults to now)")
-        )
-    );
-    sub("result", "Record or explicitly correct the match result", (s) =>
-      gameOption(s)
-        .addStringOption((o) =>
-          o
-            .setName("outcome")
+            .setName("substitutions")
             .setDescription(
-              "Default WIN; choose another outcome if appropriate"
+              "Allow confirmed eligible non-roster players without changing team assignments"
             )
-            .addChoices(
-              ...[
-                "WIN",
-                "DRAW",
-                "FORFEIT",
-                "VOID",
-                "ABANDONED",
-                "CANCELLED",
-              ].map((value) => ({ name: value, value }))
-            )
-        )
-        .addStringOption((o) =>
-          o
-            .setName("winner")
-            .setDescription("Winning side ID, label or explicit colour")
-        )
-        .addStringOption((o) =>
-          o
-            .setName("placements")
-            .setDescription(
-              "Placements: green|red|yellow+blue; explicit gaps: 1=green|3=yellow"
-            )
-        )
-        .addStringOption((o) =>
-          o
-            .setName("forfeits")
-            .setDescription("Forfeiting sides separated by |")
-        )
-        .addStringOption((o) =>
-          o
-            .setName("notes")
-            .setDescription("Optional match notes")
-            .setMaxLength(1000)
-        )
-        .addStringOption((o) =>
-          o
-            .setName("actual_start")
-            .setDescription("Known actual ISO start time, or unknown to clear")
-        )
-        .addStringOption((o) =>
-          o
-            .setName("actual_end")
-            .setDescription("Known actual ISO end time, or unknown to clear")
-        )
-        .addIntegerOption((o) =>
-          o
-            .setName("revision")
-            .setDescription("Current revision required for result corrections")
-            .setMinValue(0)
-        )
-        .addStringOption((o) =>
-          o
-            .setName("reason")
-            .setDescription("Required reason for correcting an existing result")
-            .setMaxLength(500)
-        )
-    );
-    sub(
-      "classify",
-      "Correct a game's practice/official classification with audit history",
-      (s) =>
-        reasonOption(
-          revisionOption(typeOption(gameOption(s), true), true),
-          true
-        )
-    );
-    sub(
-      "participants",
-      "Record or correct actual participants for a playing team",
-      (s) =>
-        reasonOption(
-          revisionOption(
-            gameOption(s)
-              .addStringOption((o) =>
-                o
-                  .setName("team")
-                  .setDescription("Playing team name or ID")
-                  .setRequired(true)
-              )
-              .addStringOption((o) =>
-                o
-                  .setName("players")
-                  .setDescription(
-                    "Space/comma separated IGNs, Discord or signup IDs; none for empty team"
-                  )
-                  .setMaxLength(2000)
-                  .setRequired(true)
-              ),
-            true
-          ).addBooleanOption((o) =>
-            o
-              .setName("substitutions")
-              .setDescription(
-                "Allow confirmed eligible non-roster players without changing team assignments"
-              )
-          ),
-          false
-        )
-    );
-    sub(
-      "view",
-      "View match settings, delivery, result, availability and actual participation",
-      gameOption
-    );
-    sub("history", "Browse event match history with filters", (s) =>
-      filters(s).addIntegerOption((o) =>
-        o
-          .setName("before")
-          .setDescription("Show game numbers below this cursor")
-          .setMinValue(1)
+        ),
+        false
       )
-    );
-    sub(
-      "export",
-      "Export separate CSV datasets for matches, teams, availability and participants",
-      filters
-    );
-    sub(
-      "stats",
-      "Event-only team and actual participant stats (official by default)",
-      filters
-    );
-    return group;
-  });
+  );
+  sub(
+    "view",
+    "View match settings, delivery, result, availability and actual participation",
+    gameOption
+  );
+  sub("history", "Browse event match history with filters", (s) =>
+    filters(s).addIntegerOption((o) =>
+      o
+        .setName("before")
+        .setDescription("Show game numbers below this cursor")
+        .setMinValue(1)
+    )
+  );
+  sub(
+    "export",
+    "Export separate CSV datasets for matches, teams, availability and participants",
+    filters
+  );
+  sub(
+    "stats",
+    "Event-only team and actual participant stats (official by default)",
+    filters
+  );
 }
 function parseDate(value: string | null): Date | undefined {
   if (value === null) return undefined;
@@ -510,7 +504,7 @@ export async function executeEventGame(
           gameHeadline(g) +
           " saved. " +
           error.message +
-          " Use /event game publish game:" +
+          " Use /event-game publish game:" +
           g.number +
           " after repair."
         );

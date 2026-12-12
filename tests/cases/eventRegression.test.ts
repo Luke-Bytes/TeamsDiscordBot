@@ -3,6 +3,7 @@ import { assert, assertEqual } from "../framework/assert";
 import { EventService, eventService } from "../../src/logic/EventService";
 import SignCommand from "../../src/commands/SignCommand";
 import EventCommand from "../../src/commands/EventCommand";
+import EventGameCommand from "../../src/commands/EventGameCommand";
 import { MessageFlags } from "discord.js";
 import { PermissionsUtil } from "../../src/util/PermissionsUtil";
 import { ConfigManager } from "../../src/ConfigManager";
@@ -25,6 +26,7 @@ test("event and sign command builders serialize within Discord option limits", (
   assertEqual(event.name, "event", "Event command name");
   assertEqual(sign.name, "sign", "Sign command name");
   inspect(event.options ?? []);
+  inspect(new EventGameCommand().data.toJSON().options ?? []);
   inspect(sign.options ?? []);
 });
 
