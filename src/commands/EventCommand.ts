@@ -4,6 +4,7 @@ import { eventDraftService } from "../logic/EventDraftService";
 import { registerEventTeamCommands, executeEventTeam, eventTeamAutocomplete, teamSyncText } from "./EventTeamCommands";
 import { registerEventDraftCommands, executeEventDraft, handleEventDraftButton, StartDraft } from "./EventDraftCommands";
 import { EVENT_DRAFT_CONTROL } from "./EventDraftPresentation";
+import { EVENT_BULK_CONTROL, showEventBulkPreview, handleEventBulkButton } from "./EventTeamBulkConfirmation";
 import { remindIncompleteEventSignups } from "./EventSignupReminder";
 import { ConfigManager } from "../ConfigManager";
 import { syncEventDiscord } from "../logic/EventDiscordSync";
@@ -54,7 +55,7 @@ function date(value: string | null): Date | null | undefined {
 export default class EventCommand implements Command {
   name = "event";
   description = "Configure standalone events and inspect sign-ups.";
-  buttonIds = ["event_delete_confirm:", "event_delete_cancel:", EVENT_DRAFT_CONTROL];
+  buttonIds = ["event_delete_confirm:", "event_delete_cancel:", EVENT_DRAFT_CONTROL, EVENT_BULK_CONTROL];
   data = new SlashCommandBuilder()
     .setName(this.name)
     .setDescription(this.description);
@@ -302,7 +303,7 @@ export default class EventCommand implements Command {
     if (!(await PermissionsUtil.isUserAuthorised(i)) || !i.guildId) return;
     const action = i.options.getSubcommand();
     const group = i.options.getSubcommandGroup();
-    const privateConfirmation = action === "delete" && !group;
+    const privateConfirmation = (action === "delete" && !group) || (group === "team" && action === "bulk-assign");
     await i.deferReply(
       privateConfirmation ? { flags: MessageFlags.Ephemeral } : {}
     );
@@ -315,6 +316,10 @@ export default class EventCommand implements Command {
       const id = i.options.getString("event") ?? undefined;
       if (group === "team" || group === "draft") {
         const event = await eventService.get(guildId, id);
+        if (group === "team" && action === "bulk-assign") {
+          await showEventBulkPreview(i, event);
+          return;
+        }
         await this.respond(i, group === "team" ? await executeEventTeam(i, event) : await executeEventDraft(i, event, this.startDraft));
         return;
       }
@@ -552,7 +557,8 @@ export default class EventCommand implements Command {
     }
   }
   async handleButtonPress(i: ButtonInteraction): Promise<void> {
-    if (i.customId.startsWith(EVENT_DRAFT_CONTROL)) await handleEventDraftButton(i);
+    if (i.customId.startsWith(EVENT_BULK_CONTROL)) await handleEventBulkButton(i);
+    else if (i.customId.startsWith(EVENT_DRAFT_CONTROL)) await handleEventDraftButton(i);
     else await handleEventDeleteButton(i);
   }
 

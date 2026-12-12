@@ -118,6 +118,14 @@ export function createEventDraftDiscordFixture(guildId: string) {
       editReply: async (payload: any) => {
         calls.push({ method: "edit", payload });
       },
+      deferUpdate: async () => {
+        i.deferred = true;
+        calls.push({ method: "deferUpdate", payload: {} });
+      },
+      update: async (payload: any) => {
+        i.replied = true;
+        calls.push({ method: "update", payload });
+      },
       reply: async (payload: any) => {
         i.replied = true;
         calls.push({ method: "reply", payload });

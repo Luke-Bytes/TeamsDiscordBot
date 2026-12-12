@@ -24,6 +24,7 @@ export function registerEventTeamCommands(data: SlashCommandBuilder) {
       "edit",
       "captain",
       "assign",
+      "bulk-assign",
       "transfer",
       "remove",
       "delete",
@@ -36,7 +37,7 @@ export function registerEventTeamCommands(data: SlashCommandBuilder) {
           .setName(action)
           .setDescription(`${action} event teams or memberships`);
         if (
-          ["edit", "captain", "assign", "transfer", "delete"].includes(action)
+          ["edit", "captain", "assign", "bulk-assign", "transfer", "delete"].includes(action)
         )
           sub.addStringOption((o) =>
             o
@@ -53,6 +54,14 @@ export function registerEventTeamCommands(data: SlashCommandBuilder) {
               .setAutocomplete(true)
               .setRequired(true)
           );
+        if (action === "bulk-assign") {
+          sub.addStringOption((o) =>
+            o.setName("players").setDescription("Minecraft IGNs or Discord mentions/IDs separated by commas or spaces").setMaxLength(2000).setRequired(true)
+          );
+          sub.addBooleanOption((o) =>
+            o.setName("transfer").setDescription("Allow moving ordinary players from other event teams (default false)")
+          );
+        }
         if (action === "captain")
           sub.addBooleanOption((o) =>
             o

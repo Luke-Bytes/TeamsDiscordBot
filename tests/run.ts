@@ -2,6 +2,7 @@ import "./framework/offlineEnvironment";
 import "./cases/eventPickingOwnership.test";
 import "./cases/eventRegression.test";
 import "./cases/eventTeamTransaction.test";
+import "./cases/eventTeamBulk.test";
 import "./cases/eventDraftRules.test";
 import "./cases/eventDraftService.test";
 import "./cases/eventDraftPresentation.test";
