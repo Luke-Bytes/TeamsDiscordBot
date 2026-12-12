@@ -93,6 +93,15 @@ export class EventGameService {
     if (!game) throw new EventRequestError("Game not found in this event.");
     return game;
   }
+  async current(guildId: string, eventId: string) {
+    const game = await this.db.eventGame.findFirst({
+      where: { eventId, event: { guildId }, status: { in: activeGameStatuses } },
+      orderBy: { number: "desc" },
+    });
+    if (!game)
+      throw new EventRequestError("No current event game. Announce a game first or specify its game number.");
+    return game;
+  }
   async list(
     guildId: string,
     eventId: string,

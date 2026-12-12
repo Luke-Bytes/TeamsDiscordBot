@@ -35,6 +35,31 @@ export function gameHeadline(g: EventGame) {
     safe(g.map)
   );
 }
+export function registeredGameReport(g: EventGame, rows: EventGameAvailability[]) {
+  const heading = "**Registered Players — Game #" + g.number + (g.title ? " — " + safe(g.title) : "") + "**";
+  if (g.availabilityStatus === "CANCELLED")
+    return heading + "\nRegistration cancelled.";
+  const verified = rows.filter((r) => r.verified);
+  const invited = invitedGameTeams(g);
+  const unknown = invited.some((t) => !verified.some((r) => r.teamId === t.teamId));
+  const total = uniquePlayers(verified.flatMap((r) => r.available)).length;
+  const lines = [
+    heading,
+    "Total registered: " + (unknown ? "at least " : "") + total,
+    ...(g.availabilityStatus === "CLOSED" ? ["Registration closed — saved list."] : []),
+    ...(g.availabilityStatus === "CLOSING" ? ["Registration finalisation in progress."] : []),
+  ];
+  for (const team of invited) {
+    const row = verified.find((r) => r.teamId === team.teamId);
+    const side = g.sides.find((s) => s.teams.some((t) => t.teamId === team.teamId));
+    const label = safe(team.name) + (side ? " — " + sideLabel(side) : g.sides.length ? " — not selected" : "");
+    const players = row ? uniquePlayers(row.available) : [];
+    lines.push("", "**" + label + " (" + (row ? players.length : "unknown") + ")**",
+      row ? players.map((p) => safe(p.minecraftUsername)).join(", ") || "No players registered." : "Unable to verify registrations.");
+  }
+  return lines.join("\n");
+}
+
 export function availabilityReport(
   g: EventGame,
   rows: EventGameAvailability[]

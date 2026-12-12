@@ -73,7 +73,7 @@ export function gameAnnouncement(g: EventGame, d: EventGameDelivery) {
     g.availabilityStatus === "OPEN"
       ? "React with " +
         CHECK +
-        " if you can play. Remove your reaction if you become unavailable. Availability is not attendance."
+        " to register for this game. Remove your reaction if you can no longer play. Registration is not attendance."
       : "Availability: " +
         g.availabilityStatus +
         ". Reactions no longer update the recorded availability.",

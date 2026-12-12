@@ -3,6 +3,7 @@ import { eventService } from "../logic/EventService";
 import { PermissionsUtil } from "../util/PermissionsUtil";
 import { eventTeamAutocomplete } from "./EventTeamCommands";
 import { eventPages } from "./EventPresentation";
+import { announcementClassChoices, announcementMapChoices } from "../util/AnnouncementOptions";
 
 export async function eventAutocomplete(i: AutocompleteInteraction): Promise<void> {
   if (!i.guildId || !PermissionsUtil.hasRole(i.guild?.members.cache.get(i.user.id), "organiserRole")) {
@@ -11,8 +12,16 @@ export async function eventAutocomplete(i: AutocompleteInteraction): Promise<voi
   }
   const focused = i.options.getFocused(true);
   const query = focused.value.toLowerCase();
+  if (focused.name === "map" || focused.name === "banned_classes") {
+    await i.respond(focused.name === "map" ? announcementMapChoices(query, false) : announcementClassChoices(query));
+    return;
+  }
   if (focused.name === "team" || focused.name === "participant") {
     await eventTeamAutocomplete(i, focused.name, query);
+    return;
+  }
+  if (focused.name !== "event") {
+    await i.respond([]);
     return;
   }
   const events = await eventService.list(i.guildId);

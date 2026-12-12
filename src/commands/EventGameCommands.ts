@@ -12,6 +12,7 @@ import type {
 } from "@prisma/client";
 import { eventGameService } from "../logic/EventGameService";
 import { EventRequestError } from "../logic/EventRequestError";
+import { parseAnnouncementTime, parseAnnouncementClasses } from "../util/AnnouncementOptions";
 import {
   gameType,
   invitedGameTeams,
@@ -31,6 +32,7 @@ import {
 } from "../logic/EventGameAvailability";
 import {
   availabilityReport,
+  registeredGameReport,
   gameCsv,
   gameHeadline,
   gameHistorySummary,
@@ -96,7 +98,7 @@ function filters(s: SlashCommandSubcommandBuilder) {
     .addStringOption((o) =>
       o
         .setName("map")
-        .setDescription("Map name (exact, case insensitive)")
+        .setDescription("Map name (exact, case insensitive)").setAutocomplete(true)
         .setMaxLength(100)
     )
     .addStringOption((o) =>
@@ -143,13 +145,13 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
       .addStringOption((o) =>
         o
           .setName("time")
-          .setDescription("Scheduled ISO date/time with timezone")
+          .setDescription("Time, e.g. 9 pm, tomorrow 7pm, or 9pm GMT")
           .setRequired(true)
       )
       .addStringOption((o) =>
         o
           .setName("map")
-          .setDescription("Map name")
+          .setDescription("Map name (select or type)").setAutocomplete(true)
           .setMaxLength(100)
           .setRequired(true)
       )
@@ -164,6 +166,16 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
           .setName("settings")
           .setDescription("Game rules, damage, modifiers and other settings")
           .setMaxLength(1200)
+      )
+      .addStringOption((o) =>
+        o.setName("banned_classes").setDescription("Comma-separated banned classes, or none").setAutocomplete(true).setMaxLength(400)
+      )
+      .addStringOption((o) =>
+        o.setName("phase_5_type").setDescription("Phase 5 damage rule").addChoices(
+          { name: "Bleed", value: "Bleed" },
+          { name: "Double damage", value: "Double" },
+          { name: "Nothing", value: "Nothing" }
+        )
       )
       .addIntegerOption((o) =>
         o
@@ -241,10 +253,10 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
         true
       )
   );
-  sub(
-    "availability",
-    "Show current or frozen reaction availability per side and team",
-    gameOption
+  sub("registered", "Show registered players for the current event game", (s) =>
+    s.addIntegerOption((o) =>
+      o.setName("game").setDescription("Game number (defaults to latest active game)").setMinValue(1)
+    )
   );
   sub("close", "Freeze availability; retries only unverified teams", (s) =>
     gameOption(s).addBooleanOption((o) =>
@@ -481,14 +493,27 @@ export async function executeEventGame(
   if (!guild)
     throw new EventRequestError("Use event games in the event server.");
   if (action === "announce") {
+    const scheduledAt = parseAnnouncementTime(o.getString("time", true));
+    if (!scheduledAt) throw new EventRequestError("Could not understand the game time. Try 9 pm, tomorrow 7pm, or 9pm GMT.");
+    const bansInput = o.getString("banned_classes");
+    const bans = bansInput == null ? undefined : parseAnnouncementClasses(bansInput);
+    if (bans === null) throw new EventRequestError("Unrecognised banned class. Select classes from autocomplete, separate them with commas, or use none.");
+    const phase5 = o.getString("phase_5_type");
+    if (phase5 != null && !["Bleed", "Double", "Nothing"].includes(phase5))
+      throw new EventRequestError("Select a valid Phase 5 damage rule.");
+    const settings = [
+      ...(bans ? ["Banned classes: " + (bans.join(", ") || "None")] : []),
+      ...(phase5 ? ["Phase 5: " + (phase5 === "Double" ? "Double damage" : phase5)] : []),
+      o.getString("settings") ?? "",
+    ].filter(Boolean).join("\n");
     const g = await eventGameService.schedule(guildId, id, actor, {
       requestId: i.id,
       title: o.getString("title") ?? "",
       type: o.getString("type", true),
       sides: o.getString("sides") ?? "",
-      scheduledAt: parseDate(o.getString("time", true))!,
+      scheduledAt,
       map: o.getString("map", true),
-      settings: o.getString("settings") ?? "",
+      settings,
       playersNeeded: o.getInteger("players_needed"),
       sidePlayersNeeded: o.getInteger("side_players_needed"),
     });
@@ -532,6 +557,13 @@ export async function executeEventGame(
             ? "\nNext page: before:" + page[page.length - 1].number
             : "")
       : "No matching event games.";
+  }
+  if (action === "registered" || action === "availability") {
+    const requested = o.getInteger("game");
+    const game = requested == null
+      ? await eventGameService.current(guildId, id)
+      : await eventGameService.get(guildId, id, requested);
+    return registeredGameReport(game, await liveAvailability(guild, game));
   }
   const number = o.getInteger("game", true);
   const g = await eventGameService.get(guildId, id, number);
@@ -577,12 +609,6 @@ export async function executeEventGame(
           actor,
           o.getString("reason", true)
         )
-      );
-    case "availability":
-      return (
-        gameHeadline(g) +
-        "\n" +
-        availabilityReport(g, await liveAvailability(guild, g))
       );
     case "close": {
       const closed = await closeAvailability(

@@ -18,7 +18,7 @@ test("all registered commands fit Discord's aggregate size limit in both scopes"
     const event = payload.find((c) => c.name === "event");
     const games = payload.find((c) => c.name === "event-game");
     assert(event && "options" in event && !event.options?.some((o) => o.name === "game"), "Old group is no longer registered");
-    const expected = ["announce", "sides", "publish", "recover", "resolve-delivery", "availability", "close", "cancel-availability", "start", "result", "classify", "participants", "view", "history", "export", "stats"];
+    const expected = ["announce", "sides", "publish", "recover", "resolve-delivery", "registered", "close", "cancel-availability", "start", "result", "classify", "participants", "view", "history", "export", "stats"];
     assert(games && "options" in games && JSON.stringify(games.options?.map((o) => o.name)) === JSON.stringify(expected), "All 16 match operations retained");
   }
 });

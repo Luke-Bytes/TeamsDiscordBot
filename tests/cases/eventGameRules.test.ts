@@ -17,15 +17,17 @@ import {
   resolveParticipants,
   competitive,
 } from "../../src/logic/EventGameRules";
-import { gameStatistics, gameCsv, availabilityReport } from "../../src/logic/EventGameReports";
+import { gameStatistics, gameCsv, availabilityReport, registeredGameReport } from "../../src/logic/EventGameReports";
 import {
   gameAnnouncement,
   reactionUsers,
 } from "../../src/logic/EventGameDiscord";
 import EventGameCommand from "../../src/commands/EventGameCommand";
+import { executeEventGame } from "../../src/commands/EventGameCommands";
+import { parseAnnouncementTime, announcementClassChoices, announcementMapChoices, parseAnnouncementClasses } from "../../src/util/AnnouncementOptions";
 import { CommandHandler } from "../../src/commands/CommandHandler";
 import { eventService } from "../../src/logic/EventService";
-import { eventGameService } from "../../src/logic/EventGameService";
+import { EventGameService, eventGameService } from "../../src/logic/EventGameService";
 import { GameRecoveryCoordinator } from "../../src/logic/ActiveGameRecovery";
 import { ConfigManager } from "../../src/ConfigManager";
 import { createChatInputInteraction } from "../framework/mocks";
@@ -457,9 +459,57 @@ test("event statistics count unique matches, allied team appearances, known outc
     "Spreadsheet formula neutralised"
   );
 });
+test("event announcement supports natural times, explicit offsets and multi-class autocomplete", () => {
+  const now = new Date(2026, 11, 12, 18, 0);
+  const tonight = parseAnnouncementTime("9 pm", now)!;
+  assertEqual(tonight.getHours(), 21, "Natural time uses bot timezone");
+  assertEqual(tonight.getDate(), 12, "Tonight");
+  assertEqual(parseAnnouncementTime("tomorrow 7pm", now)?.getDate(), 13, "Tomorrow");
+  assertEqual(parseAnnouncementTime("2026-12-12T21:00:00+01:00", now)?.toISOString(), "2026-12-12T20:00:00.000Z", "ISO offset preserved");
+  assertEqual(parseAnnouncementTime("not a time", now), null, "Invalid time rejected");
+  assert(announcementMapChoices("andorra", false).some((o) => o.value === "andorra1v1"), "Known map autocomplete");
+  assert(announcementClassChoices("SCOUT, swa").some((o) => o.value === "SCOUT, SWAPPER"), "Autocomplete preserves previous bans");
+  assertEqual(parseAnnouncementClasses("scout, SWAPPER, scout")?.join(","), "SCOUT,SWAPPER", "Validated deduplicated classes");
+  assertEqual(parseAnnouncementClasses("fake-class"), null, "Invalid class rejected");
+  assertEqual(parseAnnouncementClasses("None")?.length, 0, "No bans");
+});
+test("event announce forwards parsed time and selected rules to persistent scheduling", async () => {
+  const original = eventGameService.schedule;
+  const stop = new Error("stop before Discord delivery");
+  let captured: Parameters<typeof eventGameService.schedule>[3] | undefined;
+  eventGameService.schedule = async (_guildId, _eventId, _actor, input) => {
+    captured = input;
+    throw stop;
+  };
+  const run = async (strings: Record<string, string>) => {
+    const i = createChatInputInteraction("organiser", { subcommand: "announce", guild: { id: "guild" } as any, strings });
+    try {
+      await executeEventGame(i, { id: "cup", guildId: "guild" } as any);
+    } catch (error) {
+      return error;
+    }
+    return null;
+  };
+  try {
+    const base = { type: "PRACTICE", time: "9 pm", map: "Coastal" };
+    assertEqual(await run({ ...base, banned_classes: "scout, swapper", phase_5_type: "Double", settings: "No rush" }), stop, "Reached persistent scheduling");
+    assertEqual(captured?.scheduledAt.getHours(), 21, "Natural time forwarded");
+    assertEqual(captured?.settings, "Banned classes: SCOUT, SWAPPER\nPhase 5: Double damage\nNo rush", "Rules saved alongside other settings");
+    assertEqual(captured?.sides, "", "All-team invitation still default");
+    captured = undefined;
+    const invalid = await run({ ...base, banned_classes: "fake-class" });
+    assert(invalid instanceof Error && invalid.message.includes("Unrecognised banned class"), "Invalid class rejected before scheduling");
+    assertEqual(captured, undefined, "No invalid announcement persisted");
+  } finally {
+    eventGameService.schedule = original;
+  }
+});
 test("event game command and announcement presentation include required classification and alliance instructions", () => {
   const json = new EventGameCommand().data.toJSON();
   const announce = json.options?.find((o) => o.name === "announce") as any;
+  assert(announce.options.find((o: any) => o.name === "map").autocomplete, "Map autocomplete registered");
+  assert(announce.options.find((o: any) => o.name === "banned_classes").autocomplete, "Class autocomplete registered");
+  assertEqual(announce.options.find((o: any) => o.name === "phase_5_type").choices.length, 3, "Damage choices registered");
   assert(
     announce.options.find((o: any) => o.name === "type").required,
     "Required classification"
@@ -503,6 +553,71 @@ test("event game command and announcement presentation include required classifi
   assert(gameAnnouncement(selected, delivery).toJSON().description?.includes("not currently selected"), "Excluded team receives clear update");
   assert(availabilityReport(selected, rows).includes("eggs (not selected): 1/1"), "Unselected team availability retained");
   assert(gameCsv([selected])["availability.csv"].includes("IGNinvite"), "Unselected availability exported");
+});
+test("registered event game report lists only verified registered players and identifies unknown teams", () => {
+  const invitedTeams = sides.flatMap((s) => s.teams);
+  const g = fixture({ invitedTeams, sides: [], teamIds: [], availabilityStatus: "OPEN", number: 7 });
+  const registered = player("registered", "id0", "");
+  const absent = player("absent", "id0", "");
+  const unknown = player("unknown", "id1", "");
+  const report = registeredGameReport(g, [
+    { teamId: "id0", verified: true, eligible: [registered, absent], available: [registered] },
+    { teamId: "id1", verified: false, eligible: [unknown], available: [unknown] },
+    { teamId: "id2", verified: true, eligible: [], available: [] },
+    { teamId: "id3", verified: true, eligible: [], available: [] },
+  ]);
+  assert(report.includes("Game #7") && report.includes("eggs (1)") && report.includes("IGNregistered"), "Registered team and player shown");
+  assert(!report.includes("IGNabsent") && !report.includes("IGNunknown"), "Non-registered and unverified names excluded");
+  assert(report.includes("Total registered: at least 1") && report.includes("wized (unknown)"), "Unknown is not zero");
+  assert(report.includes("meramii (0)"), "Verified empty teams visible");
+  assert(registeredGameReport(fixture({ availabilityStatus: "CANCELLED" }), []).includes("Registration cancelled"), "Cancelled registrations not shown");
+});
+test("current event game lookup is guild/event scoped and selects the latest active game", async () => {
+  const game = fixture({ number: 7, status: "SCHEDULED" });
+  let query: any;
+  let result: EventGame | null = game;
+  const service = new EventGameService({ eventGame: { findFirst: async (args: unknown) => { query = args; return result; } } } as any);
+  assertEqual((await service.current("guild", "event")).number, 7, "Latest game returned");
+  assertEqual(query.where.eventId, "event", "Event scope");
+  assertEqual(query.where.event.guildId, "guild", "Guild scope");
+  assertEqual(query.where.status.in.join(","), "SCHEDULED,IN_PROGRESS", "Only active games");
+  assertEqual(query.orderBy.number, "desc", "Newest announcement first");
+  result = null;
+  let error: unknown;
+  try { await service.current("guild", "event"); } catch (e) { error = e; }
+  assert(error instanceof Error && error.message.includes("No current event game"), "No silent fallback to history");
+});
+test("registered command defaults to current game and accepts an explicit game number", async () => {
+  const originalCurrent = eventGameService.current;
+  const originalGet = eventGameService.get;
+  const p = player("registered", "id0", "A");
+  const game = fixture({ number: 7, availability: [{ teamId: "id0", verified: true, eligible: [p], available: [p] }] });
+  let calls = "";
+  try {
+    eventGameService.current = async (guild, event) => {
+      calls += "current:" + guild + ":" + event;
+      return game;
+    };
+    eventGameService.get = async (_guild, _event, number) => {
+      calls += "get:" + number;
+      return { ...game, number };
+    };
+    const run = (gameNumber?: number, subcommand = "registered") => executeEventGame(
+      createChatInputInteraction("organiser", { subcommand, guild: { id: "guild" } as any, integers: gameNumber == null ? {} : { game: gameNumber } }),
+      { guildId: "guild", id: "event" } as any
+    );
+    const report = await run();
+    assert(report?.includes("Game #7") && report.includes("IGNregistered"), "Current registered players");
+    assertEqual(calls, "current:guild:event", "No explicit game needed");
+    assert((await run(3))?.includes("Game #3"), "Explicit game supported");
+    assert((await run(4, "availability"))?.includes("Game #4"), "Stale availability command still routed");
+    assertEqual(calls, "current:guild:eventget:3get:4", "Correct game lookup");
+    const command = new EventGameCommand().data.toJSON().options?.find((o) => o.name === "registered") as any;
+    assert(command && !command.options.find((o: any) => o.name === "game").required, "Game number is optional");
+  } finally {
+    eventGameService.current = originalCurrent;
+    eventGameService.get = originalGet;
+  }
 });
 test("event-game routes organiser commands and autocomplete independently of Friendly War recovery", async () => {
   const handler = new CommandHandler();
@@ -556,6 +671,14 @@ test("event-game routes organiser commands and autocomplete independently of Fri
     const autocomplete = make("organiser", true);
     await handler.handleInteraction(autocomplete);
     assertEqual(autocomplete.replies[0].payload[0].value, "cup", "Event autocomplete works");
+    const mapAutocomplete = make("organiser", true);
+    mapAutocomplete.options.getFocused = () => ({ name: "map", value: "andorra" });
+    await handler.handleInteraction(mapAutocomplete);
+    assert(mapAutocomplete.replies[0].payload.some((o: any) => o.value === "andorra1v1"), "Map autocomplete routes without event DB reads");
+    const classAutocomplete = make("organiser", true);
+    classAutocomplete.options.getFocused = () => ({ name: "banned_classes", value: "scout, swa" });
+    await handler.handleInteraction(classAutocomplete);
+    assert(classAutocomplete.replies[0].payload.some((o: any) => o.value === "SCOUT, SWAPPER"), "Class autocomplete routes");
     const deniedAutocomplete = make("player", true);
     await handler.handleInteraction(deniedAutocomplete);
     assertEqual(deniedAutocomplete.replies[0].payload.length, 0, "Unauthorised autocomplete returns no events");

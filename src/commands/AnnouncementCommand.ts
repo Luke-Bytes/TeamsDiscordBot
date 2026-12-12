@@ -23,7 +23,7 @@ import path from "path";
 import { Command } from "../commands/CommandInterface.js";
 import { AnniClass, AnniMap, SeasonType } from "@prisma/client";
 import { prettifyName, randomEnum, formatTimestamp } from "../util/Utils.js";
-import { parseDate } from "chrono-node";
+import { announcementClassChoices, announcementMapChoices, parseAnnouncementTime } from "../util/AnnouncementOptions";
 import { Channels } from "../Channels";
 import { CurrentGameManager } from "../logic/CurrentGameManager";
 import { normalPickingCleanupChannels } from "../logic/EventPickingOwnership";
@@ -320,9 +320,7 @@ export default class AnnouncementCommand implements Command {
   private async setDate(interaction: ChatInputCommandInteraction) {
     const whenOption = interaction.options.getString("when", true);
 
-    const date = parseDate(whenOption, undefined, {
-      forwardDate: true,
-    });
+    const date = parseAnnouncementTime(whenOption);
 
     if (!date) {
       await interaction.editReply(
@@ -1184,28 +1182,12 @@ export default class AnnouncementCommand implements Command {
     }
 
     if (focused.name === "banned_classes") {
-      const entries = ["none", ...Object.values(AnniClass).map((c) => c)];
-      const filtered = entries
-        .filter((entry) => entry.toLowerCase().includes(query))
-        .slice(0, AnnouncementCommand.maxAutoResults)
-        .map((entry) => ({ name: entry, value: entry }));
-      await interaction.respond(filtered);
+      await interaction.respond(announcementClassChoices(query));
       return;
     }
 
     if (focused.name === "map") {
-      const entries = [
-        "random",
-        ...Object.values(AnniMap).map((m) => m.toLowerCase()),
-      ];
-      const filtered = entries
-        .filter((entry) => entry.toLowerCase().includes(query))
-        .slice(0, AnnouncementCommand.maxAutoResults)
-        .map((entry) => ({
-          name: entry.charAt(0).toUpperCase() + entry.slice(1),
-          value: entry,
-        }));
-      await interaction.respond(filtered);
+      await interaction.respond(announcementMapChoices(query));
       return;
     }
   }
@@ -1418,7 +1400,7 @@ export default class AnnouncementCommand implements Command {
         await interaction.followUp("This edit has expired. Please try again.");
         return;
       }
-      const date = parseDate(msg.content, undefined, { forwardDate: true });
+      const date = parseAnnouncementTime(msg.content);
 
       if (!date) {
         await interaction.followUp("Invalid date format. Please try again.");
