@@ -70,12 +70,12 @@ test("manual event promotion targets a reserve after closure without changing th
   assertEqual(promoted.queuedAt.getTime(), 2, "Queue timestamp unchanged");
   assert(promoted.confirmedAt instanceof Date, "Confirmation timestamp");
   assert(
-    promoted.roleSyncPending && promoted.promotionPending,
-    "Discord work queued"
+    promoted.roleSyncPending && !promoted.promotionPending,
+    "Only role work queued"
   );
   assert(
-    promoted.roleSyncToken && promoted.promotionToken,
-    "Versioned side effects"
+    promoted.roleSyncToken && !promoted.promotionToken,
+    "Only role work versioned"
   );
   assertEqual(event.state, "CLOSED", "Event stays closed");
   await reject("guild", "second", "reserve sign-up");

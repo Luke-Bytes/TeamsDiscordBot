@@ -36,7 +36,7 @@ These are persistent state changes with external Discord effects. If reopening a
 
 ## Event role sync and delivery failures
 
-Only **confirmed** applicants receive the participant role, not reserves. Withdrawal, promotion and finish trigger external role changes. Missing Manage Roles permission, role hierarchy, channel access, or a departed member can delay syncing; a disabled DM does not undo a promotion.
+Only **confirmed** applicants receive the participant role, not reserves. Withdrawal, promotion and finish trigger external role changes. Missing Manage Roles permission, role hierarchy, channel access, or a departed member can delay syncing. Promotions do not send DMs.
 The database application status is the intended record, Discord roles/messages are separate observations. Do not ask players to resubmit to fix a role. If status and roles disagree, escalate permission/sync verification. Live event applications follow the player's linked Minecraft UUID/IGN, including organiser `/username update` changes; finished and withdrawn sign-up snapshots remain historical. An interrupted form started before an account change must be restarted.
 
 ## Punishments: `/punish add` and `/punish remove`

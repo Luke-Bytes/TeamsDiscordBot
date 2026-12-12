@@ -18,7 +18,7 @@ import {
 import { syncEventDiscord } from "../../src/logic/EventDiscordSync";
 import { ConfigManager } from "../../src/ConfigManager";
 
-test("event role and promotion retry after Discord success and database acknowledgement failure", async () => {
+test("event role retries after Discord success and database acknowledgement failure without promotion DMs", async () => {
   const guild = "ack-failure-guild";
   const p = await player(520),
     reserve = await player(521);
@@ -47,15 +47,12 @@ test("event role and promotion retry after Discord success and database acknowle
   const oldRole = config.roles.eventParticipantRole;
   const delegate = db.eventSignup;
   const original = delegate.updateMany;
-  let roleFailures = 0,
-    dmFailures = 0;
+  let roleFailures = 0;
   const effects: string[] = [];
   config.roles.eventParticipantRole = "synthetic-role";
   delegate.updateMany = (async (args: any) => {
     if (args.data.roleSyncPending === false && roleFailures++ === 0)
       throw new Error("Synthetic role acknowledgement failure");
-    if (args.data.promotionPending === false && dmFailures++ === 0)
-      throw new Error("Synthetic DM acknowledgement failure");
     return original.call(delegate, args);
   }) as typeof original;
   const client = {
@@ -85,27 +82,13 @@ test("event role and promotion retry after Discord success and database acknowle
   } as any;
   try {
     await syncEventDiscord(client, guild);
-    check(
-      roleFailures > 0 && dmFailures > 0,
-      "Both acknowledgement failures reached"
-    );
+    check(roleFailures > 0, "Role acknowledgement failure reached");
     equal(
       await db.eventSignup.count({
         where: { eventId: event.id, roleSyncPending: true },
       }),
       1,
       "Unacknowledged role work pending"
-    );
-    check(
-      (await db.eventSignup.findUniqueOrThrow({ where: { id: row.id } }))
-        .promotionPending,
-      "Successful DM still pending"
-    );
-    const firstEffects = [...effects];
-    equal(
-      firstEffects.filter((e) => e.startsWith("dm:")),
-      ["dm:" + reserve.discordSnowflake],
-      "One initial promotion DM"
     );
     await syncEventDiscord(client, guild);
     equal(
@@ -116,12 +99,12 @@ test("event role and promotion retry after Discord success and database acknowle
         },
       }),
       0,
-      "Retries drain all work"
+      "Retries drain role work without queuing notifications"
     );
     equal(
       effects.filter((e) => e.startsWith("dm:")).length,
-      2,
-      "Unacknowledged DM may be delivered twice"
+      0,
+      "No promotion DMs"
     );
     equal(
       effects.filter((e) => !e.startsWith("dm:")).length,

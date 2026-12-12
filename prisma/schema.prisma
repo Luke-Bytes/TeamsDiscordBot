@@ -55,6 +55,7 @@ model EventSignup {
   roleSyncToken String?
   draftDisclosureVersion Int?
   teamRoleSyncToken String?
+  // Legacy notification fields; no promotion DM worker consumes these.
   promotionPending Boolean @default(false)
   promotionToken String?
   promotionNotifiedAt DateTime?

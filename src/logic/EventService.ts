@@ -503,8 +503,8 @@ export class EventService {
           confirmedAt: new Date(),
           roleSyncPending: true,
           roleSyncToken: randomUUID(),
-          promotionPending: true,
-          promotionToken: randomUUID(),
+          promotionPending: false,
+          promotionToken: null,
         },
       });
   }
@@ -535,8 +535,8 @@ export class EventService {
           confirmedAt: new Date(),
           roleSyncPending: true,
           roleSyncToken: randomUUID(),
-          promotionPending: true,
-          promotionToken: randomUUID(),
+          promotionPending: false,
+          promotionToken: null,
         },
       });
       return { ...promoted, capacityIncreasedTo };

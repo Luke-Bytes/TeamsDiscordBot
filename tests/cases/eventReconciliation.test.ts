@@ -67,8 +67,7 @@ async function withSyncFixture(run: (f: any) => Promise<void>) {
     missing: false,
     fail: false,
     onRole: undefined,
-    onUserFetch: undefined,
-    onSend: undefined,
+    userFetches: 0,
     sameTimestamp: false,
     change: (row: any, data: any) => {
       Object.assign(row, data, {
@@ -110,6 +109,7 @@ async function withSyncFixture(run: (f: any) => Promise<void>) {
     },
     findMany: async ({ where, select }: any) => {
       assert(!select.answers, "sync must not retrieve application answers");
+      assert(!where.promotionPending, "sync must not query legacy notification work");
       return rows
         .filter(
           (row) =>
@@ -163,10 +163,9 @@ async function withSyncFixture(run: (f: any) => Promise<void>) {
     },
     users: {
       fetch: async () => {
-        await f.onUserFetch?.();
+        f.userFetches++;
         return {
           send: async () => {
-            await f.onSend?.();
             f.notifications++;
           },
         };
@@ -197,10 +196,10 @@ test("event sync groups historical signups, respects current authority and guild
       "guild rows acknowledged"
     );
     assert(f.rows[3].roleSyncPending, "other guild untouched");
-    assertEqual(f.notifications, 1, "promotion DM sent once");
+    assertEqual(f.notifications, 0, "no promotion DM sent");
     await syncEventDiscord(f.client, "guild");
     assertEqual(f.guildFetches, 1, "idle pass avoids Discord guild fetch");
-    assertEqual(f.notifications, 1, "promotion is not repeated");
+    assertEqual(f.notifications, 0, "legacy notification is not retried");
     f.events.current.state = "FINISHED";
     f.change(f.rows[2], { roleSyncPending: true });
     await syncEventDiscord(f.client, "guild");
@@ -321,26 +320,16 @@ test("same-timestamp returning member is not acknowledged by earlier work", asyn
   });
 });
 
-test("promotion retries transient failures, skips withdrawn snapshots and handles disabled DMs", async () => {
+test("legacy pending promotion notifications never fetch users or send DMs", async () => {
   await withSyncFixture(async (f) => {
     const row = f.rows[2];
     f.change(row, { promotionPending: true });
-    f.onSend = async () => { throw new Error("temporary network error"); };
     await syncEventDiscord(f.client, "guild");
-    assert(row.promotionPending, "temporary failure retained");
-    f.onSend = async () => { f.change(row, { minecraftUsername: "Renamed" }); };
     await syncEventDiscord(f.client, "guild");
-    assert(!row.promotionPending, "unrelated edit cannot invalidate promotion acknowledgement");
-    assertEqual(f.notifications, 1, "one delivery");
-    f.change(row, { promotionPending: true });
-    f.onUserFetch = async () => { f.change(row, { status: "WITHDRAWN", promotionPending: false }); };
-    await syncEventDiscord(f.client, "guild");
-    assertEqual(f.notifications, 1, "withdrawal during user fetch suppresses stale notification");
-    f.onUserFetch = undefined;
-    f.change(row, { status: "CONFIRMED", promotionPending: true });
-    f.onSend = async () => { throw { code: 50007 }; };
-    await syncEventDiscord(f.client, "guild");
-    assert(!row.promotionPending, "disabled DMs are terminal");
+    assertEqual(f.userFetches, 0, "no Discord user fetch for legacy notifications");
+    assertEqual(f.notifications, 0, "no notification delivery");
+    assertEqual(row.status, "CONFIRMED", "promotion remains confirmed");
+    assert(!row.roleSyncPending, "participant role still reconciled");
   });
 });
 

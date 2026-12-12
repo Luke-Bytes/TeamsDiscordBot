@@ -112,10 +112,10 @@ test("event capacity concurrency promotion editing and guild isolation", async (
   });
   equal(promoted.status, "CONFIRMED", "Reserve promoted even after closure");
   check(
-    promoted.promotionPending &&
-      promoted.promotionToken &&
+    !promoted.promotionPending &&
+      !promoted.promotionToken &&
       promoted.roleSyncToken !== reserve.roleSyncToken,
-    "Versioned work persisted"
+    "Only versioned role work persisted"
   );
   await events.finish(guild, event.id);
   await rejects(events.withdraw(guild, event.id, reserve.discordUserId));
@@ -129,7 +129,7 @@ test("event capacity concurrency promotion editing and guild isolation", async (
       where: { eventId: event.id, promotionPending: true },
     }),
     0,
-    "Finish cancels pending promotions"
+    "Finish leaves notifications disabled"
   );
 });
 
@@ -364,7 +364,7 @@ test("event Discord role version acknowledgement and retry", async () => {
   }
 });
 
-test("event unlimited deadline legacy promotion retry returning member and replacement", async () => {
+test("event unlimited deadline legacy role reconciliation returning member and replacement", async () => {
   const guild = "unlimited-guild";
   const a = await player(230),
     b = await player(231);
@@ -400,17 +400,17 @@ test("event unlimited deadline legacy promotion retry returning member and repla
     2,
     "Unlimited reopening promotes all"
   );
-  // Legacy pending rows may lack tokens or have explicit null.
+  // Legacy role tokens may be missing/null, and obsolete promotion work may exist.
   await db.$runCommandRaw({
     update: "EventSignup",
     updates: [
       {
         q: { _id: reserves[0].id },
-        u: { $unset: { roleSyncToken: "", promotionToken: "" } },
+        u: { $unset: { roleSyncToken: "", promotionToken: "" }, $set: { promotionPending: true } },
       },
       {
         q: { _id: reserves[1].id },
-        u: { $set: { roleSyncToken: null, promotionToken: null } },
+        u: { $set: { roleSyncToken: null, promotionToken: null, promotionPending: true } },
       },
     ],
   });
@@ -418,7 +418,6 @@ test("event unlimited deadline legacy promotion retry returning member and repla
   const oldRole = config.roles.eventParticipantRole;
   config.roles.eventParticipantRole = "synthetic-role";
   const effects: string[] = [];
-  let fail = true;
   const client = {
     guilds: {
       fetch: async () => ({
@@ -440,8 +439,6 @@ test("event unlimited deadline legacy promotion retry returning member and repla
       fetch: async (user: string) => ({
         send: async () => {
           effects.push("dm:" + user);
-          if (fail && user === a.discordSnowflake)
-            throw new Error("Synthetic DM failure");
         },
       }),
     },
@@ -455,41 +452,11 @@ test("event unlimited deadline legacy promotion retry returning member and repla
       0,
       "Missing and null role tokens acknowledged"
     );
-    check(
-      (
-        await db.eventSignup.findUniqueOrThrow({
-          where: { id: reserves[0].id },
-        })
-      ).promotionPending,
-      "Failed DM remains pending"
-    );
-    equal(
-      (
-        await db.eventSignup.findUniqueOrThrow({
-          where: { id: reserves[1].id },
-        })
-      ).promotionPending,
-      false,
-      "Successful legacy promotion acknowledged"
-    );
-    fail = false;
     await syncEventDiscord(client, guild);
     equal(
-      await db.eventSignup.count({
-        where: { eventId: event.id, promotionPending: true },
-      }),
+      effects.filter((e) => e.startsWith("dm:")).length,
       0,
-      "Promotion retry acknowledged"
-    );
-    equal(
-      effects.filter((e) => e === "dm:" + a.discordSnowflake).length,
-      2,
-      "Only failed notification retried"
-    );
-    equal(
-      effects.filter((e) => e === "dm:" + b.discordSnowflake).length,
-      1,
-      "Successful notification not repeated"
+      "Legacy pending notifications are never delivered or retried"
     );
     await syncReturningEventMember(client, guild, b.discordSnowflake);
     equal(

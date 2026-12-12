@@ -122,16 +122,16 @@ test("closed event withdrawal promotes FIFO reserves; finishing retains history 
     "later reserve retains queue position"
   );
   assert(
-    rows[2].roleSyncPending && rows[2].promotionPending,
-    "promotion side effects persisted"
+    rows[2].roleSyncPending && !rows[2].promotionPending,
+    "promotion queues only role work"
   );
   assert(typeof rows[0].roleSyncToken === "string", "withdrawal queues a versioned role operation");
-  assert(typeof rows[2].roleSyncToken === "string" && typeof rows[2].promotionToken === "string", "promotion queues independent versions");
+  assert(typeof rows[2].roleSyncToken === "string" && !rows[2].promotionToken, "promotion queues a role version only");
   const promotedVersion = rows[2].roleSyncToken;
   conflict = true;
   await service.finish("guild", "event");
   assertEqual(conflictsRetried, 1, "Finishing retries a rolled-back write conflict");
-  assert(rows[2].roleSyncToken !== promotedVersion && !rows[2].promotionPending, "finish replaces in-flight role work and cancels promotions");
+  assert(rows[2].roleSyncToken !== promotedVersion && !rows[2].promotionPending, "finish replaces in-flight role work and leaves notifications disabled");
   assertEqual(rows.length, 3, "finishing preserves historical submissions");
   assert(
     rows.every((r) => r.roleSyncPending),

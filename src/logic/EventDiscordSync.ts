@@ -13,14 +13,13 @@ const started = new WeakSet<Client>();
 // Legacy pending records may have either a missing or explicit-null token.
 // Every new request replaces the token, independently of timestamp precision.
 function pendingVersion(
-  field: "roleSyncToken" | "promotionToken",
   token: string | null,
   updatedAt: Date
 ): Prisma.EventSignupWhereInput {
-  if (token != null) return { [field]: token };
+  if (token != null) return { roleSyncToken: token };
   return {
     updatedAt,
-    OR: [{ [field]: null }, { [field]: { isSet: false } }],
+    OR: [{ roleSyncToken: null }, { roleSyncToken: { isSet: false } }],
   };
 }
 
@@ -101,7 +100,7 @@ export async function syncEventDiscord(client: Client, guildId?: string) {
                 roleSyncPending: true,
                 OR: rows.map(({ id, updatedAt, roleSyncToken }) => ({
                   id,
-                  ...pendingVersion("roleSyncToken", roleSyncToken, updatedAt),
+                  ...pendingVersion(roleSyncToken, updatedAt),
                 })),
               },
               data: { roleSyncPending: false },
@@ -113,54 +112,7 @@ export async function syncEventDiscord(client: Client, guildId?: string) {
           }
         }
       }
-      const notifications = await prismaClient.eventSignup.findMany({
-        where: { event: { guildId: id }, promotionPending: true },
-        select: {
-          id: true,
-          discordUserId: true,
-          updatedAt: true,
-          promotionToken: true,
-        },
-      });
-      for (const signup of notifications) {
-        const version = pendingVersion(
-          "promotionToken", signup.promotionToken, signup.updatedAt
-        );
-        try {
-          const user = await client.users.fetch(signup.discordUserId);
-          // Fetching the Discord user may take time. Recheck the exact
-          // promotion and event before sending, not the original snapshot.
-          const current = await prismaClient.eventSignup.findFirst({
-            where: {
-              id: signup.id,
-              promotionPending: true,
-              ...version,
-              status: "CONFIRMED",
-              event: { guildId: id, state: { in: ["OPEN", "CLOSED"] } },
-            },
-            select: { event: { select: { title: true } } },
-          });
-          if (current) {
-            await user.send({
-              content: `You have been promoted from reserve to confirmed for ${current.event.title}. Use /sign view in the event sign-up channel to review your application.`,
-              allowedMentions: { parse: [] },
-            });
-          }
-        } catch (error) {
-          // Disabled DMs/unknown users are terminal; transient failures
-          // retain the pending notification for a later retry.
-          if (![50007, 10013].includes(discordCode(error) as number)) {
-            console.warn(`[events] Promotion notification pending guild=${id} signup=${signup.id}`);
-            continue;
-          }
-        }
-        // A successful DM followed by an ambiguous DB failure may still
-        // duplicate delivery; Discord and MongoDB cannot commit atomically.
-        await prismaClient.eventSignup.updateMany({
-          where: { id: signup.id, promotionPending: true, ...version },
-          data: { promotionPending: false, promotionNotifiedAt: new Date() },
-        });
-      }
+
     } catch {
       console.warn(`[events] Reconciliation pending guild=${id}`);
     } finally {
