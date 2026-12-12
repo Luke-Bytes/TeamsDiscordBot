@@ -63,7 +63,7 @@ Saved correction: `LastGameTeamCorrection.loadTeamCorrection` → `commitTeamCor
 
 ## Validation
 
-Registered scopes: `recovery`, `game-lifecycle`, plus `event-game` / `event-drafting` for ownership changes. Check `tests/run.ts` and `tests/test-scopes.js`.
+Use `npm run tests:focused -- recovery` and `scope: game-lifecycle`; broaden to `scope: event-game` / `scope: event-drafting` for ownership changes. Check `tests/run.ts` and `tests/test-scopes.js`.
 
 - `tests/critical/discordGameRecovery.test.ts`: parser rejection, feed identification, reattachment/update; `activeGameRecovery.test.ts`, `activeGameRecoveryProcesses.test.ts`: snapshot/store/coordinator; `matchPersistenceAtomic.test.ts`, `recoveryAndDiscordIntegrity.test.ts`, `fixGame.test.ts`, `lifecycleMutationRaces.test.ts`.
 - `tests/lifecycle-feed-review-temporary-20261127.ts` is registered under game-lifecycle: independent updates, changed embeds and overlapping generations. `tests/critical/lastGameTeamCorrection.test.ts` is also game-lifecycle, not recovery. `tests/cases/eventPickingOwnership.test.ts` covers shared ownership.

@@ -430,15 +430,47 @@ test("event team manual confirmation and preflight report category, guild, capac
     role.position = 101;
     check = await sync.preflight(f.client, f.guildId, "event");
     assert(
-      check.failures.some((issue) => issue.code === "UNSAFE_ROLE"),
-      "role hierarchy checked"
+      check.failures.some(
+        (issue) =>
+          issue.code === "UNSAFE_ROLE" && issue.message.includes("highest role")
+      ),
+      "role hierarchy checked and diagnosed"
     );
     role.position = 1;
     role.permissions.add(P.Administrator);
     const unsafe = await sync.sync(f.client, f.guildId, "event");
     assert(
+      unsafe.failures.some(
+        (issue) =>
+          issue.code === "UNSAFE_ROLE" &&
+          issue.message.includes("server-wide permissions")
+      ),
+      "server permissions diagnosed"
+    );
+    assert(
       !unsafe.complete && hasRole(f, "a", role.id),
       "unsafe role reported without automatic removal"
+    );
+    role.permissions.remove(P.Administrator);
+    const unrelated = f.addChannel(
+      "unrelated-room",
+      ChannelType.GuildText,
+      null
+    );
+    unrelated.permissionOverwrites.cache.set(role.id, {
+      id: role.id,
+      type: OverwriteType.Role,
+      allow: new PermissionsBitField(P.ViewChannel),
+      deny: new PermissionsBitField(),
+    });
+    check = await sync.preflight(f.client, f.guildId, "event");
+    assert(
+      check.failures.some(
+        (issue) =>
+          issue.code === "UNSAFE_ROLE" &&
+          issue.message.includes("1 unrelated channel")
+      ),
+      "unrelated channel override diagnosed without weakening the guard"
     );
   });
 });

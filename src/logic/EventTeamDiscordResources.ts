@@ -222,16 +222,27 @@ export function reservedResource(id: string) {
   );
 }
 
+export function roleSafetyProblems(ctx: GuildResources, role: Role): string[] {
+  const problems: string[] = [];
+  if (role.guild.id !== ctx.guild.id)
+    problems.push("Role belongs to another server.");
+  if (role.id === ctx.guild.id || reservedResource(role.id))
+    problems.push("Role is reserved for another purpose.");
+  if (role.managed)
+    problems.push("Role is managed by Discord or an integration.");
+  if (role.permissions.bitfield !== 0n)
+    problems.push(
+      "Role has server-wide permissions enabled; team roles must have none."
+    );
+  if (ctx.bot.roles.highest.comparePositionTo(role) <= 0)
+    problems.push("Role is at or above the bot's highest role.");
+  if (!ctx.bot.permissions.has(P.ManageRoles))
+    problems.push("Bot lacks Manage Roles.");
+  return problems;
+}
+
 export function safeRole(ctx: GuildResources, role: Role) {
-  return (
-    role.guild.id === ctx.guild.id &&
-    role.id !== ctx.guild.id &&
-    !reservedResource(role.id) &&
-    !role.managed &&
-    role.permissions.bitfield === 0n &&
-    ctx.bot.roles.highest.comparePositionTo(role) > 0 &&
-    ctx.bot.permissions.has(P.ManageRoles)
-  );
+  return roleSafetyProblems(ctx, role).length === 0;
 }
 
 export function channelType(resource: "text" | "voice") {

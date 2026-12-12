@@ -25,6 +25,14 @@ Without explicit paths, changed-file commands combine the staged and unstaged Gi
 
 `npm run format` and `npm run lint:fix` remain explicit repository-wide mutating commands. `tests:fast` remains a legacy alias for the full offline suite and warns about the more precise `tests:focused` interface.
 
+## Agent navigation
+
+Run `node tooling/validation/navigation.cjs` and `node --test tooling/validation/navigation.test.cjs` after changes to the router, specialist guides or checker. CI runs these independently of the existing tooling tests; no bot imports, build, database or network access is required.
+
+The checker validates local inline Markdown link destinations and reference definitions, exact repository-relative file paths in inline code (optionally followed by `#symbol`), literal focused-test invocations, `scope: <name>` markers and the explicit scope tables. Every Markdown guide directly under `docs/navigation/` must be linked from the router. The command table's plain `/name` rows must match the statically registered handler imports and command names. Group rows such as `/event (team)` are not separate commands. The checker uses the real scope registry; it does not execute test modules or prove that a named test is selected.
+
+Use the checked formats when adding references. Relative path shorthand, heading fragments, free-text symbols, arbitrary Markdown constructs, subcommands, contexts, and behavioural claims require targeted source review. If the static command registry/builder shape changes, update the checker and its tests rather than bypassing coverage. A successful check is not proof that all guidance is accurate.
+
 ## Cache and builds
 
 Incremental TypeScript uses native compiler build info under the existing ignored `node_modules/.cache/teams-validation` directory. The cache namespace includes the TypeScript config, package manifests, lockfile, installed npm lockfile (if present) and Prisma schema. TypeScript itself tracks source/declaration dependencies and compiler options. As before, typecheck uses the installed generated Prisma client; run generation after schema changes.

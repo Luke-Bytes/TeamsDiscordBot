@@ -7,6 +7,7 @@ import {
   requiredPermissions,
   reservedResource,
   resourceFields,
+  roleSafetyProblems,
   safeRole,
   teamResources,
   type GuildResources,
@@ -62,12 +63,12 @@ export function ownedIds(teams: DiscordTeam[]) {
 export function safeOwnership(id: string, owned: Map<string, number>) {
   return !reservedResource(id) && owned.get(id) === 1;
 }
-function roleHasUnrelatedOverwrite(
+function unrelatedRoleOverwrites(
   ctx: GuildResources,
   team: DiscordTeam,
   id: string
 ) {
-  return [...ctx.channels.values()].some(
+  return [...ctx.channels.values()].filter(
     (channel) =>
       channel.id !== team.discordTextChannelId &&
       channel.id !== team.discordVoiceChannelId &&
@@ -101,7 +102,7 @@ export function validRole(
   return (
     safeOwnership(role.id, owned) &&
     safeRole(ctx, role) &&
-    !roleHasUnrelatedOverwrite(ctx, team, role.id)
+    unrelatedRoleOverwrites(ctx, team, role.id).length === 0
   );
 }
 export function validChannel(
@@ -120,7 +121,8 @@ export function validChannel(
 export function evaluateEventTeamPreflight(
   ctx: GuildResources,
   teams: DiscordTeam[],
-  allTeams = teams
+  allTeams = teams,
+  logRoleDiagnostics = false
 ): EventTeamPreflight {
   const failures: EventTeamSyncFailure[] = [];
   const owned = ownedIds(allTeams);
@@ -184,15 +186,31 @@ export function evaluateEventTeamPreflight(
     }
     const role = team.discordRoleId && ctx.roles.get(team.discordRoleId);
     if (!role) requiredRoles++;
-    else if (!validRole(ctx, team, role, owned))
-      failures.push(
-        failure(
-          "UNSAFE_ROLE",
-          "Owned role is reserved, duplicated, elevated, managed, granted unrelated channel permissions or above the bot.",
-          team,
-          "role"
-        )
-      );
+    else if (!validRole(ctx, team, role, owned)) {
+      const problems = roleSafetyProblems(ctx, role);
+      if (owned.get(role.id) !== 1)
+        problems.push("Role ownership is duplicated or missing.");
+      const unrelated = unrelatedRoleOverwrites(ctx, team, role.id);
+      if (unrelated.length)
+        problems.push(
+          `Role has permission overrides in ${unrelated.length} unrelated channel(s). See bot logs after /event team sync.`
+        );
+      if (logRoleDiagnostics)
+        console.warn(
+          `event=event.team.role_unsafe ${JSON.stringify({
+            teamId: team.id,
+            roleId: role.id,
+            roleName: role.name,
+            problems,
+            serverPermissions: role.permissions.toArray(),
+            unrelatedChannels: unrelated.map((channel) => ({
+              id: channel.id,
+              name: channel.name,
+            })),
+          })}`
+        );
+      failures.push(failure("UNSAFE_ROLE", problems.join(" "), team, "role"));
+    }
     for (const resource of ["text", "voice"] as const) {
       const id = team[resourceFields[resource]];
       const channel = id && ctx.channels.get(id);

@@ -60,7 +60,7 @@ Reuse `src/util/TeamRoleSync.ts` (`syncTeamRole`), `src/util/DiscordUtil.ts`, an
 
 ## Validation routing
 
-Use registered `announcements` and `game-lifecycle` scopes via `npm run tests:focused -- <scope>`. Inspect `tests/test-scopes.js` and `tests/run.ts` for coverage; not all relevant tests are in those scopes.
+Use `npm run tests:focused -- announcements` and `npm run tests:focused -- game-lifecycle`. Inspect `tests/test-scopes.js` and `tests/run.ts` for coverage; not all relevant tests are in those scopes.
 
 - Announcement: `tests/cases/announcementPreflight.test.ts`, `announcementModifiers.test.ts`, `gameRequestCommand.test.ts`, `mapVoteTiming.test.ts`; critical `schedulerCancelCritical.test.ts`.
 - Teams/registration: `tests/critical/teamGenerationFlows.test.ts`, `teamGenerationConcurrency.test.ts`, `lateSignupDraft.test.ts`, `eloBalanceTeams.test.ts`, `captainNominateCritical.test.ts`, `classBanModes.test.ts`, `teamPlanCapture.test.ts`; `tests/cases/snakeDraftTeams.test.ts`, `captainPlanDM.test.ts`, `needCommand.test.ts` (registered full suite, not selected by game-lifecycle).

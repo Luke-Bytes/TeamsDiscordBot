@@ -62,3 +62,10 @@ jobs:
       - name: Test validation and performance tooling
         if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
         run: npm run tests:tooling
+
+      - name: Check agent navigation and test checker
+        if: ${{ !cancelled() && steps.prepare.outcome == 'success' }}
+        run: |
+          node --test tooling/validation/navigation.test.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tooling/validation/navigation.cjs

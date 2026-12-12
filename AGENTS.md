@@ -1,7 +1,7 @@
 # TeamsDiscordBot — agent instructions
 
 Node.js 18+, strict TypeScript, Discord.js v14, esbuild, Prisma/MongoDB.
-Entry: `src/main.ts` → `src/TeamsBot.ts`. Start with [agent navigation](docs/agent-navigation.md) for the affected subsystem; source, schema and tests are authoritative.
+Entry: `src/main.ts` → `src/TeamsBot.ts`. Read the [central agent router](docs/agent-navigation.md), then only the relevant specialist guide or sections. Use its exact paths and symbols for targeted inspection; source, schema and tests are authoritative.
 
 ## Mandatory safeguards
 
@@ -69,4 +69,4 @@ Inspect `package.json` and the runner's supported scopes before using an interfa
 - Use `DiscordUtil.replyWithMessage` / `withResponse` instead of deprecated reply-option `fetchReply`; use `MessageFlags.Ephemeral` instead of deprecated reply-option `ephemeral`. Keep cleanup idempotent and distinguish expected Discord failures from unexpected ones.
 - Prefer explicit types, small single-purpose functions, existing naming and formatting; constrain any unavoidable `any`. Follow configured import/lint rules, remove unused values or use the configured underscore convention, and explain deliberately ignored errors.
 - Use the offline mocks in `tests/framework` (including FakeGuild and interaction factories). Add tests to the correct runner entry/scope; a test file that never runs is not coverage.
-- For user-facing behaviour consult `README.md`, `WIKI.md` and relevant subsystem docs, but verify against code. Keep the navigation guide current when moving entry points or changing test scopes.
+- For user-facing behaviour consult `README.md`, `WIKI.md` and relevant subsystem docs, but verify against code. Update affected navigation routes when implementation locations, command routing, state ownership, test scopes or important contracts change; run the offline navigation checker.
