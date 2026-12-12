@@ -40,19 +40,19 @@ const marker = (g: EventGame, d: EventGameDelivery) =>
 const sideName = (s: EventGame["sides"][number]) =>
   s.label + (s.colour ? " (" + s.colour + ")" : "");
 export function gameAnnouncement(g: EventGame, d: EventGameDelivery) {
-  const own = g.sides.find((s) => s.teams.some((t) => t.teamId === d.teamId))!;
+  const own = g.sides.find((s) => s.teams.some((t) => t.teamId === d.teamId));
   const lines = g.sides.map((s) => {
     const line =
       sideName(s) + ": " + s.teams.map((t) => escapeText(t.name)).join(" + ");
-    return s.id === own.id ? "**" + line + " — YOUR SIDE**" : line;
+    return s.id === own?.id ? "**" + line + " — YOUR SIDE**" : line;
   });
   const allies =
-    own.teams
+    own?.teams
       .filter((t) => t.teamId !== d.teamId)
       .map((t) => escapeText(t.name))
       .join(", ") || "None";
   const opponents = g.sides
-    .filter((s) => s.id !== own.id)
+    .filter((s) => own && s.id !== own.id)
     .flatMap((s) => s.teams.map((t) => escapeText(t.name)))
     .join(", ");
   const details = [
@@ -80,27 +80,29 @@ export function gameAnnouncement(g: EventGame, d: EventGameDelivery) {
     "Match status: " + g.status,
   ];
   const embed = new EmbedBuilder()
-    .setTitle(g.type + " • Game #" + g.number + " — " + escapeText(g.title))
+    .setTitle(g.type + " • Game #" + g.number + (g.title ? " — " + escapeText(g.title) : ""))
     .setFooter({ text: marker(g, d) });
   const description = [
     ...details,
-    ...lines,
-    "**Allies:** " + allies,
-    "**Opponents:** " + opponents,
+    ...(!g.sides.length
+      ? ["**Teams:** To be decided after availability is checked."]
+      : own
+        ? [...lines, "**Allies:** " + allies, "**Opponents:** " + opponents]
+        : ["**Your team is not currently selected to play.**", ...lines]),
   ].join("\n");
   if (description.length <= 4096) return embed.setDescription(description);
   embed.setDescription(
     [
       ...details,
-      "Your team is on " +
-        sideName(own) +
-        ". All other teams on your side are allies; the remaining sides are opponents.",
+      own
+        ? "Your team is on " + sideName(own) + ". All other teams on your side are allies; the remaining sides are opponents."
+        : g.sides.length ? "Your team is not currently selected to play." : "Teams to be decided.",
     ].join("\n")
   );
   for (const s of g.sides) {
     const heading =
       sideName(s) +
-      (s.id === own.id ? " — YOUR SIDE / ALLIES" : " — OPPONENTS");
+      (s.id === own?.id ? " — YOUR SIDE / ALLIES" : own ? " — OPPONENTS" : "");
     let field = "";
     for (const t of s.teams) {
       const name = escapeText(t.name) + (t.teamId === d.teamId ? " (you)" : "");

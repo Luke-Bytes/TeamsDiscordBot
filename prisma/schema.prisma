@@ -262,6 +262,7 @@ model EventGame {
   map String
   settings String
   sides EventGameSide[]
+  invitedTeams EventGameTeamSnapshot[]
   teamIds String[]
   playersNeeded Int?
   sidePlayersNeeded Int?

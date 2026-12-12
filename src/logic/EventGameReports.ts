@@ -5,6 +5,7 @@ import type {
 } from "@prisma/client";
 import {
   competitive,
+  invitedGameTeams,
   matchFormat,
   readiness,
   uniquePlayers,
@@ -26,8 +27,7 @@ export function gameHeadline(g: EventGame) {
     " • " +
     g.type +
     " • " +
-    safe(g.title) +
-    " • " +
+    (g.title ? safe(g.title) + " • " : "") +
     g.status +
     " • " +
     matchFormat(g.sides) +
@@ -42,12 +42,17 @@ export function availabilityReport(
   if (g.availabilityStatus === "CANCELLED") return "Availability cancelled.";
   if (!rows.length) return "Availability not yet retrieved.";
   const lines = ["Availability: " + g.availabilityStatus];
-  for (const s of g.sides) {
+  const selected = new Set(g.sides.flatMap((s) => s.teams.map((t) => t.teamId)));
+  const sections = [
+    ...g.sides,
+    ...invitedGameTeams(g).filter((t) => !selected.has(t.teamId)).map((t) => ({ id: "", label: "", colour: null, teams: [t] })),
+  ];
+  for (const s of sections) {
     const teamRows = s.teams
       .map((t) => rows.find((r) => r.teamId === t.teamId))
       .filter((r): r is EventGameAvailability => !!r);
-    const summary = readiness(g, teamRows);
-    lines.push(
+    const summary = readiness(s.id ? g : { ...g, sidePlayersNeeded: null }, teamRows);
+    if (s.id) lines.push(
       "**" +
         sideLabel(s) +
         " — " +
@@ -62,10 +67,12 @@ export function availabilityReport(
       const r = rows.find((r) => r.teamId === t.teamId);
       lines.push(
         safe(t.name) +
+          (!s.id && g.sides.length ? " (not selected)" : "") +
           ": " +
           (!r?.verified ? "unknown" : r.available.length) +
           "/" +
-          (r?.eligible.length ?? "unknown")
+          (r?.eligible.length ?? "unknown") +
+          (!s.id && summary.readiness ? " • " + summary.readiness : "")
       );
       if (r) {
         const available = new Set(r.available.map((p) => p.signupId));
@@ -111,7 +118,7 @@ export function gameHistorySummary(g: EventGame) {
           (s) =>
             sideLabel(s) + ": " + s.teams.map((t) => safe(t.name)).join(" + ")
         )
-        .join(" | "),
+        .join(" | ") + (g.sides.length ? "" : "To be decided"),
     "Settings: " + safe(g.settings || "None"),
     "Result: " +
       (g.result
@@ -150,7 +157,7 @@ export function gameView(g: EventGame, rows = g.availability) {
           (s) =>
             sideLabel(s) + ": " + s.teams.map((t) => safe(t.name)).join(" + ")
         )
-        .join(" | "),
+        .join(" | ") + (g.sides.length ? "" : "To be decided"),
     "Targets: team " +
       (g.playersNeeded ?? "none") +
       ", side " +
@@ -160,7 +167,7 @@ export function gameView(g: EventGame, rows = g.availability) {
         .map(
           (d) =>
             safe(
-              g.sides.flatMap((s) => s.teams).find((t) => t.teamId === d.teamId)
+              invitedGameTeams(g).find((t) => t.teamId === d.teamId)
                 ?.name ?? d.teamId
             ) +
             ": " +
@@ -415,23 +422,21 @@ export function gameCsv(games: EventGame[]) {
           a?.verified,
           g.recordedTeamIds.includes(t.teamId),
         ]);
-        if (a)
-          for (const p of a.eligible)
-            availability.push([
-              g.id,
-              g.number,
-              s.id,
-              t.teamId,
-              p.signupId,
-              p.discordUserId,
-              p.minecraftUUID,
-              p.minecraftUsername,
-              a.verified,
-              a.verified
-                ? a.available.some((x) => x.signupId === p.signupId)
-                : null,
-            ]);
       }
+    for (const a of g.availability)
+      for (const p of a.eligible)
+        availability.push([
+          g.id,
+          g.number,
+          p.sideId,
+          a.teamId,
+          p.signupId,
+          p.discordUserId,
+          p.minecraftUUID,
+          p.minecraftUsername,
+          a.verified,
+          a.verified ? a.available.some((x) => x.signupId === p.signupId) : null,
+        ]);
     for (const p of g.participants)
       participants.push([
         g.id,

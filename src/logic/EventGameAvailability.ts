@@ -12,14 +12,15 @@ async function eligibility(
   db: Pick<EventTransaction, "eventSignup" | "eventTeamMembership">,
   g: EventGame
 ): Promise<EventGameAvailability[]> {
+  const invitedIds = g.deliveries.map((d) => d.teamId);
   const [roster, memberships] = await Promise.all([
     db.eventSignup.findMany({ where: { eventId: g.eventId } }),
     db.eventTeamMembership.findMany({
-      where: { eventId: g.eventId, teamId: { in: g.teamIds } },
+      where: { eventId: g.eventId, teamId: { in: invitedIds } },
     }),
   ]);
-  const players = eligiblePlayers(g.sides, roster, memberships);
-  return g.teamIds.map((teamId) => ({
+  const players = eligiblePlayers(g.sides, roster, memberships, invitedIds);
+  return invitedIds.map((teamId) => ({
     teamId,
     verified: false,
     eligible: players.filter((p) => p.teamId === teamId),

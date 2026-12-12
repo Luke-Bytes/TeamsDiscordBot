@@ -17,7 +17,7 @@ import {
   resolveParticipants,
   competitive,
 } from "../../src/logic/EventGameRules";
-import { gameStatistics, gameCsv } from "../../src/logic/EventGameReports";
+import { gameStatistics, gameCsv, availabilityReport } from "../../src/logic/EventGameReports";
 import {
   gameAnnouncement,
   reactionUsers,
@@ -73,6 +73,7 @@ function fixture(overrides: Partial<EventGame> = {}): EventGame {
     map: "Coastal",
     settings: "Double",
     sides,
+    invitedTeams: [],
     teamIds: sides.flatMap((s) => s.teams.map((t) => t.teamId)),
     playersNeeded: null,
     sidePlayersNeeded: null,
@@ -464,8 +465,9 @@ test("event game command and announcement presentation include required classifi
     "Required classification"
   );
   assert(
-    announce.options.find((o: any) => o.name === "sides").required,
-    "Explicit sides"
+    !announce.options.find((o: any) => o.name === "sides").required &&
+      !announce.options.find((o: any) => o.name === "title").required,
+    "Sides and title optional"
   );
   const g = fixture({
     type: "PRACTICE",
@@ -489,6 +491,18 @@ test("event game command and announcement presentation include required classifi
       embed.description?.includes("✅"),
     "Alliance and checkmark instructions"
   );
+  const invitedTeams = sides.flatMap((s) => s.teams);
+  const pending = fixture({ title: "", sides: [], teamIds: [], invitedTeams, status: "SCHEDULED", availabilityStatus: "OPEN", result: null });
+  const invitation = gameAnnouncement(pending, delivery).toJSON();
+  assertEqual(invitation.title, "OFFICIAL • Game #1", "No empty title separator");
+  assert(invitation.description?.includes("To be decided") && invitation.description?.includes("✅"), "Availability-first invite");
+  const p = player("invite", "id0", "");
+  const rows = [{ teamId: "id0", verified: true, eligible: [p], available: [p] }];
+  assert(availabilityReport(pending, rows).includes("eggs: 1/1"), "Invited team report");
+  const selected = fixture({ invitedTeams, sides: parseGameSides("wized|banting", teams), teamIds: ["id1", "id3"], availability: rows });
+  assert(gameAnnouncement(selected, delivery).toJSON().description?.includes("not currently selected"), "Excluded team receives clear update");
+  assert(availabilityReport(selected, rows).includes("eggs (not selected): 1/1"), "Unselected team availability retained");
+  assert(gameCsv([selected])["availability.csv"].includes("IGNinvite"), "Unselected availability exported");
 });
 test("event-game routes organiser commands and autocomplete independently of Friendly War recovery", async () => {
   const handler = new CommandHandler();

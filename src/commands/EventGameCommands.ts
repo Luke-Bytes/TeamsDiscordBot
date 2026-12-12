@@ -14,6 +14,7 @@ import { eventGameService } from "../logic/EventGameService";
 import { EventRequestError } from "../logic/EventRequestError";
 import {
   gameType,
+  invitedGameTeams,
   matchFormat,
   resolveGameTeam,
 } from "../logic/EventGameRules";
@@ -141,22 +142,6 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
     typeOption(s, true)
       .addStringOption((o) =>
         o
-          .setName("title")
-          .setDescription("Game title")
-          .setMaxLength(150)
-          .setRequired(true)
-      )
-      .addStringOption((o) =>
-        o
-          .setName("sides")
-          .setDescription(
-            "Use + for allies and | for opponents, e.g. red=eggs+meramii|blue=wized"
-          )
-          .setMaxLength(1800)
-          .setRequired(true)
-      )
-      .addStringOption((o) =>
-        o
           .setName("time")
           .setDescription("Scheduled ISO date/time with timezone")
           .setRequired(true)
@@ -167,6 +152,12 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
           .setDescription("Map name")
           .setMaxLength(100)
           .setRequired(true)
+      )
+      .addStringOption((o) =>
+        o.setName("title").setDescription("Optional title, e.g. Quarter final").setMaxLength(150)
+      )
+      .addStringOption((o) =>
+        o.setName("sides").setDescription("Optional: + allies, | opponents; omit to invite all teams").setMaxLength(1800)
       )
       .addStringOption((o) =>
         o
@@ -188,6 +179,11 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
           .setMinValue(1)
           .setMaxValue(1000)
       )
+  );
+  sub("sides", "Select playing sides after checking availability", (s) =>
+    gameOption(s).addStringOption((o) =>
+      o.setName("sides").setDescription("Use + for allies and | for opponents, e.g. red=eggs|blue=wized").setMaxLength(1800).setRequired(true)
+    )
   );
   sub(
     "publish",
@@ -487,9 +483,9 @@ export async function executeEventGame(
   if (action === "announce") {
     const g = await eventGameService.schedule(guildId, id, actor, {
       requestId: i.id,
-      title: o.getString("title", true),
+      title: o.getString("title") ?? "",
       type: o.getString("type", true),
-      sides: o.getString("sides", true),
+      sides: o.getString("sides") ?? "",
       scheduledAt: parseDate(o.getString("time", true))!,
       map: o.getString("map", true),
       settings: o.getString("settings") ?? "",
@@ -542,9 +538,7 @@ export async function executeEventGame(
   const teamId = (name: string) =>
     resolveGameTeam(
       name,
-      g.sides.flatMap((s) =>
-        s.teams.map((t) => ({ id: t.teamId, name: t.name }))
-      )
+      invitedGameTeams(g).map((t) => ({ id: t.teamId, name: t.name }))
     ).id;
   const refresh = async (updated: typeof g, text?: string) => {
     const failures = await refreshEventGameMessages(guild, updated);
@@ -558,6 +552,8 @@ export async function executeEventGame(
     );
   };
   switch (action) {
+    case "sides":
+      return refresh(await eventGameService.setSides(guildId, id, number, actor, o.getString("sides", true)));
     case "publish":
       return gameView(await publishEventGame(guild, g));
     case "recover":

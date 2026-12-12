@@ -61,6 +61,37 @@ function input(requestId: string, sides: string, type = "OFFICIAL") {
     settings: "Double",
   };
 }
+eventTeamTest("availability-first match invites all teams and selects sides later", async () => {
+  const { event, teams, guild } = await setup("availability-first");
+  const gid = event.guildId, id = event.id;
+  const pending = await games.schedule(gid, id, actor, { ...input("availability-first", ""), title: "" });
+  equal(pending.sides.length, 0, "No fabricated sides");
+  equal(pending.teamIds.length, 0, "No playing teams yet");
+  equal(pending.deliveries.length, 4, "Every active team invited");
+  equal(pending.invitedTeams.length, 4, "Invitation snapshots persisted");
+  await rejects(games.start(gid, id, pending.number, actor), /Select playing sides/);
+  await rejects(games.result(gid, id, pending.number, actor, { outcome: "DRAW" }), /Select playing sides/);
+  const closed = await closeAvailability(guild, pending, actor, true);
+  equal(closed.availability.length, 4, "Every invited team retained when closed");
+  const selected = await games.setSides(gid, id, pending.number, actor, "red=Eggs|blue=Wized");
+  equal(selected.teamIds, [teams[0].id, teams[1].id], "Only actual playing teams");
+  equal(selected.deliveries.length, 4, "Original delivery history retained");
+  equal(selected.availability.length, 4, "Original availability retained");
+  await games.start(gid, id, selected.number, actor);
+  await rejects(games.setSides(gid, id, selected.number, actor, "Eggs|Meramii"), /before the game starts/);
+  const result = await games.result(gid, id, selected.number, actor, { outcome: "WIN", winner: "red" });
+  equal(gameStatistics([result]).teams.length, 2, "Invited non-playing teams excluded from stats");
+  const legacy = await games.schedule(gid, id, actor, input("legacy-no-invited", "Eggs|Wized"));
+  await db.$runCommandRaw({
+    update: "EventGame",
+    updates: [{ q: { _id: legacy.id }, u: { $unset: { invitedTeams: "" } } }],
+  });
+  const reread = await games.get(gid, id, legacy.number);
+  equal(reread.sides.length, 2, "Legacy games remain readable without invitedTeams");
+  const legacySelected = await games.setSides(gid, id, legacy.number, actor, "red=Eggs|blue=Wized");
+  equal(legacySelected.invitedTeams.length, 2, "Legacy invite set inferred from original sides");
+});
+
 eventTeamTest(
   "standalone game persists alliances snapshots idempotent results and isolated event history",
   async () => {

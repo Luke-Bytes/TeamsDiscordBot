@@ -94,7 +94,12 @@ export function parseGameSides(
   });
 }
 
+export function invitedGameTeams(game: Pick<EventGame, "invitedTeams" | "sides">) {
+  return game.invitedTeams?.length ? game.invitedTeams : game.sides.flatMap((s) => s.teams);
+}
+
 export function matchFormat(sides: EventGameSide[]) {
+  if (!sides.length) return "TBD";
   return sides
     .map((s) => s.teams.length)
     .sort((a, b) => b - a)
@@ -214,7 +219,8 @@ export function snapshotPlayer(
 export function eligiblePlayers(
   sides: EventGameSide[],
   roster: EventSignup[],
-  memberships: EventTeamMembership[]
+  memberships: EventTeamMembership[],
+  invitedTeamIds: string[] = []
 ) {
   const bySignup = new Map(
     roster.filter((r) => r.status === "CONFIRMED").map((r) => [r.id, r])
@@ -225,8 +231,8 @@ export function eligiblePlayers(
   return memberships.flatMap((m) => {
     const row = bySignup.get(m.signupId),
       side = teamSides.get(m.teamId);
-    return row && side && m.kind !== "NON_PLAYING_CAPTAIN"
-      ? [snapshotPlayer(row, m.teamId, side)]
+    return row && (side !== undefined || invitedTeamIds.includes(m.teamId)) && m.kind !== "NON_PLAYING_CAPTAIN"
+      ? [snapshotPlayer(row, m.teamId, side ?? "")]
       : [];
   });
 }
