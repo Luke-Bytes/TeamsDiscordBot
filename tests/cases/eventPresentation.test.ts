@@ -111,6 +111,37 @@ test("team roster and export formatting join stable signup IDs and preserve lega
   assert(eventTeamSummary({ teamsConfirmedAt: new Date() }, teams, "COMPLETED").includes("Confirmed"), "Historical team summary retained");
 });
 
+test("unassigned roster contains only confirmed signups without any team membership", () => {
+  const rows = [
+    { ...entry(1), id: "free" },
+    { ...entry(2), id: "player" },
+    { ...entry(3), id: "playing-captain" },
+    { ...entry(4), id: "non-playing-captain" },
+    { ...entry(5, "RESERVE"), id: "reserve" },
+    { ...entry(6, "WITHDRAWN"), id: "withdrawn" },
+  ];
+  const teams = [{
+    name: "Blue",
+    memberships: [
+      { signupId: "player", kind: "PLAYER" as const },
+      { signupId: "playing-captain", kind: "PLAYING_CAPTAIN" as const },
+      { signupId: "non-playing-captain", kind: "NON_PLAYING_CAPTAIN" as const },
+    ],
+  }];
+  assertEqual(
+    eventRosterText(rows, teams, true),
+    "**Confirmed players without a team (1)**\n1. Player1 — <@1>",
+    "Only the confirmed unassigned player is shown"
+  );
+  assertEqual(
+    eventRosterText(rows.slice(1), teams, true),
+    "**Confirmed players without a team (0)**\nNo confirmed players without a team.",
+    "Empty filtered roster is explicit"
+  );
+  assert(eventRosterText(rows, [], true).includes("without a team (4)"), "No teams means every confirmed signup is unassigned");
+  assertEqual(eventRosterText(rows, teams, false), eventRosterText(rows, teams), "False retains the full roster");
+});
+
 test("event team list uses compact captain-first fields with playing counts", () => {
   const rows = [
     { id: "a", minecraftUsername: "DantePeulis" },

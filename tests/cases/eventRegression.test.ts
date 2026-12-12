@@ -193,7 +193,7 @@ test("organiser event views and continuation pages are channel-visible", async (
   const oldAuth = PermissionsUtil.isUserAuthorised;
   const answer = "A".repeat(2000);
   const command = new EventCommand();
-  const run = async (action: string, page = 1) => {
+  const run = async (action: string, page = 1, unassigned: boolean | null = null) => {
     const calls: { method: string; payload: any }[] = [];
     const interaction = {
       guildId: "guild",
@@ -203,6 +203,7 @@ test("organiser event views and continuation pages are channel-visible", async (
         getSubcommandGroup: () => null,
         getString: () => null,
         getInteger: (name: string) => (name === "page" ? page : null),
+        getBoolean: (name: string) => name === "unassigned" ? unassigned : null,
         getUser: () => ({ id: "user" }),
       },
       deferReply: async (payload: any) => calls.push({ method: "defer", payload }),
@@ -247,6 +248,11 @@ test("organiser event views and continuation pages are channel-visible", async (
         );
       }
     }
+
+    const filtered = await run("roster", 1, true);
+    assertEqual(filtered[1].payload.content, "**Confirmed players without a team (1)**\n1. Player — <@user>", "Roster filter reaches the formatter");
+    assertEqual(filtered[1].payload.allowedMentions.parse.length, 0, "Filtered roster does not ping players");
+    assertEqual((await run("roster", 1, false))[1].payload.content, "Player — CONFIRMED (user)", "Explicit false preserves full roster");
 
     const error = await run("responses", 2);
     assert(!error[0].payload.flags, "Error acknowledgement is public");

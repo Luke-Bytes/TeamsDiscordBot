@@ -50,8 +50,22 @@ export function eventTeamAssignmentText(
 
 type TeamList = Parameters<typeof eventTeamAssignments>[0];
 
-export function eventRosterText(rows: EventSignup[], teams: TeamList): string {
+export function eventRosterText(
+  rows: EventSignup[],
+  teams: TeamList,
+  unassignedOnly = false
+): string {
   const assignments = eventTeamAssignments(teams);
+  if (unassignedOnly) {
+    const unassigned = rows.filter(
+      (row) => row.status === "CONFIRMED" && !assignments.has(row.id)
+    );
+    const heading = `**Confirmed players without a team (${unassigned.length})**`;
+    const names = unassigned
+      .map((row, index) => `${index + 1}. ${eventDisplay(row.minecraftUsername)} — <@${row.discordUserId}>`)
+      .join("\n");
+    return `${heading}\n${names || "No confirmed players without a team."}`;
+  }
   return (
     rows
       .map((row) => {

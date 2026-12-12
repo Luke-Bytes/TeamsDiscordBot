@@ -142,6 +142,12 @@ export default class EventCommand implements Command {
     ]) {
       this.data.addSubcommand((sub) => {
         sub.setName(name).setDescription(`${name} an event`);
+        if (name === "roster")
+          sub.addBooleanOption((o) =>
+            o
+              .setName("unassigned")
+              .setDescription("Only confirmed players without a team")
+          );
         if (name === "response")
           sub.addUserOption((o) =>
             o
@@ -515,7 +521,11 @@ export default class EventCommand implements Command {
       if (action === "roster") {
         await this.respond(
           i,
-          eventRosterText(rows, await eventTeamService.list(guildId, event.id))
+          eventRosterText(
+            rows,
+            await eventTeamService.list(guildId, event.id),
+            i.options.getBoolean("unassigned") ?? false
+          )
         );
         return;
       }
