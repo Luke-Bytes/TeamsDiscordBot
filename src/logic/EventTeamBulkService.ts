@@ -82,10 +82,13 @@ export function planBulkTeam(
   for (const token of parseBulkPlayers(input.players)) {
     const mention = /^<@!?(\d{17,20})>$/.exec(token);
     const id = mention?.[1] ?? (/^\d{17,20}$/.test(token) ? token : null);
+    const signupId = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(token);
     const matches = roster.filter((r) =>
       id
         ? r.discordUserId === id
-        : r.minecraftUsername.toLowerCase() === token.toLowerCase()
+        : signupId
+          ? r.id === token
+          : r.minecraftUsername.toLowerCase() === token.toLowerCase()
     );
     if (matches.length !== 1) {
       errors.push(
@@ -114,7 +117,7 @@ export function planBulkTeam(
         );
       else if (!input.transfer)
         errors.push(
-          `${name}: already in ${source.name}; use transfer:true to move ordinary players`
+          `${name}: already in ${source.name}; use /event team transfer or bulk-assign with transfer:true`
         );
       else
         entries.push({
@@ -195,18 +198,36 @@ export class EventTeamBulkService {
     });
   }
 
+  /** Direct organiser assignment uses the same locked validation and writes.
+   * Unlike bulk-assign, the normal assign command does not move players. */
+  assign(input: Omit<BulkTeamInput, "transfer">) {
+    return this.commit({ ...input, transfer: false });
+  }
+
   confirm(input: BulkTeamInput, expected: BulkTeamPlan) {
+    return this.commit(input, expected);
+  }
+
+  private commit(input: BulkTeamInput, expected?: BulkTeamPlan) {
     return eventTransaction(this.db, async (tx) => {
       const event = await lockEvent(tx, input.guildId, input.eventId);
       const plan = await this.plan(tx, event, input);
       if (
-        plan.errors.length ||
-        expected.errors.length ||
-        JSON.stringify(plan) !== JSON.stringify(expected)
+        expected &&
+        (plan.errors.length ||
+          expected.errors.length ||
+          JSON.stringify(plan) !== JSON.stringify(expected))
       )
         throw new Error(
           "Bulk assignment preview is stale or invalid. Run the command again."
         );
+      if (plan.errors.length) {
+        const details = plan.errors.join("\n");
+        throw new Error(
+          "No players assigned. Correct the following errors:\n" +
+            (details.length > 1700 ? details.slice(0, 1700) + "… (more errors; check the remaining players)" : details)
+        );
+      }
       const changed = plan.entries.filter((e) => e.action !== "skip");
       const added = changed.filter((e) => e.action === "assign");
       const moved = changed.filter((e) => e.action === "transfer");

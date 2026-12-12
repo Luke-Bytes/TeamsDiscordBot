@@ -42,6 +42,7 @@ export async function fetchGuildMembers(
   const started = Date.now();
   const ids = [...new Set(userIds)];
   const results = new Map<string, PromiseSettledResult<GuildMember | null>>();
+  if (ids.length === 0) return results;
   let gateway = 0;
   let fallback = 0;
   for (let i = 0; i < ids.length; i += 100) {

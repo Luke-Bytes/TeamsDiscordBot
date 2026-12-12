@@ -5,6 +5,7 @@ import {
 } from "discord.js";
 import type { StandaloneEvent } from "@prisma/client";
 import { eventTeamService } from "../logic/EventTeamService";
+import { eventTeamBulkService, MAX_BULK_INPUT } from "../logic/EventTeamBulkService";
 import { eventDraftService } from "../logic/EventDraftService";
 import { eventService } from "../logic/EventService";
 import {
@@ -47,13 +48,16 @@ export function registerEventTeamCommands(data: SlashCommandBuilder) {
               .setRequired(true)
           );
         if (["captain", "assign", "transfer", "remove"].includes(action))
-          sub.addStringOption((o) =>
-            o
-              .setName("participant")
-              .setDescription("Event signup")
+          sub.addStringOption((o) => {
+            o.setName("participant")
+              .setDescription(action === "assign"
+                ? "Minecraft IGNs or Discord IDs separated by spaces"
+                : "Event signup")
               .setAutocomplete(true)
-              .setRequired(true)
-          );
+              .setRequired(true);
+            if (action === "assign") o.setMaxLength(MAX_BULK_INPUT);
+            return o;
+          });
         if (action === "bulk-assign") {
           sub.addStringOption((o) =>
             o.setName("players").setDescription("Minecraft IGNs or Discord mentions/IDs separated by commas or spaces").setMaxLength(2000).setRequired(true)
@@ -283,14 +287,21 @@ export async function executeEventTeam(
           : "NON_PLAYING_CAPTAIN"
       );
       break;
-    case "assign":
-      await service.assign(
-        guild,
-        id,
-        o.getString("team", true),
-        o.getString("participant", true)
-      );
-      break;
+    case "assign": {
+      const result = await eventTeamBulkService.assign({
+        guildId: guild,
+        eventId: id,
+        teamId: o.getString("team", true),
+        players: o.getString("participant", true),
+      });
+      const summary = `Team assignment saved. Assigned: ${result.assigned}; already in team: ${result.skipped}.`;
+      if (!result.assigned) return summary;
+      try {
+        return `${summary}\n${teamSyncText(await syncEventTeams(i.client, guild, id))}`;
+      } catch {
+        return `${summary}\nDiscord reconciliation pending; use /event team sync.`;
+      }
+    }
     case "transfer":
       await service.transfer(
         guild,

@@ -58,7 +58,7 @@ The team domain supports up to 16 teams per event. It is independent of Friendly
 | `/event team create` | `name`, optional `capacity` (playing slots; 0 = unlimited) |
 | `/event team edit` | `team`, optional `name` and/or `capacity` |
 | `/event team captain` | `team`, `participant`, `playing:true` or `false` |
-| `/event team assign` | `team`, `participant` |
+| `/event team assign` | `team`, `participant` (one player or up to 50 space-separated IGNs, mentions or IDs) |
 | `/event team bulk-assign` | `team`, `players` (up to 50 IGNs, Discord mentions or IDs), optional `transfer` |
 | `/event team transfer` | destination `team`, `participant` |
 | `/event team remove` | `participant` |
@@ -72,7 +72,7 @@ The team domain supports up to 16 teams per event. It is independent of Friendly
 
 ### Manual roster import
 
-For teams selected outside the bot, use `/event team bulk-assign team:Alpha players:PlayerOne,PlayerTwo,PlayerThree`. Select the existing team from autocomplete. Commas, whitespace, semicolons and pipes separate identifiers. Review the private preview and click **Confirm bulk assignment** within five minutes. All players must have confirmed applications; unknown, ambiguous, withdrawn or reserve entries block the entire batch. Duplicate identifiers and members already in the destination team are skipped, including captains. Set `transfer:true` only to move existing ordinary members from another team; captains cannot be transferred in bulk. No changes are made if the preview is cancelled, expires, or becomes stale. Before team confirmation, playing capacity is enforced; after confirmation it is advisory. Bulk assignment is blocked during unfinished drafts. Repeat for each team, appoint captains if needed, then use `/event team confirm` if not already confirmed. Discord reconciliation is attempted once after each saved batch.
+For quick manual assignment, use `/event team assign team:Alpha participant:PlayerOne PlayerTwo PlayerThree`. Paste the full list into the existing participant field instead of selecting a single suggestion. Single-player autocomplete still works. Assignment saves immediately, atomically validates the entire list, skips members already in the destination team, and never transfers players from another team. For a preview or opt-in transfers, use `/event team bulk-assign team:Alpha players:PlayerOne,PlayerTwo,PlayerThree`. Select the existing team from autocomplete. Commas, whitespace, semicolons and pipes separate identifiers. Review the private preview and click **Confirm bulk assignment** within five minutes. All players must have confirmed applications; unknown, ambiguous, withdrawn or reserve entries block the entire batch. Duplicate identifiers and members already in the destination team are skipped, including captains. Set `transfer:true` only to move existing ordinary members from another team; captains cannot be transferred in bulk. No changes are made if the preview is cancelled, expires, or becomes stale. Before team confirmation, playing capacity is enforced; after confirmation it is advisory. Bulk assignment is blocked during unfinished drafts. Repeat for each team, appoint captains if needed, then use `/event team confirm` if not already confirmed. Discord reconciliation is attempted once after each saved batch.
 
 ### Draft example
 

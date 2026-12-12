@@ -7,6 +7,26 @@ import { GameInstance } from "../../src/database/GameInstance";
 import TeamCommand from "../../src/commands/TeamCommand";
 import { assignTeamRolesAfterPicking, assignTeamVCAfterPicking } from "../../src/commands/GameCommand";
 
+test("Empty member verification skips Discord requests and logging", async () => {
+  const guild = new FakeGuild();
+  let requests = 0;
+  guild.members.fetch = async () => {
+    requests++;
+    throw new Error("Unexpected member fetch");
+  };
+  const originalInfo = console.info;
+  const logs: string[] = [];
+  console.info = (...args: unknown[]) => { logs.push(args.join(" ")); };
+  try {
+    const results = await fetchGuildMembers(guild as any, []);
+    assertEqual(results.size, 0, "Empty request returns an empty map");
+    assertEqual(requests, 0, "No Discord requests");
+    assertEqual(logs.length, 0, "No empty-fetch INFO logs");
+  } finally {
+    console.info = originalInfo;
+  }
+});
+
 test("Targeted member verification deduplicates and chunks Gateway requests", async () => {
   const guild = new FakeGuild();
   const ids = Array.from({ length: 202 }, (_, i) => String(i + 1000));
