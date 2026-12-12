@@ -27,6 +27,7 @@ import WinnerCommand from "../commands/WinnerCommand";
 import PerformanceCommand from "../commands/PerformanceCommand";
 import MVPCommand from "../commands/MVPCommand";
 import GameCommand from "../commands/GameCommand";
+import GameRequestCommand from "./GameRequestCommand";
 import MissingCommand from "../commands/MissingCommand";
 import CaptainNominateCommand from "../commands/CaptainNominate";
 import TeamlessCommand from "../commands/TeamlessCommand";
@@ -100,6 +101,7 @@ export class CommandHandler {
   performanceCommand = new PerformanceCommand();
   MVPCommand = new MVPCommand();
   gameCommand = new GameCommand(this.captainPlanDMManager);
+  gameRequestCommand = new GameRequestCommand();
   missingCommand = new MissingCommand();
   captainNominateCommand = new CaptainNominateCommand();
   teamlessCommand = new TeamlessCommand();
@@ -162,6 +164,7 @@ export class CommandHandler {
       this.performanceCommand,
       this.MVPCommand,
       this.gameCommand,
+      this.gameRequestCommand,
       this.missingCommand,
       this.captainNominateCommand,
       this.teamlessCommand,

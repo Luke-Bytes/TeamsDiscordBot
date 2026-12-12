@@ -1,3 +1,4 @@
+import { EventRequestError, EventUsernameRequired } from "./EventRequestError";
 import { randomUUID } from "crypto";
 import { EVENT_DRAFT_DISCLOSURE_VERSION } from "./EventDraftDisclosure";
 import {
@@ -17,6 +18,7 @@ import { RegistrationIdentity } from "../database/RegistrationIdentity";
 import { MojangAPI } from "../api/MojangAPI";
 import {
   eventAdmissionStatus,
+  effectiveEventCapacity,
   regularEventSignupOpen,
   EventAdmissionPolicy,
 } from "./EventPolicy";
@@ -72,20 +74,21 @@ function promotionLimit(
   withdrawalPlaces = 0
 ): number {
   if (!["OPEN", "CLOSED"].includes(event.state)) return 0;
-  return event.capacity === null
+  const capacity = effectiveEventCapacity(event.capacity);
+  return capacity === null
     ? regularEventSignupOpen(policy(event), confirmedCount, new Date())
       ? Infinity
       : withdrawalPlaces
-    : Math.max(0, event.capacity - confirmedCount);
+    : Math.max(0, capacity - confirmedCount);
 }
 
 export function validateEventQuestions(questions: EventQuestion[]): void {
   if (questions.length > 20)
-    throw new Error("An event supports up to 20 questions.");
+    throw new EventRequestError("An event supports up to 20 questions.");
   const ids = new Set<string>();
   for (const q of questions) {
     if (!q.id || ids.has(q.id) || !q.label.trim() || q.label.length > 200)
-      throw new Error(
+      throw new EventRequestError(
         "Questions need unique IDs and labels of 1–200 characters."
       );
     ids.add(q.id);
@@ -94,7 +97,7 @@ export function validateEventQuestions(questions: EventQuestion[]): void {
         q.type
       )
     )
-      throw new Error("Unknown question type.");
+      throw new EventRequestError("Unknown question type.");
     if (
       q.type.endsWith("CHOICE") &&
       (!q.options?.length ||
@@ -102,7 +105,7 @@ export function validateEventQuestions(questions: EventQuestion[]): void {
         new Set(q.options).size !== q.options.length ||
         q.options.some((o) => !o.trim() || o.length > 100))
     )
-      throw new Error(
+      throw new EventRequestError(
         "Choice questions require 1–25 unique options of 1–100 characters."
       );
   }
@@ -112,14 +115,14 @@ export function validateEventAnswers(
   answers: EventAnswers
 ): void {
   if (Object.keys(answers).some((id) => !questions.some((q) => q.id === id)))
-    throw new Error("The form contains unknown answers.");
+    throw new EventRequestError("The form contains unknown answers.");
   for (const q of questions) {
     const value = answers[q.id];
     const empty =
       value === undefined ||
       (typeof value === "string" ? !value.trim() : value.length === 0);
     if (empty) {
-      if (q.required) throw new Error(`Answer required: ${q.label}`);
+      if (q.required) throw new EventRequestError(`Answer required: ${q.label}`);
       continue;
     }
     if (q.type === "MULTI_CHOICE") {
@@ -128,13 +131,13 @@ export function validateEventAnswers(
         new Set(value).size !== value.length ||
         value.some((v) => !q.options?.includes(v))
       )
-        throw new Error(`Invalid choices: ${q.label}`);
+        throw new EventRequestError(`Invalid choices: ${q.label}`);
     } else if (
       typeof value !== "string" ||
       value.length > 1000 ||
       (q.type === "SINGLE_CHOICE" && !q.options?.includes(value))
     )
-      throw new Error(`Invalid answer: ${q.label}`);
+      throw new EventRequestError(`Invalid answer: ${q.label}`);
   }
 }
 
@@ -149,9 +152,10 @@ export class EventService {
   }
   private lock = lockEvent;
   async create(guildId: string, createdBy: string, input: EventInput) {
-    this.validateMetadata(input);
+    const normalized = { ...input, capacity: effectiveEventCapacity(input.capacity) };
+    this.validateMetadata(normalized);
     return this.db.standaloneEvent.create({
-      data: { ...input, guildId, createdBy, questions: [] },
+      data: { ...normalized, guildId, createdBy, questions: [] },
     });
   }
   async list(guildId: string) {
@@ -165,12 +169,12 @@ export class EventService {
       eventId ??
       (await this.db.eventGuildState.findUnique({ where: { guildId } }))
         ?.currentEventId;
-    if (!id) throw new Error("No current event has been opened.");
+    if (!id) throw new EventRequestError("No current event has been opened.");
     const event = await this.db.standaloneEvent.findFirst({
       where: { id, guildId },
     });
-    if (!event) throw new Error("Event not found in this server.");
-    return event;
+    if (!event) throw new EventRequestError("Event not found in this server.");
+    return { ...event, capacity: effectiveEventCapacity(event.capacity) };
   }
   private validateMetadata(input: Partial<EventInput>) {
     for (const [key, max] of [
@@ -182,25 +186,26 @@ export class EventService {
         input[key] !== undefined &&
         (!input[key]!.trim() || input[key]!.length > max)
       )
-        throw new Error(`${key} must contain 1–${max} characters.`);
+        throw new EventRequestError(`${key} must contain 1–${max} characters.`);
     }
     if (
       input.capacity != null &&
       (!Number.isInteger(input.capacity) || input.capacity < 1)
     )
-      throw new Error("Capacity must be a positive whole number.");
+      throw new EventRequestError("Capacity must be a positive whole number.");
     for (const date of [input.startsAt, input.signupDeadline])
       if (date && !Number.isFinite(date.getTime()))
-        throw new Error("Invalid event date.");
+        throw new EventRequestError("Invalid event date.");
   }
   async update(guildId: string, eventId: string, patch: Partial<EventInput>) {
+    patch = { ...patch, ...(patch.capacity !== undefined ? { capacity: effectiveEventCapacity(patch.capacity) } : {}) };
     this.validateMetadata(patch);
     return this.transaction(async (tx) => {
       const event = await this.lock(tx, guildId, eventId);
       if (event.state === "FINISHED")
-        throw new Error("Finished events cannot be edited.");
+        throw new EventRequestError("Finished events cannot be edited.");
       if (patch.terms !== undefined && event.openedAt)
-        throw new Error("Terms are frozen after opening.");
+        throw new EventRequestError("Terms are frozen after opening.");
       if (
         patch.capacity != null &&
         patch.capacity <
@@ -208,7 +213,7 @@ export class EventService {
             where: { eventId, status: "CONFIRMED" },
           }))
       )
-        throw new Error("Capacity cannot be below the confirmed count.");
+        throw new EventRequestError("Capacity cannot be below the confirmed count.");
       const updated = await tx.standaloneEvent.update({
         where: { id: eventId },
         data: patch,
@@ -221,14 +226,14 @@ export class EventService {
     return this.transaction(async (tx) => {
       const event = await this.lock(tx, guildId, eventId);
       if (event.state !== "DRAFT" || event.openedAt)
-        throw new Error("Only unopened draft events can be deleted.");
+        throw new EventRequestError("Only unopened draft events can be deleted.");
       const current = await tx.eventGuildState.findUnique({
         where: { guildId },
       });
       if (current?.currentEventId === eventId)
-        throw new Error("The current event cannot be deleted.");
+        throw new EventRequestError("The current event cannot be deleted.");
       if (await tx.eventSignup.count({ where: { eventId } }))
-        throw new Error("Events with sign-ups cannot be deleted.");
+        throw new EventRequestError("Events with sign-ups cannot be deleted.");
 
       const result = await tx.standaloneEvent.deleteMany({
         where: {
@@ -261,7 +266,7 @@ export class EventService {
         !["DRAFT", "CLOSED"].includes(event.state) ||
         (event.state === "DRAFT" && event.openedAt)
       )
-        throw new Error(
+        throw new EventRequestError(
           "Questions can only be edited in a draft or closed event. Use /event close first."
         );
       if (event.state === "CLOSED") {
@@ -282,7 +287,7 @@ export class EventService {
               signup.answers as unknown as EventAnswers
             );
           } catch {
-            throw new Error(
+            throw new EventRequestError(
               "This change would invalidate existing sign-up answers. Keep their questions and choices compatible before reopening."
             );
           }
@@ -301,7 +306,7 @@ export class EventService {
     return this.transaction(async (tx) => {
       const event = await this.lock(tx, guildId, eventId);
       if (event.state !== "DRAFT")
-        throw new Error("Only draft events can be opened.");
+        throw new EventRequestError("Only draft events can be opened.");
       validateEventQuestions(eventQuestions(event));
       const state = await tx.eventGuildState.upsert({
         where: { guildId },
@@ -313,7 +318,7 @@ export class EventService {
           where: { id: state.currentEventId },
         });
         if (current && current.state !== "FINISHED")
-          throw new Error("Finish the current event before opening another.");
+          throw new EventRequestError("Finish the current event before opening another.");
       }
       await tx.eventGuildState.update({
         where: { guildId },
@@ -329,7 +334,7 @@ export class EventService {
     return this.transaction(async (tx) => {
       const event = await this.lock(tx, guildId, eventId);
       if (!["OPEN", "CLOSED"].includes(event.state))
-        throw new Error("This event is not active.");
+        throw new EventRequestError("This event is not active.");
       if (state === "FINISHED") await assertEventTeamsReadyToFinish(tx, event);
       const result = await tx.standaloneEvent.update({
         where: { id: eventId },
@@ -423,19 +428,21 @@ export class EventService {
         uuid: player.primaryMinecraftAccount,
         username: player.latestIGN,
       };
-    if (!username)
-      throw new Error("Please provide your Minecraft username first.");
+    if (!username) throw new EventUsernameRequired();
+    username = username.trim();
+    if (!MojangAPI.validateUsername(username))
+      throw new EventRequestError("Enter a valid Minecraft username (up to 16 letters, numbers or underscores).");
     // Fresh verification is intentional: a cached name may have a new owner.
     const uuid = await MojangAPI.usernameToUUID(username, true);
-    if (!uuid)
-      throw new Error(
+    if (!MojangAPI.validUUID(uuid))
+      throw new EventRequestError(
         "Could not verify that Minecraft username. Check its spelling or retry later."
       );
     if (
       player?.primaryMinecraftAccount &&
       player.primaryMinecraftAccount.toLowerCase() !== uuid.toLowerCase()
     )
-      throw new Error("You already have a different linked Minecraft account.");
+      throw new EventRequestError("You already have a different linked Minecraft account.");
     const owner = await this.db.player.findFirst({
       where: {
         OR: RegistrationIdentity.ownershipConditions(uuid),
@@ -444,7 +451,7 @@ export class EventService {
       select: { id: true },
     });
     if (owner)
-      throw new Error(
+      throw new EventRequestError(
         "That Minecraft account is already linked to another member."
       );
     // The existing Friendly Wars identity is authoritative. A supplied
@@ -464,7 +471,7 @@ export class EventService {
   ) {
     if (!["OPEN", "CLOSED"].includes(event.state)) return;
     const count =
-      event.capacity === null
+      effectiveEventCapacity(event.capacity) === null
         ? 0
         : await tx.eventSignup.count({
             where: { eventId: event.id, status: "CONFIRMED" },
@@ -480,7 +487,7 @@ export class EventService {
     // Preserve the deadline check at selection time for unlimited events.
     const selected = reserves.slice(
       0,
-      event.capacity === null
+      effectiveEventCapacity(event.capacity) === null
         ? promotionLimit(event, count, withdrawalPlaces)
         : limit
     );
@@ -497,25 +504,27 @@ export class EventService {
         },
       });
   }
-  /** Explicit organiser promotion; bypass the queue and deadline, not capacity. */
+  /** Explicit organiser promotion bypasses the queue/deadline and makes room atomically. */
   async promoteReserve(guildId: string, eventId: string, userId: string) {
     return this.transaction(async (tx) => {
       const event = await this.lock(tx, guildId, eventId);
       if (!["OPEN", "CLOSED"].includes(event.state))
-        throw new Error("Only active events can promote reserves.");
+        throw new EventRequestError("Only active events can promote reserves.");
       const signup = await tx.eventSignup.findUnique({
         where: { eventId_discordUserId: { eventId, discordUserId: userId } },
       });
       if (signup?.status !== "RESERVE")
-        throw new Error("That player does not have a reserve sign-up.");
-      if (
-        event.capacity !== null &&
-        (await tx.eventSignup.count({
-          where: { eventId, status: "CONFIRMED" },
-        })) >= event.capacity
-      )
-        throw new Error("Event capacity is full. Increase it before promoting.");
-      return tx.eventSignup.update({
+        throw new EventRequestError("That player does not have a reserve sign-up.");
+      const capacity = effectiveEventCapacity(event.capacity);
+      let capacityIncreasedTo: number | null = null;
+      if (capacity !== null) {
+        const confirmed = await tx.eventSignup.count({ where: { eventId, status: "CONFIRMED" } });
+        if (confirmed >= capacity) {
+          capacityIncreasedTo = confirmed + 1;
+          await tx.standaloneEvent.update({ where: { id: eventId }, data: { capacity: capacityIncreasedTo } });
+        }
+      }
+      const promoted = await tx.eventSignup.update({
         where: { id: signup.id },
         data: {
           status: "CONFIRMED",
@@ -526,6 +535,7 @@ export class EventService {
           promotionToken: randomUUID(),
         },
       });
+      return { ...promoted, capacityIncreasedTo };
     });
   }
   async signup(
@@ -537,7 +547,7 @@ export class EventService {
     const identity = await this.identity(userId, application.minecraftUsername);
     if (application.expectedMinecraftUUID !== undefined &&
         identity.uuid.toLowerCase() !== application.expectedMinecraftUUID.toLowerCase())
-      throw new Error("The verified Minecraft account changed. Restart the form.");
+      throw new EventRequestError("The verified Minecraft account changed. Restart the form.");
     return RegistrationIdentity.serializeMutation(() =>
       this.transaction(async (tx) => {
         const event = await this.lock(tx, guildId, eventId);
@@ -545,21 +555,21 @@ export class EventService {
           where: { guildId },
         });
         if (current?.currentEventId !== eventId)
-          throw new Error("This is no longer the current event.");
+          throw new EventRequestError("This is no longer the current event.");
         if (!["OPEN", "CLOSED"].includes(event.state))
-          throw new Error("This event is not accepting applications.");
+          throw new EventRequestError("This event is not accepting applications.");
         if (
           !application.acceptedTerms ||
           application.formRevision !== event.formRevision
         )
-          throw new Error(
+          throw new EventRequestError(
             "Review the current form and explicitly accept the terms."
           );
         if (
           application.draftDisclosureVersion !== undefined &&
           application.draftDisclosureVersion !== EVENT_DRAFT_DISCLOSURE_VERSION
         )
-          throw new Error("Review and accept the current event draft disclosure.");
+          throw new EventRequestError("Review and accept the current event draft disclosure.");
         validateEventAnswers(eventQuestions(event), application.answers);
         const owner = await tx.player.findFirst({
           where: {
@@ -568,7 +578,7 @@ export class EventService {
           },
         });
         if (owner)
-          throw new Error(
+          throw new EventRequestError(
             "That Minecraft account is already linked to another member."
           );
         const player = await tx.player.findUnique({
@@ -578,7 +588,7 @@ export class EventService {
           player?.primaryMinecraftAccount &&
           player.primaryMinecraftAccount.toLowerCase() !== identity.uuid.toLowerCase()
         )
-          throw new Error(
+          throw new EventRequestError(
             "Your linked Minecraft account changed; restart the form."
           );
         // Event registration must never overwrite a linked player's current
@@ -618,7 +628,7 @@ export class EventService {
             old.updatedAt.getTime() !==
               application.expectedSignupUpdatedAt.getTime())
         ) {
-          throw new Error(
+          throw new EventRequestError(
             "Your sign-up changed while editing. Restart the form."
           );
         }
@@ -663,12 +673,20 @@ export class EventService {
     return this.transaction(async (tx) => {
       const event = await this.lock(tx, guildId, eventId);
       if (!["OPEN", "CLOSED"].includes(event.state))
-        throw new Error("This event is not active.");
+        throw new EventRequestError("This event is not active.");
       const signup = await tx.eventSignup.findUnique({
         where: { eventId_discordUserId: { eventId, discordUserId: userId } },
       });
       if (!signup || signup.status === "WITHDRAWN")
-        throw new Error("You do not have an active sign-up.");
+        throw new EventRequestError("You do not have an active sign-up.");
+      const wasConfirmed = signup.status === "CONFIRMED";
+      // Capture the assignment under the same revision lock before removing it.
+      const membership = await tx.eventTeamMembership.findUnique({
+        where: { eventId_signupId: { eventId, signupId: signup.id } },
+        include: { team: { select: { eventId: true, discordTextChannelId: true, deletedAt: true } } },
+      });
+      const withdrawnTeam = membership?.team?.eventId === eventId && !membership.team.deletedAt
+        ? membership.team.discordTextChannelId : null;
       await withdrawFromEventDraftLocked(tx, event, signup.id);
       const result = await tx.eventSignup.update({
         where: { id: signup.id },
@@ -680,8 +698,8 @@ export class EventService {
           promotionPending: false,
         },
       });
-      await this.promote(tx, event, signup.status === "CONFIRMED" ? 1 : 0);
-      return result;
+      await this.promote(tx, event, wasConfirmed ? 1 : 0);
+      return { ...result, withdrawnTeam };
     });
   }
   async reconcile(guildId: string) {
@@ -694,9 +712,9 @@ export class EventService {
       where: { id: state.currentEventId, guildId },
       select: { id: true, state: true, capacity: true, signupDeadline: true },
     });
-    if (!event) throw new Error("Event not found in this server.");
+    if (!event) throw new EventRequestError("Event not found in this server.");
     if (!["OPEN", "CLOSED"].includes(event.state)) return;
-    if (event.capacity === null && !promotionLimit(event, 0)) return;
+    if (effectiveEventCapacity(event.capacity) === null && !promotionLimit(event, 0)) return;
 
     // A read-only preflight avoids incrementing the event revision on every
     // idle tick. Eligibility is recalculated under the existing lock below.
@@ -705,7 +723,7 @@ export class EventService {
       select: { id: true },
     });
     if (!reserve) return;
-    if (event.capacity !== null) {
+    if (effectiveEventCapacity(event.capacity) !== null) {
       const confirmed = await this.db.eventSignup.count({
         where: { eventId: event.id, status: "CONFIRMED" },
       });

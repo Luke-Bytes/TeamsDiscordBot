@@ -1,3 +1,4 @@
+import { EventRequestError, eventRequestMessage } from "../logic/EventRequestError";
 import { randomUUID } from "crypto";
 import { eventTeamService } from "../logic/EventTeamService";
 import { eventDraftService } from "../logic/EventDraftService";
@@ -9,6 +10,7 @@ import { remindIncompleteEventSignups } from "./EventSignupReminder";
 import { ConfigManager } from "../ConfigManager";
 import { syncEventDiscord } from "../logic/EventDiscordSync";
 import { regularEventSignupOpen } from "../logic/EventPolicy";
+import { moveEventVoice } from "../logic/EventVoiceTransfers";
 import {
   AttachmentBuilder,
   AutocompleteInteraction,
@@ -45,7 +47,7 @@ function date(value: string | null): Date | null | undefined {
     !/T.*(?:Z|[+-]\d\d:\d\d)$/.test(value) ||
     !Number.isFinite(Date.parse(value))
   ) {
-    throw new Error(
+    throw new EventRequestError(
       "Use an ISO date with a timezone, e.g. 2027-01-30T19:00:00Z, or none."
     );
   }
@@ -63,6 +65,13 @@ export default class EventCommand implements Command {
   constructor(private readonly startDraft?: StartDraft) {
     registerEventTeamCommands(this.data);
     registerEventDraftCommands(this.data);
+    this.data.addSubcommandGroup((group) => {
+      group.setName("vc").setDescription("Move standalone event teams between voice channels");
+      for (const action of ["start", "end"]) {
+        group.addSubcommand((sub) => sub.setName(action).setDescription(action === "start" ? "Move event players from team picking to their team VCs" : "Move event players from their team VCs back to team picking").addStringOption((o) => o.setName("event").setDescription("Event ID (defaults to current)").setAutocomplete(true)));
+      }
+      return group;
+    });
     for (const name of ["create", "edit"]) {
       this.data.addSubcommand((sub) => {
         sub.setName(name).setDescription(`${name} an event`);
@@ -124,6 +133,7 @@ export default class EventCommand implements Command {
       "reopen",
       "finish",
       "roster",
+      "reserves",
       "export",
       "response",
       "responses",
@@ -164,7 +174,7 @@ export default class EventCommand implements Command {
     this.data.addSubcommand((sub) =>
       sub
         .setName("promote")
-        .setDescription("Confirm a reserve player if capacity allows")
+        .setDescription("Confirm a reserve player and increase capacity if needed")
         .addUserOption((o) =>
           o
             .setName("player")
@@ -314,6 +324,11 @@ export default class EventCommand implements Command {
         return;
       }
       const id = i.options.getString("event") ?? undefined;
+      if (group === "vc") {
+        if (!i.guild || (action !== "start" && action !== "end")) throw new EventRequestError("Use /event vc start or /event vc end in the event server.");
+        await this.respond(i, await moveEventVoice(i.guild, await eventService.get(guildId, id), action));
+        return;
+      }
       if (group === "team" || group === "draft") {
         const event = await eventService.get(guildId, id);
         if (group === "team" && action === "bulk-assign") {
@@ -390,7 +405,7 @@ export default class EventCommand implements Command {
       const event = await eventService.get(guildId, id);
       if (action === "delete") {
         if (event.state !== "DRAFT" || event.openedAt)
-          throw new Error("Only unopened draft events can be deleted.");
+          throw new EventRequestError("Only unopened draft events can be deleted.");
         await i.editReply(eventDeletePrompt(guildId, i.user.id, event));
         return;
       }
@@ -398,12 +413,12 @@ export default class EventCommand implements Command {
         const questions = eventQuestions(event);
         const index = (i.options.getInteger("number") ?? 1) - 1;
         if (action !== "add" && !questions[index])
-          throw new Error("Question number does not exist.");
+          throw new EventRequestError("Question number does not exist.");
         if (action === "remove") questions.splice(index, 1);
         else if (action === "move") {
           const position = i.options.getInteger("position", true) - 1;
           if (position >= questions.length)
-            throw new Error("Position is outside this form.");
+            throw new EventRequestError("Position is outside this form.");
           questions.splice(position, 0, questions.splice(index, 1)[0]);
         } else {
           const previous = action === "edit" ? questions[index] : undefined;
@@ -451,7 +466,7 @@ export default class EventCommand implements Command {
             role.managed ||
             !role.editable
           )
-            throw new Error(
+            throw new EventRequestError(
               "Configure an event text channel and a participant role the bot can manage before opening."
             );
           await eventService.open(guildId, event.id);
@@ -475,7 +490,7 @@ export default class EventCommand implements Command {
         await syncEventDiscord(i.client, guildId);
         await this.respond(
           i,
-          `${eventDisplay(signup.minecraftUsername)} is now CONFIRMED for ${eventDisplay(event.title)}.`
+          `${eventDisplay(signup.minecraftUsername)} is now confirmed for ${eventDisplay(event.title)}.${signup.capacityIncreasedTo !== null ? ` Event capacity increased to ${signup.capacityIncreasedTo}.` : ""}`
         );
         return;
       }
@@ -510,6 +525,11 @@ export default class EventCommand implements Command {
         });
         return;
       }
+      if (action === "reserves") {
+        const reserves = rows.filter((row) => row.status === "RESERVE");
+        await this.respond(i, `**${eventDisplay(event.title)} — Reserves (${reserves.length})**\n${reserves.length ? reserves.map((row, index) => `${index + 1}. ${eventDisplay(row.minecraftUsername)} — <@${row.discordUserId}>`).join("\n") : "No players on the reserve list."}`);
+        return;
+      }
       if (action === "roster") {
         await this.respond(
           i,
@@ -522,7 +542,7 @@ export default class EventCommand implements Command {
           (r) => r.discordUserId === i.options.getUser("player", true).id
         );
         if (!row)
-          throw new Error("That player has no submission for this event.");
+          throw new EventRequestError("That player has no submission for this event.");
         await this.respond(
           i,
           `${eventDisplay(row.minecraftUsername)} — ${row.status}\nTerms accepted: ${row.acceptedTermsAt.toISOString()}\n${eventQuestions(
@@ -550,20 +570,7 @@ export default class EventCommand implements Command {
           .join("\n")}\n\nTerms:\n${eventDisplay(event.terms)}`
       );
     } catch (error) {
-      const content =
-        error instanceof Error ? error.message : "Event operation failed.";
-      await i.editReply({
-        content: privateConfirmation
-          ? content
-          : "Event operation failed. See the private error.",
-        allowedMentions: { parse: [] },
-      });
-      if (!privateConfirmation)
-        await i.followUp({
-          content,
-          flags: MessageFlags.Ephemeral,
-          allowedMentions: { parse: [] },
-        });
+      await this.respond(i, eventRequestMessage(error));
     }
   }
   async handleButtonPress(i: ButtonInteraction): Promise<void> {

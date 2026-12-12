@@ -1,3 +1,4 @@
+import { EventRequestError } from "./EventRequestError";
 import type { prismaClient } from "../database/prismaClient";
 
 export type EventDatabase = typeof prismaClient;
@@ -33,7 +34,7 @@ export async function lockEvent(
   const event = await tx.standaloneEvent.findFirst({
     where: { id: eventId, guildId },
   });
-  if (!event) throw new Error("Event not found in this server.");
+  if (!event) throw new EventRequestError("Event not found in this server.");
   const result = await tx.standaloneEvent.updateMany({
     where: { id: event.id, revision: event.revision },
     data: { revision: { increment: 1 } },

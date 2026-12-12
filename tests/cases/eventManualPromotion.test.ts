@@ -24,6 +24,8 @@ test("manual event promotion targets a reserve after closure without changing th
       queuedAt: new Date(2),
     },
     { id: "withdrawn", discordUserId: "withdrawn", status: "WITHDRAWN" },
+    { id: "third", discordUserId: "third", status: "RESERVE" },
+    { id: "fourth", discordUserId: "fourth", status: "RESERVE" },
   ];
   const db: any = {
     standaloneEvent: {
@@ -32,6 +34,7 @@ test("manual event promotion targets a reserve after closure without changing th
           ? { ...event }
           : null,
       updateMany: async () => ({ count: 1 }),
+      update: async ({ data }: any) => Object.assign(event, data),
     },
     eventSignup: {
       findUnique: async ({ where }: any) =>
@@ -80,14 +83,18 @@ test("manual event promotion targets a reserve after closure without changing th
   await reject("guild", "missing", "reserve sign-up");
   await reject("other", "first", "not found");
   event.capacity = 1;
-  await reject("guild", "first", "capacity is full");
+  await service.promoteReserve("guild", event.id, "first");
+  assertEqual(event.capacity, 2, "Full event gains exactly one space");
+  assertEqual(rows[0].status, "CONFIRMED", "Chosen reserve promoted");
+  event.capacity = 5;
+  await service.promoteReserve("guild", event.id, "third");
+  assertEqual(event.capacity, 5, "Existing free space is used first");
+  event.capacity = 0;
+  await service.promoteReserve("guild", event.id, "fourth");
+  assertEqual(event.capacity, 0, "Legacy zero capacity stays unlimited");
   event.state = "FINISHED";
-  await reject("guild", "first", "active events");
-  assertEqual(
-    rows[0].status,
-    "RESERVE",
-    "Rejected promotions leave status unchanged"
-  );
+  await reject("guild", "withdrawn", "active events");
+  assertEqual(rows[2].status, "WITHDRAWN", "Rejected promotions leave status unchanged");
 });
 
 test("manual promotion is registered and protected by organiser permissions", async () => {

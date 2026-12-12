@@ -8,6 +8,7 @@ import "./cases/eventDraftService.test";
 import "./cases/eventDraftPresentation.test";
 import "./cases/eventSignupReminder.test";
 import "./cases/eventManualPromotion.test";
+import "./cases/eventOperations.test";
 import "./cases/eventReconciliation.test";
 import "./cases/eventTeamDiscordProvisioning.test";
 import "./cases/eventPolicyValidation.test";

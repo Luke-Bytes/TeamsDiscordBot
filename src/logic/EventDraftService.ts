@@ -1,3 +1,4 @@
+import { EventRequestError } from "./EventRequestError";
 import { randomUUID } from "crypto";
 import type {
   EventDraft,
@@ -90,7 +91,7 @@ async function loadContext(tx: EventTransaction, eventId: string) {
 
 function activeEvent(event: StandaloneEvent) {
   if (!["OPEN", "CLOSED"].includes(event.state))
-    throw new Error("This event is not active.");
+    throw new EventRequestError("This event is not active.");
 }
 
 function projection(
@@ -121,7 +122,7 @@ async function requireOwnership(
     owner.activeDraftRunId !== draft.runId ||
     owner.activeDraftChannelId !== draft.pickingChannelId
   )
-    throw new Error("This draft does not own the guild picking channel.");
+    throw new EventRequestError("This draft does not own the guild picking channel.");
   return owner;
 }
 
@@ -160,9 +161,9 @@ async function controlledDraft(
     draft.runId !== control.runId ||
     draft.revision !== control.expectedRevision
   )
-    throw new Error("Stale draft controls; refresh the draft.");
+    throw new EventRequestError("Stale draft controls; refresh the draft.");
   if (!isUnfinishedEventDraft(draft.status))
-    throw new Error("This draft is no longer active.");
+    throw new EventRequestError("This draft is no longer active.");
   await requireOwnership(tx, control.guildId, draft);
   return { event, draft };
 }
@@ -258,33 +259,33 @@ export class EventDraftService {
       selectedQuestionIds,
     } = input;
     if (!channelId || (await resolveChannelGuild(channelId)) !== guildId)
-      throw new Error(
+      throw new EventRequestError(
         "The configured picking channel must belong to this server."
       );
     if (format !== "STANDARD" && format !== "SNAKE")
-      throw new Error("Invalid draft format.");
+      throw new EventRequestError("Invalid draft format.");
     const runId = randomUUID();
     return eventTransaction(this.db, async (tx) => {
       const event = await lockEvent(tx, guildId, eventId);
       activeEvent(event);
       if (input.expectedFormRevision !== undefined && event.formRevision !== input.expectedFormRevision)
-        throw new Error("The event form changed during draft setup. Review the questions and retry.");
+        throw new EventRequestError("The event form changed during draft setup. Review the questions and retry.");
       if (input.expectedEventRevision !== undefined && event.revision !== input.expectedEventRevision)
-        throw new Error("The event changed during draft setup. Review teams and participants and retry.");
+        throw new EventRequestError("The event changed during draft setup. Review teams and participants and retry.");
       if (event.teamsConfirmedAt)
-        throw new Error("Teams have already been confirmed.");
+        throw new EventRequestError("Teams have already been confirmed.");
       const previous = await tx.eventDraft.findUnique({ where: { eventId } });
       if (isUnfinishedEventDraft(previous?.status))
-        throw new Error("Finish or cancel the existing draft first.");
+        throw new EventRequestError("Finish or cancel the existing draft first.");
       const owner = await tx.eventGuildState.findUnique({ where: { guildId } });
       if (!owner || owner.currentEventId !== eventId)
-        throw new Error("This is no longer the current event.");
+        throw new EventRequestError("This is no longer the current event.");
       if (
         owner.activeDraftEventId ||
         owner.activeDraftRunId ||
         owner.activeDraftChannelId
       )
-        throw new Error("This server already owns an unfinished event draft.");
+        throw new EventRequestError("This server already owns an unfinished event draft.");
       const context = await loadContext(tx, eventId);
       validateDraftOrder(
         context.teams.map((t) => t.id),
@@ -293,7 +294,7 @@ export class EventDraftService {
       validateQuestions(event, selectedQuestionIds);
       validateCaptains(context);
       if (context.memberships.some((m) => m.kind === "PLAYER"))
-        throw new Error(
+        throw new EventRequestError(
           "Remove non-captain assignments before starting the draft."
         );
       const confirmed = context.roster.filter((r) => r.status === "CONFIRMED");
@@ -368,7 +369,7 @@ export class EventDraftService {
       const event = await tx.standaloneEvent.findFirst({
         where: { guildId, id: eventId },
       });
-      if (!event) throw new Error("Event not found in this server.");
+      if (!event) throw new EventRequestError("Event not found in this server.");
       const draft = await tx.eventDraft.findUnique({ where: { eventId } });
       return draft
         ? projection(draft, await loadContext(tx, eventId), event)
@@ -381,7 +382,7 @@ export class EventDraftService {
   getDraftDisplay(guildId: string, eventId: string) {
     return eventTransaction(this.db, async (tx) => {
       const event = await tx.standaloneEvent.findFirst({ where: { guildId, id: eventId } });
-      if (!event) throw new Error("Event not found in this server.");
+      if (!event) throw new EventRequestError("Event not found in this server.");
       const draft = await tx.eventDraft.findUnique({ where: { eventId } });
       if (!draft) return null;
       if (isUnfinishedEventDraft(draft.status)) await requireOwnership(tx, guildId, draft);
@@ -389,7 +390,7 @@ export class EventDraftService {
       const roster = draft.status === "ACTIVE" && !view.configurationIssue && draft.selectedQuestionIds.length && view.eligiblePlayers.length
         ? await tx.eventSignup.findMany({
             where: { eventId, id: { in: view.eligiblePlayers.map((row) => row.id) } },
-            select: { id: true, status: true, answers: true },
+            select: { id: true, status: true, answers: true, acceptedFormRevision: true, draftDisclosureVersion: true },
           })
         : [];
       return { event, view, roster };
@@ -404,7 +405,7 @@ export class EventDraftService {
         where: { guildId: control.guildId, id: control.eventId },
         select: { id: true },
       });
-      if (!event) throw new Error("Event not found in this server.");
+      if (!event) throw new EventRequestError("Event not found in this server.");
       const updated = await tx.eventDraft.updateMany({
         where: { eventId: event.id, runId: control.runId, revision: control.expectedRevision },
         data: { displayMessageIds: ids },
@@ -420,18 +421,18 @@ export class EventDraftService {
       const owner = await tx.eventGuildState.findUnique({ where: { guildId } });
       if (!owner?.activeDraftEventId) {
         if (owner?.activeDraftRunId || owner?.activeDraftChannelId)
-          throw new Error("Invalid event draft ownership.");
+          throw new EventRequestError("Invalid event draft ownership.");
         return null;
       }
       const event = await tx.standaloneEvent.findFirst({
         where: { guildId, id: owner.activeDraftEventId },
       });
-      if (!event) throw new Error("Invalid event draft ownership.");
+      if (!event) throw new EventRequestError("Invalid event draft ownership.");
       const draft = await tx.eventDraft.findUnique({
         where: { eventId: event.id },
       });
       if (!draft || !isUnfinishedEventDraft(draft.status))
-        throw new Error("Invalid event draft ownership.");
+        throw new EventRequestError("Invalid event draft ownership.");
       await requireOwnership(tx, guildId, draft);
       return projection(draft, await loadContext(tx, event.id), event);
     });
@@ -446,9 +447,9 @@ export class EventDraftService {
     return eventTransaction(this.db, async (tx) => {
       const { event, draft } = await controlledDraft(tx, input);
       if (draft.pickingChannelId !== input.channelId)
-        throw new Error("Use the event picking channel.");
+        throw new EventRequestError("Use the event picking channel.");
       if (draft.status !== "ACTIVE")
-        throw new Error("This draft is not accepting picks.");
+        throw new EventRequestError("This draft is not accepting picks.");
       const context = await loadContext(tx, event.id);
       const issue = configurationIssue(event, context, draft);
       if (issue)
@@ -458,10 +459,10 @@ export class EventDraftService {
         };
       const turn = projection(draft, context).nextTurn;
       if (!turn || turn.captainDiscordId !== input.captainDiscordId)
-        throw new Error("It is not your captain turn.");
+        throw new EventRequestError("It is not your captain turn.");
       const signup = resolveDraftIdentifier(context.roster, input.identifier);
       if (!remaining(context, draft).some((r) => r.id === signup.id))
-        throw new Error(
+        throw new EventRequestError(
           "That player is not eligible for this draft or is already assigned."
         );
       const picked = await this.teams.assignLocked(
@@ -530,12 +531,12 @@ export class EventDraftService {
         ...control,
       });
       if (draft.status !== "AWAITING_CONFIRMATION")
-        throw new Error("The draft must be awaiting confirmation.");
+        throw new EventRequestError("The draft must be awaiting confirmation.");
       const context = await loadContext(tx, eventId);
       const issue = configurationIssue(event, context, draft);
       if (issue) return { event, draft: await invalidate(tx, draft, issue) };
       if (nextTurn(context, draft))
-        throw new Error("There are still eligible draft picks.");
+        throw new EventRequestError("There are still eligible draft picks.");
       const confirmed = await this.teams.confirmLocked(tx, event);
       const completed = await tx.eventDraft.update({
         where: { id: draft.id },

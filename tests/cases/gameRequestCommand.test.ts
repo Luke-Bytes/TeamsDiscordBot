@@ -1,4 +1,7 @@
+import GameRequestCommand from "../../src/commands/GameRequestCommand";
 import GameCommand from "../../src/commands/GameCommand";
+import { InteractionContextType, ApplicationCommandOptionType } from "discord.js";
+import { serializeCommand } from "../../src/commands/CommandContexts";
 import { prismaClient } from "../../src/database/prismaClient";
 import { assert } from "../framework/assert";
 import { createChatInputInteraction } from "../framework/mocks";
@@ -10,16 +13,16 @@ function replyContent(interaction: { replies: any[] }): string {
   return typeof payload === "string" ? payload : String(payload?.content ?? "");
 }
 
-test("/game request fills template with stored leader ign and defaults", async () => {
+test("/game-request fills template with stored leader ign and defaults", async () => {
   const originalByDiscord = (prismaClient as any).player.byDiscordSnowflake;
   (prismaClient as any).player.byDiscordSnowflake = async () => ({
     latestIGN: "Notch",
   });
 
   try {
-    const cmd = new GameCommand();
+    const cmd = new GameRequestCommand();
     const interaction = createChatInputInteraction("U1", {
-      subcommand: "request",
+      commandName: "game-request",
       strings: {
         time: "1783774800",
         banned_classes: "SWA",
@@ -27,6 +30,8 @@ test("/game request fills template with stored leader ign and defaults", async (
       },
     });
 
+    // Standalone commands must not call getSubcommand (Discord throws).
+    interaction.options.getSubcommand = () => { throw new Error("No subcommand"); };
     await cmd.execute(interaction);
     const content = replyContent(interaction);
 
@@ -54,14 +59,14 @@ test("/game request fills template with stored leader ign and defaults", async (
   }
 });
 
-test("/game request leaves leader ign blank when no latestIGN exists", async () => {
+test("/game-request leaves leader ign blank when no latestIGN exists", async () => {
   const originalByDiscord = (prismaClient as any).player.byDiscordSnowflake;
   (prismaClient as any).player.byDiscordSnowflake = async () => null;
 
   try {
-    const cmd = new GameCommand();
+    const cmd = new GameRequestCommand();
     const interaction = createChatInputInteraction("U1", {
-      subcommand: "request",
+      commandName: "game-request",
       strings: {
         time: "1783774800",
         banned_classes: "none",
@@ -97,16 +102,16 @@ test("/game request leaves leader ign blank when no latestIGN exists", async () 
   }
 });
 
-test("/game request accepts natural language time", async () => {
+test("/game-request accepts natural language time", async () => {
   const originalByDiscord = (prismaClient as any).player.byDiscordSnowflake;
   (prismaClient as any).player.byDiscordSnowflake = async () => ({
     latestIGN: "Notch",
   });
 
   try {
-    const cmd = new GameCommand();
+    const cmd = new GameRequestCommand();
     const interaction = createChatInputInteraction("U1", {
-      subcommand: "request",
+      commandName: "game-request",
       strings: {
         time: "2025-01-01 19:00",
         timezone: "GMT",
@@ -124,5 +129,52 @@ test("/game request accepts natural language time", async () => {
     );
   } finally {
     (prismaClient as any).player.byDiscordSnowflake = originalByDiscord;
+  }
+});
+
+test("/game-request is standalone and DM-enabled without exposing /game", () => {
+  const command = new GameRequestCommand();
+  const data = serializeCommand(command, false);
+  assert(data.name === "game-request", "Standalone name");
+  assert("contexts" in data && data.contexts?.includes(InteractionContextType.BotDM), "DM enabled");
+  assert("options" in data && data.options?.length === 7 &&
+    data.options.every((option) => option.type === ApplicationCommandOptionType.String), "Seven top-level string options");
+  const game = serializeCommand(new GameCommand(), false);
+  assert("contexts" in game && game.contexts?.length === 1 &&
+    game.contexts[0] === InteractionContextType.Guild, "Game remains guild-only");
+  assert("options" in game && !game.options?.some((option) => option.name === "request"), "Old subcommand removed");
+});
+
+test("/game-request autocompletes top-level map and banned classes", async () => {
+  const command = new GameRequestCommand();
+  const complete = async (name: string, value: string) => {
+    let results: { name: string; value: string }[] = [];
+    await command.handleAutocomplete({
+      options: { getFocused: () => ({ name, value }) },
+      respond: async (choices: typeof results) => { results = choices; },
+    } as any);
+    return results;
+  };
+  assert((await complete("map", "RANDOM")).some((choice) => choice.value === "random"), "Map match");
+  assert((await complete("banned_classes", "NONE")).some((choice) => choice.value === "none"), "Class match");
+  assert((await complete("map", "")).length <= 25, "Discord choice limit");
+  assert((await complete("banned_classes", "zzzzzz")).length === 0, "No matches");
+  assert((await complete("time", "")).length === 0, "Unknown option");
+});
+
+test("/game-request rejects invalid time before looking up a player", async () => {
+  const original = (prismaClient as any).player.byDiscordSnowflake;
+  (prismaClient as any).player.byDiscordSnowflake = async () => {
+    throw new Error("Unexpected player lookup");
+  };
+  try {
+    const interaction = createChatInputInteraction("U1", {
+      commandName: "game-request",
+      strings: { time: "not a date", map: "Nature", banned_classes: "none" },
+    });
+    await new GameRequestCommand().execute(interaction);
+    assert(replyContent(interaction).includes("Could not parse"), "Helpful time error");
+  } finally {
+    (prismaClient as any).player.byDiscordSnowflake = original;
   }
 });

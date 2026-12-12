@@ -133,6 +133,49 @@ test("event capacity concurrency promotion editing and guild isolation", async (
   );
 });
 
+test("manual reserve promotion expands finite capacity atomically and first-time event signup links Minecraft identity", async () => {
+  const guild = "manual-promotion-integration";
+  const linked = await player(241);
+  const blank = await player(242, false);
+  const newcomer = "100000000000000243";
+  mockMinecraft([[242, "EventBlank"], [243, "EventNew"], [244, "EventLegacy"]]);
+  try {
+    const event = await events.create(guild, linked.discordSnowflake, { ...input, capacity: 1 });
+    await events.open(guild, event.id);
+    const app = form(event.formRevision);
+    await events.signup(guild, event.id, linked.discordSnowflake, app);
+    await rejects(events.identity(newcomer), /Minecraft account linked yet/);
+    const identity = await events.identity(newcomer, "EventNew");
+    equal(await db.player.findUnique({ where: { discordSnowflake: newcomer } }), null, "Opening an event form does not create an identity");
+    const reserves = await Promise.all([
+      events.signup(guild, event.id, blank.discordSnowflake, { ...app, minecraftUsername: "EventBlank", expectedMinecraftUUID: uuid(242) }),
+      events.signup(guild, event.id, newcomer, { ...app, minecraftUsername: identity.username, expectedMinecraftUUID: identity.uuid }),
+    ]);
+    equal(reserves.map(row => row.status), ["RESERVE", "RESERVE"], "Both new applicants start as reserves");
+    const profile = await db.player.findUniqueOrThrow({ where: { discordSnowflake: newcomer } });
+    equal(profile.primaryMinecraftAccount, uuid(243), "New Player identity committed with application");
+    equal(profile.latestIGN, "EventNew", "Verified IGN saved");
+    const linkedBlank = await db.player.findUniqueOrThrow({ where: { discordSnowflake: blank.discordSnowflake } });
+    equal(linkedBlank.primaryMinecraftAccount, uuid(242), "Existing unlinked profile updated");
+    await rejects(events.identity("100000000000000999", "EventNew"), /already linked/);
+    await events.close(guild, event.id);
+    const promoted = await Promise.all(reserves.map(row => events.promoteReserve(guild, event.id, row.discordUserId)));
+    equal(promoted.map(row => row.capacityIncreasedTo).sort(), [2, 3], "Concurrent promotions expand sequentially under the event lock");
+    equal((await events.get(guild, event.id)).capacity, 3, "No lost capacity update");
+    equal(await db.eventSignup.count({ where: { eventId: event.id, status: "CONFIRMED" } }), 3, "Every selected player confirmed");
+    await rejects(events.promoteReserve(guild, event.id, newcomer), /reserve sign-up/);
+    equal((await events.get(guild, event.id)).capacity, 3, "Repeat promotion cannot increase capacity");
+    await db.standaloneEvent.update({ where: { id: event.id }, data: { capacity: 0 } });
+    const legacy = await events.signup(guild, event.id, "100000000000000244", { ...app, minecraftUsername: "EventLegacy" });
+    equal(legacy.status, "RESERVE", "Closed legacy unlimited event queues reserve");
+    const last = await events.promoteReserve(guild, event.id, legacy.discordUserId);
+    equal(last.capacityIncreasedTo, null, "Unlimited promotion never increases a limit");
+    equal((await db.standaloneEvent.findUniqueOrThrow({ where: { id: event.id } })).capacity, 0, "Legacy zero is preserved as unlimited");
+  } finally {
+    restoreMinecraft();
+  }
+});
+
 test("event identity mutation atomically updates active applications and rejects owners", async () => {
   const p = await player(210),
     other = await player(211);

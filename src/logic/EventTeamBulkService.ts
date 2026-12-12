@@ -1,3 +1,4 @@
+import { EventRequestError } from "./EventRequestError";
 import type {
   EventSignup,
   EventTeam,
@@ -53,10 +54,10 @@ export interface BulkTeamPlan {
 
 export function parseBulkPlayers(input: string): string[] {
   if (input.length > MAX_BULK_INPUT)
-    throw new Error("Player list is too long.");
+    throw new EventRequestError("Player list is too long.");
   const tokens = input.split(/[\s,;|]+/u).filter(Boolean);
   if (!tokens.length || tokens.length > MAX_BULK_PLAYERS)
-    throw new Error(
+    throw new EventRequestError(
       `Enter 1–${MAX_BULK_PLAYERS} Minecraft IGNs or Discord mentions/IDs.`
     );
   return tokens;
@@ -161,7 +162,7 @@ export class EventTeamBulkService {
     input: BulkTeamInput
   ) {
     if (!["OPEN", "CLOSED"].includes(event.state))
-      throw new Error("Teams can only be edited in active events.");
+      throw new EventRequestError("Teams can only be edited in active events.");
     await assertNoActiveEventDraft(tx, event.id);
     const teams = await tx.eventTeam.findMany({
       where: {
@@ -171,7 +172,7 @@ export class EventTeamBulkService {
       select: { id: true, name: true, playingCapacity: true },
     });
     const team = teams.find((t) => t.id === input.teamId);
-    if (!team) throw new Error("Team not found in this event.");
+    if (!team) throw new EventRequestError("Team not found in this event.");
     const roster = await tx.eventSignup.findMany({
       where: { eventId: event.id },
       select: {
@@ -193,7 +194,7 @@ export class EventTeamBulkService {
       const event = await tx.standaloneEvent.findFirst({
         where: { id: input.eventId, guildId: input.guildId },
       });
-      if (!event) throw new Error("Event not found in this server.");
+      if (!event) throw new EventRequestError("Event not found in this server.");
       return this.plan(tx, event, input);
     });
   }
@@ -218,12 +219,12 @@ export class EventTeamBulkService {
           expected.errors.length ||
           JSON.stringify(plan) !== JSON.stringify(expected))
       )
-        throw new Error(
+        throw new EventRequestError(
           "Bulk assignment preview is stale or invalid. Run the command again."
         );
       if (plan.errors.length) {
         const details = plan.errors.join("\n");
-        throw new Error(
+        throw new EventRequestError(
           "No players assigned. Correct the following errors:\n" +
             (details.length > 1700 ? details.slice(0, 1700) + "… (more errors; check the remaining players)" : details)
         );
@@ -241,7 +242,7 @@ export class EventTeamBulkService {
           })),
         });
         if (result.count !== added.length)
-          throw new Error("Team membership changed; run the command again.");
+          throw new EventRequestError("Team membership changed; run the command again.");
       }
       if (moved.length) {
         const result = await tx.eventTeamMembership.updateMany({
@@ -253,7 +254,7 @@ export class EventTeamBulkService {
           data: { teamId: input.teamId },
         });
         if (result.count !== moved.length)
-          throw new Error("Team membership changed; run the command again.");
+          throw new EventRequestError("Team membership changed; run the command again.");
       }
       await queueTeamRoleSync(
         tx,

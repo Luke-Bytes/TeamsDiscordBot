@@ -90,7 +90,7 @@ test("/help lists all reviewed executable player paths from the actual registry"
     ?.embeds?.[0]?.toJSON().fields ?? [];
   assert(
     fields.find((field: any) => field.name === "Utilities")?.value.includes(
-      "**/game request** — Generate a formatted game request to send to Shotbow hosts"
+      "**/game-request** — Generate a formatted game request to send to Shotbow hosts"
     ),
     "External host request template is described accurately under utilities"
   );
@@ -100,7 +100,7 @@ test("/help lists all reviewed executable player paths from the actual registry"
   const expected = [
     "ask", "website", "wiki", "shotbow", "maps",
     "register", "unregister", "registered", "sign up", "sign edit",
-    "sign view", "sign withdraw", "spectate", "need", "game request",
+    "sign view", "sign withdraw", "spectate", "need", "game-request",
     "captainnominate", "class ban", "class bans", "team list", "teamless",
     "plan make", "missing", "mvp vote", "forfeit",
     "profile", "profilecreate", "stats", "history", "leaderboards", "titles", "wrapped",
@@ -132,7 +132,7 @@ test("global command contexts allow bot DMs by default and hide guild-only opera
   const handler = new CommandHandler();
   handler.loadCommands();
   const expected = [
-    "ask", "coinflip", "help", "history", "leaderboards", "maps", "name",
+    "ask", "coinflip", "game-request", "help", "history", "leaderboards", "maps", "name",
     "profile", "profilecreate", "season", "shotbow", "stats", "timestamp",
     "titles", "website", "wiki", "wrapped",
   ];
@@ -158,7 +158,7 @@ test("/help in bot DMs lists available commands and only read-only season paths"
   await handler.helpCommand.execute(i);
   const fields = i.replies[0].payload.embeds[0].toJSON().fields ?? [];
   const text = fields.map((field: any) => field.value).join("\n");
-  for (const name of ["name history", "shotbow", "stats", "season view", "season status"]) {
+  for (const name of ["name history", "shotbow", "stats", "season view", "season status", "game-request"]) {
     assert(text.includes(`**/${name}**`), "Missing DM path: " + name);
   }
   for (const name of ["register", "nickname", "punished", "igns", "game request", "season configure"]) {

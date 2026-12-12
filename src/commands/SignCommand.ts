@@ -1,9 +1,11 @@
+import { EventRequestError, EventUsernameRequired, eventRequestMessage } from "../logic/EventRequestError";
 import { randomUUID } from "crypto";
 import {
   ActionRowBuilder,
   ButtonBuilder,
   ButtonInteraction,
   ButtonStyle,
+  ChannelType,
   ChatInputCommandInteraction,
   MessageFlags,
   ModalBuilder,
@@ -29,6 +31,7 @@ import {
   eventTeamAssignmentText,
 } from "./EventPresentation";
 import { eventTeamService } from "../logic/EventTeamService";
+import { reservedResource } from "../logic/EventTeamDiscordResources";
 import {
   EVENT_DRAFT_DISCLOSURE_VERSION,
   EVENT_DRAFT_DISCLOSURE_NOTICE,
@@ -92,6 +95,7 @@ export default class SignCommand implements Command {
       s.setName("withdraw").setDescription("Withdraw your current application")
     );
   private sessions = new Map<string, Session>();
+  private usernamePrompts = new Map<string, { userId: string; guildId: string; channelId: string; eventId: string; expires: number }>();
 
   async execute(i: ChatInputCommandInteraction): Promise<void> {
     if (
@@ -111,7 +115,7 @@ export default class SignCommand implements Command {
       const row = roster.find((r) => r.discordUserId === i.user.id);
       const action = i.options.getSubcommand();
       if (action === "view") {
-        if (!row) throw new Error("You have not applied for this event.");
+        if (!row) throw new EventRequestError("You have not applied for this event.");
         const teams = await eventTeamService.list(i.guildId, event.id);
         const assignment = eventTeamAssignments(teams).get(row.id);
         const teamLine = teams.length
@@ -139,36 +143,77 @@ export default class SignCommand implements Command {
         return;
       }
       if (event.state === "DRAFT" || event.state === "FINISHED")
-        throw new Error("This event is not accepting changes.");
+        throw new EventRequestError("This event is not accepting changes.");
       if (action === "withdraw") {
         if (!row || row.status === "WITHDRAWN")
-          throw new Error("You do not have an active application.");
-        await eventService.withdraw(i.guildId, event.id, i.user.id);
+          throw new EventRequestError("You do not have an active application.");
+        const withdrawn = await eventService.withdraw(i.guildId, event.id, i.user.id);
+        let notificationFailed = false;
+        if (withdrawn.withdrawnTeam) {
+          try {
+            const channel = reservedResource(withdrawn.withdrawnTeam) ? null : await i.guild?.channels.fetch(withdrawn.withdrawnTeam);
+            if (!channel || channel.type !== ChannelType.GuildText || channel.guild.id !== i.guildId)
+              throw new Error("Event team text channel unavailable");
+            await channel.send({
+              content: `**${eventDisplay(row.minecraftUsername)}** has withdrawn from the event. You'll need to find a replacement if they were playing.`,
+              allowedMentions: { parse: [] },
+            });
+          } catch (error) {
+            console.warn("[events] Withdrawal saved but team notification failed", error);
+            notificationFailed = true;
+          }
+        }
         await syncEventDiscord(i.client, i.guildId);
         await i.editReply({
-          content: `<@${i.user.id}> has withdrawn from ${eventDisplay(event.title)}.`,
+          content: `<@${i.user.id}> has withdrawn from ${eventDisplay(event.title)}.${notificationFailed ? " I couldn't notify their team channel; please let the team know." : ""}`,
           allowedMentions: { parse: [] },
         });
         return;
       }
       if (action === "edit" && (!row || row.status === "WITHDRAWN"))
-        throw new Error("Use /sign up to apply first.");
+        throw new EventRequestError("Use /sign up to apply first.");
       if (action === "up" && row && row.status !== "WITHDRAWN")
-        throw new Error(
+        throw new EventRequestError(
           "You have already applied. Use /sign edit to correct your answers."
         );
-      const identity = await eventService.identity(
-        i.user.id,
-        i.options.getString("minecraft-username") ?? undefined
-      );
+      let identity: Awaited<ReturnType<typeof eventService.identity>>;
+      try {
+        identity = await eventService.identity(
+          i.user.id,
+          action === "up" ? i.options.getString("minecraft-username") ?? undefined : undefined
+        );
+      } catch (error) {
+        if (!(error instanceof EventUsernameRequired) || action !== "up") throw error;
+        for (const [key, prompt] of this.usernamePrompts)
+          if (prompt.expires < Date.now() || prompt.userId === i.user.id) this.usernamePrompts.delete(key);
+        const token = randomUUID();
+        this.usernamePrompts.set(token, { userId: i.user.id, guildId: i.guildId, channelId: i.channelId, eventId: event.id, expires: Date.now() + 30 * 60_000 });
+        await i.editReply({ content: "You'll need to link your Minecraft username first. Check your private prompt, or use /sign up with the minecraft-username option.", allowedMentions: { parse: [] } });
+        await i.followUp({ content: "Enter your Minecraft IGN to continue signing up. Your account will be linked when you submit the event form.", flags: MessageFlags.Ephemeral, components: [new ActionRowBuilder<ButtonBuilder>().addComponents(new ButtonBuilder().setCustomId(`sign_ign:${token}`).setLabel("Enter Minecraft IGN").setStyle(ButtonStyle.Primary))] });
+        return;
+      }
+      const session = this.createSession(i.user.id, i.guildId, i.channelId, event, roster, row, action === "edit", identity);
+      await i.editReply({
+        content: action === "edit" ? "Application editing opened. Check your private form to continue." : "Complete your private form to sign up.",
+        allowedMentions: { parse: [] },
+      });
+      await i.followUp({ ...this.page(session), flags: MessageFlags.Ephemeral });
+    } catch (error) {
+      await i.editReply({ content: eventRequestMessage(error), allowedMentions: { parse: [] } });
+    }
+  }
+
+  private createSession(userId: string, guildId: string, channelId: string, event: EventRecord, roster: Awaited<ReturnType<typeof eventService.roster>>, row: Awaited<ReturnType<typeof eventService.roster>>[number] | undefined, editing: boolean, identity: Awaited<ReturnType<typeof eventService.identity>>): Session {
+      for (const [key, prompt] of this.usernamePrompts)
+        if (prompt.expires < Date.now() || prompt.userId === userId) this.usernamePrompts.delete(key);
       for (const [key, session] of this.sessions)
-        if (session.expires < Date.now() || session.userId === i.user.id)
+        if (session.expires < Date.now() || session.userId === userId)
           this.sessions.delete(key);
       const session: Session = {
         id: randomUUID(),
-        userId: i.user.id,
-        guildId: i.guildId,
-        channelId: i.channelId,
+        userId,
+        guildId,
+        channelId,
         event,
         questions: eventQuestions(event),
         answers:
@@ -180,9 +225,9 @@ export default class SignCommand implements Command {
         index: 0,
         reviewPage: 0,
         expires: Date.now() + 30 * 60_000,
-        editing: action === "edit",
+        editing,
         reserveApplication:
-          action === "up" &&
+          !editing &&
           !regularEventSignupOpen(
             { ...event, state: event.state as EventLifecycle },
             roster.filter((r) => r.status === "CONFIRMED").length,
@@ -191,29 +236,15 @@ export default class SignCommand implements Command {
         expectedSignupUpdatedAt: row?.updatedAt,
       };
       this.sessions.set(session.id, session);
-      await i.editReply({
-        content:
-          action === "edit"
-            ? "Application editing opened. Check your private form to continue."
-            : "Complete your private form to sign up.",
-        allowedMentions: { parse: [] },
-      });
-      await i.followUp({
-        ...this.page(session),
-        flags: MessageFlags.Ephemeral,
-      });
-    } catch (error) {
-      await i.editReply({
-        content: "Unable to complete the event request. See the private error.",
-        allowedMentions: { parse: [] },
-      });
-      await i.followUp({
-        content:
-          error instanceof Error ? error.message : "Unable to load event.",
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
-    }
+      return session;
+  }
+
+  private usernamePrompt(i: ButtonInteraction | ModalSubmitInteraction) {
+    const token = i.customId.split(":")[1];
+    const prompt = this.usernamePrompts.get(token);
+    if (!prompt || prompt.expires < Date.now() || prompt.userId !== i.user.id || prompt.guildId !== i.guildId || prompt.channelId !== i.channelId || i.channelId !== ConfigManager.getConfig().channels.eventSignUps)
+      throw new EventRequestError("This sign-up prompt has expired. Use /sign up again.");
+    return { token, prompt };
   }
 
   private async session(i: Component): Promise<Session | undefined> {
@@ -356,6 +387,11 @@ export default class SignCommand implements Command {
   }
   async handleButtonPress(i: ButtonInteraction): Promise<void> {
     try {
+      if (i.customId.startsWith("sign_ign:")) {
+        const { token } = this.usernamePrompt(i);
+        await i.showModal(new ModalBuilder().setCustomId(`sign_ign_submit:${token}`).setTitle("Link your Minecraft account").addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(new TextInputBuilder().setCustomId("ign").setLabel("Minecraft username").setStyle(TextInputStyle.Short).setMinLength(1).setMaxLength(16).setRequired(true))));
+        return;
+      }
       const s = await this.session(i);
       if (!s) return;
       const action = i.customId.split(":")[0].slice(5);
@@ -395,7 +431,7 @@ export default class SignCommand implements Command {
           s.index < s.questions.length ||
           s.reviewPage !== this.review(s).length - 1
         )
-          throw new Error("Review all pages before submitting.");
+          throw new EventRequestError("Review all pages before submitting.");
         await i.deferUpdate();
         const result = await eventService.signup(
           s.guildId,
@@ -437,7 +473,7 @@ export default class SignCommand implements Command {
           (!answer ||
             (Array.isArray(answer) ? answer.length === 0 : !answer.trim()))
         )
-          throw new Error("Answer this required question before continuing.");
+          throw new EventRequestError("Answer this required question before continuing.");
         s.index = Math.min(s.index + 1, s.questions.length);
         s.reviewPage = 0;
       }
@@ -459,13 +495,13 @@ export default class SignCommand implements Command {
       const s = await this.session(i);
       if (!s) return;
       if (Number(i.customId.split(":")[2]) !== s.index)
-        throw new Error("This choice form is stale.");
+        throw new EventRequestError("This choice form is stale.");
       const q = s.questions[s.index];
       if (!q || !q.options)
-        throw new Error("That question is no longer active.");
+        throw new EventRequestError("That question is no longer active.");
       const selected = i.values.map((value) => q.options![Number(value)]);
       if (selected.some((value) => value === undefined))
-        throw new Error("Invalid choice.");
+        throw new EventRequestError("Invalid choice.");
       s.answers[q.id] =
         q.type === "SINGLE_CHOICE" ? (selected[0] ?? "") : selected;
       await i.update(this.page(s));
@@ -475,13 +511,29 @@ export default class SignCommand implements Command {
   }
   async handleModalSubmit(i: ModalSubmitInteraction): Promise<void> {
     try {
+      if (i.customId.startsWith("sign_ign_submit:")) {
+        const { token, prompt } = this.usernamePrompt(i);
+        await i.deferReply({ flags: MessageFlags.Ephemeral });
+        const event = await eventService.get(prompt.guildId);
+        if (event.id !== prompt.eventId || !["OPEN", "CLOSED"].includes(event.state)) throw new EventRequestError("This event is no longer accepting applications. Use /sign up again.");
+        const roster = await eventService.roster(prompt.guildId, event.id);
+        const row = roster.find((r) => r.discordUserId === prompt.userId);
+        if (row && row.status !== "WITHDRAWN") throw new EventRequestError("You have already applied. Use /sign edit to correct your answers.");
+        const identity = await eventService.identity(prompt.userId, i.fields.getTextInputValue("ign"));
+        // Another modal may have completed while account verification was in flight.
+        this.usernamePrompt(i);
+        this.usernamePrompts.delete(token);
+        const session = this.createSession(prompt.userId, prompt.guildId, prompt.channelId, event, roster, row, false, identity);
+        await i.editReply(this.page(session));
+        return;
+      }
       const s = await this.session(i);
       if (!s) return;
       if (Number(i.customId.split(":")[2]) !== s.index)
-        throw new Error("This answer form is stale.");
+        throw new EventRequestError("This answer form is stale.");
       const q = s.questions[s.index];
       if (!q || !q.type.endsWith("TEXT"))
-        throw new Error("Invalid text question.");
+        throw new EventRequestError("Invalid text question.");
       s.answers[q.id] = i.fields.getTextInputValue("answer").trim();
       if (i.isFromMessage()) await i.update(this.page(s));
       else await i.reply({ ...this.page(s), flags: MessageFlags.Ephemeral });
@@ -491,13 +543,12 @@ export default class SignCommand implements Command {
   }
   private async error(i: Component, error: unknown) {
     const payload = {
-      content:
-        error instanceof Error
-          ? error.message
-          : "Unable to process event form.",
+      content: eventRequestMessage(error),
       allowedMentions: { parse: [] as [] },
     };
-    if (i.deferred || i.replied)
+    if (i.customId.startsWith("sign_ign_submit:") && i.deferred && !i.replied)
+      await i.editReply(payload);
+    else if (i.deferred || i.replied)
       await i.followUp({ ...payload, flags: MessageFlags.Ephemeral });
     else await i.reply({ ...payload, flags: MessageFlags.Ephemeral });
   }

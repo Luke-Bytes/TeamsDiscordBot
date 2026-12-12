@@ -520,9 +520,9 @@ test("production event command dispatch and captain message routing recover disp
     const pool = discord.messages.get(initialIds[1]).embeds[0].description;
     assert(
       pool.includes("public-one") &&
-        pool.includes("legacy-answer") &&
+        !pool.includes("legacy-answer") &&
         !pool.includes("NEVER_PUBLISH"),
-      "Public pool shows selected answers including those from legacy signups"
+      "Public pool displays only consented selected answers"
     );
     discord.messages.delete(initialIds[1]);
     await discord.slash(handler, "draft", "status");

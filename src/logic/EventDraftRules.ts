@@ -1,3 +1,4 @@
+import { EventRequestError } from "./EventRequestError";
 import type {
   EventDraft,
   EventDraftFormat,
@@ -20,7 +21,7 @@ export function validateDraftOrder(
     new Set(order).size !== order.length ||
     teamIds.some((id) => !order.includes(id))
   )
-    throw new Error("Specify every team exactly once (2–16 teams).");
+    throw new EventRequestError("Specify every team exactly once (2–16 teams).");
 }
 
 /** Capacities count playing captains but never non-playing captains. */
@@ -33,7 +34,7 @@ export function balancedDraftCapacities(
     !Number.isSafeInteger(playingParticipants) ||
     playingParticipants < teamIds.length
   )
-    throw new Error("Not enough playing participants for every team.");
+    throw new EventRequestError("Not enough playing participants for every team.");
   const base = Math.floor(playingParticipants / teamIds.length);
   const remainder = playingParticipants % teamIds.length;
   return new Map(
@@ -52,7 +53,7 @@ export function draftTeamAt(
     cursor < 0 ||
     (format !== "STANDARD" && format !== "SNAKE")
   )
-    throw new Error("Invalid draft cursor or format.");
+    throw new EventRequestError("Invalid draft cursor or format.");
   const round = Math.floor(cursor / order.length);
   const index = cursor % order.length;
   return order[
@@ -99,7 +100,7 @@ export function spentDraftSlots(
     pickCount < 0 ||
     pickCount > available
   )
-    throw new Error("Invalid persisted draft pick count.");
+    throw new EventRequestError("Invalid persisted draft pick count.");
   let cursor = 0;
   for (let i = 0; i < pickCount; i++) {
     const turn = nextDraftTurn(
@@ -108,7 +109,7 @@ export function spentDraftSlots(
       cursor,
       (id) => spent.get(id)! < (capacities.get(id) ?? 0)
     );
-    if (!turn) throw new Error("Invalid persisted draft turn sequence.");
+    if (!turn) throw new EventRequestError("Invalid persisted draft turn sequence.");
     spent.set(turn.teamId, spent.get(turn.teamId)! + 1);
     cursor = turn.cursor + 1;
   }
@@ -128,16 +129,16 @@ export function resolveDraftIdentifier<T extends DraftRosterIdentity>(
   identifier: string
 ): T {
   const input = identifier.trim();
-  if (!input) throw new Error("Enter a Minecraft IGN or Discord mention.");
+  if (!input) throw new EventRequestError("Enter a Minecraft IGN or Discord mention.");
   const mention = getUserIdFromMention(input);
   const matches = roster.filter((row) =>
     mention
       ? row.discordUserId === mention
       : row.minecraftUsername.toLowerCase() === input.toLowerCase()
   );
-  if (!matches.length) throw new Error("Player not found in this event.");
+  if (!matches.length) throw new EventRequestError("Player not found in this event.");
   if (matches.length !== 1)
-    throw new Error("Ambiguous player; use a Discord mention.");
+    throw new EventRequestError("Ambiguous player; use a Discord mention.");
   return matches[0];
 }
 
@@ -156,7 +157,7 @@ export function validateQuestions(event: StandaloneEvent, selected: string[]) {
     new Set(selected).size !== selected.length ||
     selected.some((id) => !questions.some((question) => question.id === id))
   )
-    throw new Error("Select valid, unique event question IDs.");
+    throw new EventRequestError("Select valid, unique event question IDs.");
 }
 
 export function validateCaptains(context: EventDraftContext) {
@@ -168,13 +169,13 @@ export function validateCaptains(context: EventDraftContext) {
         !roster.some((r) => r.id === m.signupId && r.status === "CONFIRMED")
     )
   )
-    throw new Error("Draft membership or captain is no longer valid.");
+    throw new EventRequestError("Draft membership or captain is no longer valid.");
   for (const team of teams) {
     if (
       memberships.filter((m) => m.teamId === team.id && m.kind !== "PLAYER")
         .length !== 1
     )
-      throw new Error("Every team must have exactly one confirmed captain.");
+      throw new EventRequestError("Every team must have exactly one confirmed captain.");
   }
 }
 
@@ -267,7 +268,7 @@ export function configurationIssue(
       draft.cursor < 0 ||
       (draft.format !== "STANDARD" && draft.format !== "SNAKE")
     )
-      throw new Error("Essential draft configuration is invalid.");
+      throw new EventRequestError("Essential draft configuration is invalid.");
     const { spent, cursor } = spentSlots(context, draft);
     const scheduled = nextDraftTurn(
       draft.orderedTeamIds,
@@ -287,7 +288,7 @@ export function configurationIssue(
           ).length > spent.get(t.id)!
       )
     )
-      throw new Error("Persisted draft turn sequence is invalid.");
+      throw new EventRequestError("Persisted draft turn sequence is invalid.");
     return null;
   } catch (error) {
     return (error as Error).message;

@@ -8,15 +8,21 @@ export interface EventAdmissionPolicy {
   signupDeadline: Date | null;
 }
 
+/** Both legacy zero/missing values and null represent unlimited capacity. */
+export function effectiveEventCapacity(capacity: number | null | undefined): number | null {
+  return capacity == null || capacity === 0 ? null : capacity;
+}
+
 export function regularEventSignupOpen(
   event: EventAdmissionPolicy,
   confirmedCount: number,
   now: Date
 ): boolean {
+  const capacity = effectiveEventCapacity(event.capacity);
   return (
     event.state === "OPEN" &&
     (!event.signupDeadline || now < event.signupDeadline) &&
-    (event.capacity === null || confirmedCount < event.capacity)
+    (capacity === null || confirmedCount < capacity)
   );
 }
 
@@ -47,12 +53,13 @@ export function eventReservePromotions(
   withdrawalPlaces = 0
 ): string[] {
   if (event.state === "DRAFT" || event.state === "FINISHED") return [];
+  const capacity = effectiveEventCapacity(event.capacity);
   const places =
-    event.capacity === null
+    capacity === null
       ? regularEventSignupOpen(event, confirmedCount, now)
         ? reserves.length
         : withdrawalPlaces
-      : Math.max(0, event.capacity - confirmedCount);
+      : Math.max(0, capacity - confirmedCount);
   return [...reserves]
     .sort(
       (a, b) =>

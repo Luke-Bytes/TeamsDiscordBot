@@ -33,7 +33,8 @@ This is a QC inventory, **not** an AI knowledge source. The offline test compare
 | `winner`           | full       | organiser-game-ops: confirmed winner                                                            |
 | `performance`      | brief      | low-priority utility; consult /help                                                             |
 | `mvp`              | full       | player-actions: vote                                                                            |
-| `game`             | full       | player-actions: request; organiser-game-ops: lifecycle; player-scenarios and organiser-scenarios: scenario commands                     |
+| `game`             | full       | organiser-game-ops: lifecycle; player-scenarios and organiser-scenarios: scenario commands       |
+| `game-request`     | full       | player-actions: request template in servers and bot DMs                                         |
 | `missing`          | brief      | low-priority roster utility; consult /help                                                      |
 | `captainnominate`  | full       | player-actions: nominations                                                                     |
 | `teamless`         | brief      | low-priority roster utility; consult /help                                                      |

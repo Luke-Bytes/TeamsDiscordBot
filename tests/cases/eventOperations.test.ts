@@ -1,0 +1,240 @@
+import { ChannelType, MessageFlags } from "discord.js";
+import { test } from "../framework/test";
+import { assert, assertEqual } from "../framework/assert";
+import SignCommand from "../../src/commands/SignCommand";
+import EventCommand from "../../src/commands/EventCommand";
+import { ConfigManager } from "../../src/ConfigManager";
+import { PermissionsUtil } from "../../src/util/PermissionsUtil";
+import { eventService } from "../../src/logic/EventService";
+import { EventRequestError, EventUsernameRequired, eventRequestMessage } from "../../src/logic/EventRequestError";
+import { eventTeamService } from "../../src/logic/EventTeamService";
+import { eventTeamDiscordSync } from "../../src/logic/EventTeamDiscordSync";
+import { moveEventVoice } from "../../src/logic/EventVoiceTransfers";
+import { eventAdmissionStatus, eventReservePromotions } from "../../src/logic/EventPolicy";
+
+const event: any = { id: "event", guildId: "guild", title: "Cup", state: "OPEN", questions: [], terms: "Rules", formRevision: 1, capacity: null, signupDeadline: null };
+function interaction(action: string, user = "owner"): any {
+  const calls: any[] = [];
+  const i: any = { calls, guildId: "guild", channelId: "event-sign", user: { id: user }, options: { getSubcommand: () => action, getSubcommandGroup: () => null, getString: () => null }, fields: { getTextInputValue: () => "NewPlayer" } };
+  for (const method of ["reply", "editReply", "followUp", "showModal", "deferUpdate"])
+    i[method] = async (payload: any) => calls.push({ method, payload });
+  i.deferReply = async (payload: any) => { i.deferred = true; calls.push({ method: "deferReply", payload }); };
+  return i;
+}
+function payload(i: any, method: string) {
+  return i.calls.find((call: any) => call.method === method)?.payload;
+}
+
+test("unlinked event applicants receive a private IGN modal with bound ownership and can complete the form", async () => {
+  const config = ConfigManager.getConfig();
+  const channel = config.channels.eventSignUps;
+  const originals = { get: eventService.get, roster: eventService.roster, identity: eventService.identity };
+  let current = { ...event };
+  let invalid = true;
+  let identities = 0;
+  config.channels.eventSignUps = "event-sign";
+  eventService.get = async () => current;
+  eventService.roster = async () => [];
+  eventService.identity = async (_user, ign) => {
+    if (!ign) throw new EventUsernameRequired();
+    identities++;
+    if (invalid) throw new EventRequestError("Could not verify that Minecraft username.");
+    return { username: ign, uuid: "a".repeat(32) };
+  };
+  try {
+    const command = new SignCommand();
+    const start = interaction("up");
+    await command.execute(start);
+    assert(payload(start, "editReply").content.includes("minecraft-username"), "Public acknowledgement provides a clear next step");
+    const prompt = payload(start, "followUp");
+    assertEqual(prompt.flags, MessageFlags.Ephemeral, "IGN prompt is private");
+    const button = prompt.components[0].toJSON().components[0].custom_id;
+    const stolen = interaction("up", "intruder");
+    stolen.customId = button;
+    await command.handleButtonPress(stolen);
+    assert(!payload(stolen, "showModal"), "Other players cannot open the prompt");
+    const click = interaction("up");
+    click.customId = button;
+    await command.handleButtonPress(click);
+    const modalId = payload(click, "showModal").toJSON().custom_id;
+    const invalidModal = interaction("up");
+    invalidModal.customId = modalId;
+    await command.handleModalSubmit(invalidModal);
+    assert(payload(invalidModal, "editReply").content.includes("Could not verify"), "Invalid name returns a useful error");
+    invalid = false;
+    const modal = interaction("up");
+    modal.customId = modalId;
+    await command.handleModalSubmit(modal);
+    assertEqual(payload(modal, "deferReply").flags, MessageFlags.Ephemeral, "Form remains private");
+    assert(payload(modal, "editReply").content.includes("NewPlayer"), "Verified name appears in review");
+    assert(payload(modal, "editReply").components.length > 0, "Application review is reachable");
+    const duplicate = interaction("up");
+    duplicate.customId = modalId;
+    await command.handleModalSubmit(duplicate);
+    assertEqual(identities, 2, "Consumed prompts cannot reverify or replace the session");
+    const fresh = interaction("up");
+    await command.execute(fresh);
+    const staleClick = interaction("up");
+    staleClick.customId = payload(fresh, "followUp").components[0].toJSON().components[0].custom_id;
+    await command.handleButtonPress(staleClick);
+    current = { ...event, id: "new-event" };
+    const stale = interaction("up");
+    stale.customId = payload(staleClick, "showModal").toJSON().custom_id;
+    await command.handleModalSubmit(stale);
+    assert(payload(stale, "editReply").content.includes("no longer"), "Prompt cannot apply to replacement event");
+    assertEqual(identities, 2, "Stale prompt fails before identity lookup");
+  } finally {
+    config.channels.eventSignUps = channel;
+    Object.assign(eventService, originals);
+  }
+});
+
+test("event reserves command lists only queued reserves and public validation errors stay actionable", async () => {
+  const originals = { get: eventService.get, roster: eventService.roster };
+  const auth = PermissionsUtil.isUserAuthorised;
+  PermissionsUtil.isUserAuthorised = async () => true;
+  eventService.get = async () => event;
+  eventService.roster = async () => [
+    { status: "CONFIRMED", minecraftUsername: "Confirmed", discordUserId: "a" },
+    { status: "RESERVE", minecraftUsername: "First", discordUserId: "b" },
+    { status: "WITHDRAWN", minecraftUsername: "Withdrawn", discordUserId: "c" },
+    { status: "RESERVE", minecraftUsername: "Second", discordUserId: "d" },
+  ] as any;
+  try {
+    const command = new EventCommand();
+    const i = interaction("reserves");
+    await command.execute(i);
+    const response = payload(i, "editReply");
+    assert(response.content.includes("Reserves (2)") && response.content.includes("1. First") && response.content.includes("2. Second"), "FIFO reserve list");
+    assert(!response.content.includes("Confirmed") && !response.content.includes("Withdrawn"), "Other statuses excluded");
+    assertEqual(response.allowedMentions.parse.length, 0, "No reserve pings");
+    eventService.roster = async () => [];
+    const empty = interaction("reserves");
+    await command.execute(empty);
+    assert(payload(empty, "editReply").content.includes("No players"), "Empty list is clear");
+    eventService.get = async () => { throw new EventRequestError("No current event has been opened."); };
+    const error = interaction("reserves");
+    await command.execute(error);
+    assertEqual(payload(error, "editReply").content, "No current event has been opened.", "Public known error");
+    assert(!payload(error, "followUp"), "No redundant private error");
+    const privateError = new Error("secret database details");
+    assert(!eventRequestMessage(privateError).includes(privateError.message), "Unexpected exception details are not published");
+  } finally {
+    PermissionsUtil.isUserAuthorised = auth;
+    Object.assign(eventService, originals);
+  }
+});
+
+test("withdrawal notifies the former team only after commit and reports delivery failure without undoing withdrawal", async () => {
+  const config = ConfigManager.getConfig();
+  const oldChannel = config.channels.eventSignUps, oldRole = config.roles.eventParticipantRole;
+  const originals = { get: eventService.get, roster: eventService.roster, withdraw: eventService.withdraw };
+  const originalSync = eventTeamDiscordSync.sync;
+  config.channels.eventSignUps = "event-sign";
+  config.roles.eventParticipantRole = undefined;
+  eventService.get = async () => event;
+  eventService.roster = async () => [{ id: "row", discordUserId: "owner", status: "CONFIRMED", minecraftUsername: "NewPlayer" }] as any;
+  let committed = false, sent = 0, fail = false, reject = false;
+  eventService.withdraw = async () => {
+    if (reject) throw new EventRequestError("No active application.");
+    committed = true;
+    return { withdrawnTeam: "team-chat" } as any;
+  };
+  eventTeamDiscordSync.sync = async () => ({ complete: true }) as any;
+  function withGuild() {
+    const i = interaction("withdraw");
+    i.guild = { channels: { fetch: async () => ({ type: ChannelType.GuildText, guild: { id: "guild" }, send: async (p: any) => {
+      assert(committed, "No notification before committed withdrawal");
+      if (fail) throw new Error("Missing access");
+      assert(p.content.includes("NewPlayer") && p.content.includes("withdrawn"), "Team receives clear notification");
+      assertEqual(p.allowedMentions.parse.length, 0, "No unsolicited pings");
+      sent++;
+    } }) } };
+    return i;
+  }
+  try {
+    const command = new SignCommand();
+    const i = withGuild();
+    await command.execute(i);
+    assertEqual(sent, 1, "Former team notified");
+    assert(payload(i, "editReply").content.includes("has withdrawn"), "Public success");
+    fail = true;
+    const failure = withGuild();
+    await command.execute(failure);
+    assert(payload(failure, "editReply").content.includes("couldn't notify"), "Committed success includes actionable delivery warning");
+    reject = true;
+    committed = false;
+    await command.execute(withGuild());
+    assertEqual(sent, 1, "Rejected withdrawal sends nothing");
+  } finally {
+    Object.assign(eventService, originals);
+    eventTeamDiscordSync.sync = originalSync;
+    config.channels.eventSignUps = oldChannel;
+    config.roles.eventParticipantRole = oldRole;
+  }
+});
+
+test("event VC moves only confirmed team members in the source VC and reports missing channels or failures", async () => {
+  const config = ConfigManager.getConfig();
+  const oldPicking = config.channels.teamPickingVC;
+  const oldList = eventTeamService.list, oldRoster = eventService.roster;
+  config.channels.teamPickingVC = "picking-voice";
+  const guild: any = { id: "guild" };
+  const makeVoice = (id: string) => ({ id, type: ChannelType.GuildVoice, guild, members: new Map<string, any>() });
+  const picking = makeVoice("picking-voice"), blue = makeVoice("team-blue-voice"), red = makeVoice("team-red-voice");
+  const channels = new Map([picking, blue, red].map(c => [c.id, c]));
+  guild.channels = { fetch: async (id: string) => channels.get(id) };
+  const calls: string[] = [];
+  function member(id: string, source: typeof picking, fail = false) {
+    const m: any = { id, voice: { channelId: source.id, setChannel: async (destination: typeof picking) => {
+      if (fail) throw new Error("Missing permissions");
+      calls.push(id + ":" + destination.id);
+      channels.get(m.voice.channelId)?.members.delete(id);
+      destination.members.set(id, m);
+      m.voice.channelId = destination.id;
+    } } };
+    source.members.set(id, m);
+    return m;
+  }
+  member("captain", picking);
+  member("player", picking);
+  member("outsider", picking);
+  member("reserve", picking);
+  member("fail", picking, true);
+  member("other-team", red);
+  member("missing", picking);
+  eventTeamService.list = async () => [
+    { name: "Blue", discordVoiceChannelId: blue.id, memberships: ["captain", "player", "reserve", "absent", "fail"].map(signupId => ({ signupId, kind: signupId === "captain" ? "NON_PLAYING_CAPTAIN" : "PLAYER" })) },
+    { name: "Red", discordVoiceChannelId: red.id, memberships: [{ signupId: "other-team" }] },
+    { name: "Missing", discordVoiceChannelId: "missing-voice", memberships: [{ signupId: "missing" }] },
+  ] as any;
+  eventService.roster = async () => ["captain", "player", "reserve", "absent", "fail", "other-team", "missing"].map(id => ({ id, discordUserId: id, status: id === "reserve" ? "RESERVE" : "CONFIRMED" })) as any;
+  try {
+    const start = await moveEventVoice(guild, event, "start");
+    assert(start.includes("2 moved") && start.includes("1 failed") && start.includes("VC unavailable"), "Partial outcomes reported");
+    assertEqual(calls.join(","), "captain:team-blue-voice,player:team-blue-voice", "Only assigned confirmed source members move");
+    assert(picking.members.has("outsider") && picking.members.has("reserve"), "Unrelated and reserve members untouched");
+    member("unassigned-visitor", blue);
+    const end = await moveEventVoice(guild, event, "end");
+    assert(end.includes("3 moved"), "Assigned players return from both VCs");
+    assert(blue.members.has("unassigned-visitor"), "Unassigned visitor not moved");
+    assert(picking.members.has("captain") && picking.members.has("player") && picking.members.has("other-team"), "All assigned source members returned");
+    let blocked = false;
+    try { await moveEventVoice(guild, { ...event, guildId: "other" }, "start"); } catch { blocked = true; }
+    assert(blocked, "Cross-guild move rejected");
+  } finally {
+    config.channels.teamPickingVC = oldPicking;
+    eventTeamService.list = oldList;
+    eventService.roster = oldRoster;
+  }
+});
+
+test("zero and absent legacy capacity act like unlimited for admission and FIFO promotions", () => {
+  for (const capacity of [0, undefined, null]) {
+    const policy = { state: "OPEN", capacity, signupDeadline: null } as any;
+    assertEqual(eventAdmissionStatus(policy, 100, new Date()), "CONFIRMED", "No capacity limit");
+    const reserves = [{ id: "later", queuedAt: new Date(2) }, { id: "first", queuedAt: new Date(1) }];
+    assertEqual(eventReservePromotions(policy, 100, reserves).join(","), "first,later", "All reserves admitted in FIFO order");
+    assertEqual(eventReservePromotions({ ...policy, state: "CLOSED" }, 100, reserves, new Date(), 1).join(","), "first", "Closed unlimited event replaces one withdrawal");
+  }
+});

@@ -1,3 +1,4 @@
+import { EventRequestError } from "../logic/EventRequestError";
 import {
   AutocompleteInteraction,
   ChatInputCommandInteraction,
@@ -173,7 +174,7 @@ export async function requireTeamPreflight(
 ) {
   const result = await preflightEventTeams(i.client, i.guildId!, eventId);
   if (!result.ok)
-    throw new Error(
+    throw new EventRequestError(
       result.failures.map((f) => f.message).join("\n") ||
         "Event team preflight failed."
     );
@@ -226,7 +227,7 @@ export async function executeEventTeam(
       investigated = o.getBoolean("investigated");
     if (team || token || resource || investigated) {
       if (!team || !token || !!resource === !!investigated)
-        throw new Error(
+        throw new EventRequestError(
           "Provide team, exact token and either resource ID or investigated:true."
         );
       return teamSyncText(
@@ -262,7 +263,7 @@ export async function executeEventTeam(
       const name = o.getString("name"),
         capacity = o.getInteger("capacity");
       if (name === null && capacity === null)
-        throw new Error("Specify name or capacity.");
+        throw new EventRequestError("Specify name or capacity.");
       await service.update(guild, id, o.getString("team", true), {
         ...(name !== null ? { name } : {}),
         ...(capacity !== null ? { playingCapacity: capacity || null } : {}),
@@ -310,7 +311,7 @@ export async function executeEventTeam(
       await service.delete(guild, id, o.getString("team", true));
       break;
     default:
-      throw new Error("Unknown event team operation.");
+      throw new EventRequestError("Unknown event team operation.");
   }
   return `Team ${action} saved.\n${teamSyncText(await syncEventTeams(i.client, guild, id))}`;
 }

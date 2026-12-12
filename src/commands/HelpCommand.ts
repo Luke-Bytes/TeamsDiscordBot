@@ -24,6 +24,7 @@ const MANUAL_OVERRIDES: Record<string, HelpCategory> = {
   captainnominate: "user",
   team: "organiser",
   game: "organiser",
+  "game-request": "user",
   season: "organiser",
   class: "user",
   forfeit: "user",
@@ -91,7 +92,7 @@ const USER_SECTIONS = [
   },
   {
     name: "Utilities",
-    commands: ["game request", "vc", "timestamp", "coinflip"],
+    commands: ["game-request", "vc", "timestamp", "coinflip"],
   },
   {
     name: "Friendly Wars scenarios",
@@ -108,7 +109,6 @@ const USER_PATHS: ReadonlySet<string> = new Set([
   "team list",
   "season view",
   "season status",
-  "game request",
   "game scenario guide",
   "game scenario open",
   "game scenario report-class",

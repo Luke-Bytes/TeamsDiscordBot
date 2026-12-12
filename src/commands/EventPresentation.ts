@@ -1,3 +1,4 @@
+import { EventRequestError } from "../logic/EventRequestError";
 import { EmbedBuilder } from "discord.js";
 import {
   EventSignup,
@@ -222,12 +223,12 @@ export function eventResponseGrid(
     (questions.length && questionNumber > questions.length) ||
     (!questions.length && questionNumber !== 1)
   )
-    throw new Error(
+    throw new EventRequestError(
       `Question must be between 1 and ${Math.max(1, questions.length)}.`
     );
   const pages = Math.max(1, Math.ceil(rows.length / RESPONSE_PAGE_SIZE));
   if (!Number.isInteger(page) || page < 1 || page > pages)
-    throw new Error(`Page must be between 1 and ${pages}.`);
+    throw new EventRequestError(`Page must be between 1 and ${pages}.`);
 
   const question = questions[questionNumber - 1];
   const shown = rows.slice(

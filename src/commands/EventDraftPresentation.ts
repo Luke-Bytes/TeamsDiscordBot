@@ -16,9 +16,10 @@ import {
   getEventPickingOwnership,
 } from "../logic/EventPickingOwnership";
 import { eventQuestions } from "../logic/EventService";
+import { hasCurrentEventDraftDisclosure } from "../logic/EventDraftDisclosure";
 
 export const EVENT_DRAFT_CONTROL = "event_draft:";
-type DraftAnswerRow = Pick<EventSignup, "id" | "status" | "answers">;
+type DraftAnswerRow = Pick<EventSignup, "id" | "status" | "answers" | "acceptedFormRevision" | "draftDisclosureVersion">;
 const tails = new Map<string, Promise<void>>();
 
 // Neutralise markdown, mentions, line breaks and invisible formatting controls.
@@ -38,6 +39,7 @@ export function publicDraftAnswers(
   signup: DraftAnswerRow,
   selected: readonly string[]
 ): string[] {
+  if (signup.status !== "CONFIRMED" || signup.acceptedFormRevision !== event.formRevision || !hasCurrentEventDraftDisclosure(signup)) return [];
   const answers = signup.answers as Record<string, unknown> | null;
   if (!answers || typeof answers !== "object") return [];
   return eventQuestions(event).flatMap((q) => {

@@ -91,12 +91,12 @@ test("large event draft displays preserve every player and obey Discord limits w
   for (const forbidden of ["UNSELECTED", "@everyone", "<@123>"])
     assert(!all.includes(forbidden), "Never publish " + forbidden);
   assert(
-    all.includes("legacy-answer"),
-    "Selected answer from a legacy signup is shown"
+    !all.includes("legacy-answer"),
+    "Legacy signup answers stay private until explicit disclosure acceptance"
   );
   assert(
-    all.includes("older-form-answer"),
-    "Selected answer from an earlier form revision is shown"
+    !all.includes("older-form-answer"),
+    "Older form answers stay private until current form acceptance"
   );
   assert(all.includes("＠everyone"), "Mention neutralized");
   for (const kind of ["teams", "pool"] as const)

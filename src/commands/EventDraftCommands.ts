@@ -1,3 +1,4 @@
+import { EventRequestError } from "../logic/EventRequestError";
 import {
   ButtonInteraction,
   ChannelType,
@@ -113,13 +114,13 @@ export function resolveOrder(
       (t) => t.id.toLowerCase() === input || t.name.toLowerCase() === input
     );
     if (matches.length !== 1)
-      throw new Error(
+      throw new EventRequestError(
         "Every order entry must match one event team. Use team IDs for ambiguous names."
       );
     return matches[0].id;
   });
   if (ids.length !== teams.length || new Set(ids).size !== ids.length)
-    throw new Error("Specify every team exactly once.");
+    throw new EventRequestError("Specify every team exactly once.");
   return ids;
 }
 
@@ -130,7 +131,7 @@ export function resolvePublicQuestions(
 ): string[] {
   if (!input?.trim()) return [];
   if (!publish)
-    throw new Error(
+    throw new EventRequestError(
       "Set publish:true to acknowledge that selected answers are visible to everyone with access to the picking channel."
     );
   const questions = eventQuestions(event);
@@ -140,13 +141,13 @@ export function resolvePublicQuestions(
       questions.find((q) => q.id === value) ??
       (/^[1-9]\d*$/.test(value) ? questions[Number(value) - 1] : undefined);
     if (!question)
-      throw new Error(
+      throw new EventRequestError(
         "Unknown question. Use /event view to inspect question numbers."
       );
     return question.id;
   });
   if (new Set(ids).size !== ids.length)
-    throw new Error("Do not select a question more than once.");
+    throw new EventRequestError("Do not select a question more than once.");
   return ids;
 }
 
@@ -159,14 +160,14 @@ export async function executeEventDraft(
     eventId = event.id,
     action = i.options.getSubcommand();
   if (action === "start") {
-    if (!start) throw new Error("Draft acquisition is unavailable.");
+    if (!start) throw new EventRequestError("Draft acquisition is unavailable.");
     const channel = Channels.teamPicking;
     if (
       !channel ||
       channel.type !== ChannelType.GuildText ||
       channel.guild.id !== guildId
     )
-      throw new Error(
+      throw new EventRequestError(
         "Configure a shared team-picking text channel in this server."
       );
     const bot = channel.guild.members.me;
@@ -180,7 +181,7 @@ export async function executeEventDraft(
           PermissionFlagsBits.ReadMessageHistory,
         ])
     )
-      throw new Error(
+      throw new EventRequestError(
         "The bot needs View Channel, Send Messages and Read Message History in the picking channel."
       );
     const teams = await eventTeamService.list(guildId, eventId);
@@ -195,13 +196,13 @@ export async function executeEventDraft(
     );
     const format = i.options.getString("format", true);
     if (format !== "STANDARD" && format !== "SNAKE")
-      throw new Error("Invalid format.");
+      throw new EventRequestError("Invalid format.");
     await requireTeamPreflight(i, eventId);
     const organiser = await i.guild?.members
       .fetch({ user: i.user.id, force: true })
       .catch(() => undefined);
     if (!PermissionsUtil.hasRole(organiser, "organiserRole"))
-      throw new Error("Organiser permission could not be verified.");
+      throw new EventRequestError("Organiser permission could not be verified.");
     await start({
       guildId,
       eventId,
@@ -238,7 +239,7 @@ export async function executeEventDraft(
     }
     return `Draft cancelled; draft-created picks removed.${display}\n${teamSyncText(await syncEventTeams(i.client, guildId, eventId))}`;
   }
-  if (action !== "status") throw new Error("Unknown draft operation.");
+  if (action !== "status") throw new EventRequestError("Unknown draft operation.");
   let display = "";
   try {
     await refreshEventDraft(i.client, guildId, eventId);
@@ -353,11 +354,11 @@ export async function handleEventDraftButton(i: ButtonInteraction) {
       owner.draft.revision !== revision ||
       owner.draft.pickingChannelId !== i.channelId
     )
-      throw new Error("Stale draft control. Use /event draft status.");
+      throw new EventRequestError("Stale draft control. Use /event draft status.");
     const eventId = owner.draft.eventId;
     if (action === "confirm") {
       if (i.message.id !== owner.draft.displayMessageIds[0])
-        throw new Error("Stale draft control.");
+        throw new EventRequestError("Stale draft control.");
       const pages = eventPages(
         await confirmEventTeams(i, eventId, {
           runId,
@@ -369,7 +370,7 @@ export async function handleEventDraftButton(i: ButtonInteraction) {
         await i.followUp({ content, allowedMentions: { parse: [] } });
     } else {
       const n = Number(page);
-      if (!Number.isSafeInteger(n) || n < 0) throw new Error("Invalid page.");
+      if (!Number.isSafeInteger(n) || n < 0) throw new EventRequestError("Invalid page.");
       await refreshEventDraft(i.client, i.guildId, eventId, {
         runId,
         revision,

@@ -76,6 +76,7 @@ test("closed event withdrawal promotes FIFO reserves; finishing retains history 
     eventTeam: { count: async () => 0 },
     eventTeamMembership: {
       deleteMany: async () => ({ count: 0 }),
+      findUnique: async () => ({ team: { eventId: "event", discordTextChannelId: "team-chat", deletedAt: null } }),
       findMany: async () => [],
     },
     eventSignup: {
@@ -104,7 +105,8 @@ test("closed event withdrawal promotes FIFO reserves; finishing retains history 
     $transaction: async (run: any) => run(db),
   };
   const service = new EventService(db);
-  await service.withdraw("guild", "event", "confirmed");
+  const withdrawn = await service.withdraw("guild", "event", "confirmed");
+  assertEqual(withdrawn.withdrawnTeam, "team-chat", "Team chat captured before membership removal");
   assertEqual(rows[0].status, "WITHDRAWN", "withdrawal preserved");
   assertEqual(
     rows[2].status,
@@ -245,9 +247,8 @@ test("organiser event views and continuation pages are channel-visible", async (
 
     const error = await run("responses", 2);
     assert(!error[0].payload.flags, "Error acknowledgement is public");
-    assert(!error[1].payload.content.includes("Page must be"), "Error details are not public");
-    assertEqual(error[2].payload.flags, MessageFlags.Ephemeral, "Error detail is private");
-    assert(error[2].payload.content.includes("Page must be"), "Useful validation error is retained");
+    assert(error[1].payload.content.includes("Page must be"), "Safe validation error is visible to organisers");
+    assertEqual(error.length, 2, "No redundant private error follow-up");
 
     PermissionsUtil.isUserAuthorised = async () => false;
     assertEqual((await run("responses")).length, 0, "Unauthorised users receive no event data");

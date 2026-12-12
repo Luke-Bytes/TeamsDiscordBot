@@ -1,3 +1,4 @@
+import { EventRequestError } from "../logic/EventRequestError";
 import {
   ChatInputCommandInteraction,
   InteractionType,
@@ -40,16 +41,16 @@ export function signupAttemptUser(
 export async function remindIncompleteEventSignups(
   i: ChatInputCommandInteraction
 ): Promise<string> {
-  if (!i.guild || !i.guildId) throw new Error("Use this in the event server.");
+  if (!i.guild || !i.guildId) throw new EventRequestError("Use this in the event server.");
   const guildId = i.guildId;
   const event = await eventService.get(guildId);
   if (!event.openedAt || !["OPEN", "CLOSED"].includes(event.state))
-    throw new Error("The current event is not accepting applications.");
+    throw new EventRequestError("The current event is not accepting applications.");
 
   const channelId = ConfigManager.getConfig().channels.eventSignUps;
   const channel = channelId ? await i.guild.channels.fetch(channelId) : null;
   if (!channel?.isTextBased() || !channel.isSendable())
-    throw new Error("The configured event sign-up channel is unavailable.");
+    throw new EventRequestError("The configured event sign-up channel is unavailable.");
   if (
     !channel
       .permissionsFor(i.client.user)
@@ -58,7 +59,7 @@ export async function remindIncompleteEventSignups(
         PermissionFlagsBits.ReadMessageHistory,
       ])
   )
-    throw new Error(
+    throw new EventRequestError(
       "The bot needs View Channel and Read Message History in the sign-up channel."
     );
 
@@ -94,7 +95,7 @@ export async function remindIncompleteEventSignups(
   // encourage someone who explicitly withdrew to reapply.
   const current = await eventService.get(guildId);
   if (current.id !== event.id || !["OPEN", "CLOSED"].includes(current.state))
-    throw new Error(
+    throw new EventRequestError(
       "The current event changed during the scan. No reminders were sent."
     );
   const submitted = new Set(

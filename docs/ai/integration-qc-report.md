@@ -99,7 +99,7 @@ Only the following **literal level-two headings** from the named files are index
 - How do I vote for MVP? `/mvp vote`
 - Can a captain forfeit? `/forfeit`
 - Our team needs a replacement: `/need`
-- How do I propose a special game? `/game request`
+- How do I propose a special game? `/game-request`
 - How do I ask to spectate someone's voice channel? `/spectate`
 - How do I rejoin or stop spectating? `/spectate`
 
