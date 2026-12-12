@@ -18,7 +18,8 @@ export async function syncEventTeamMemberships(
   ctx: GuildResources,
   teams: DiscordTeam[],
   ready: Set<string>,
-  failures: EventTeamSyncFailure[]
+  failures: EventTeamSyncFailure[],
+  verifyFullRoster = false
 ) {
   const guildId = ctx.guild.id;
   const owned = ownedIds(teams);
@@ -97,10 +98,9 @@ export async function syncEventTeamMemberships(
   for (const [id, roleId] of expectedByUser) {
     const cached = ctx.guild.members.cache.get(id);
     if (
-      cached &&
-      !cached.partial &&
-      !cached.roles.cache.has(roleId) &&
-      !byMember.has(id)
+      !byMember.has(id) &&
+      (verifyFullRoster ||
+        (cached && !cached.partial && !cached.roles.cache.has(roleId)))
     )
       byMember.set(id, []);
   }

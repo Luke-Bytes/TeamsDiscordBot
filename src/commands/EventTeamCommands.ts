@@ -264,7 +264,7 @@ export async function executeEventTeam(
         )
       );
     }
-    return teamSyncText(await syncEventTeams(i.client, guild, id));
+    return teamSyncText(await syncEventTeams(i.client, guild, id, true));
   }
   if (action === "confirm") {
     const view = await eventDraftService.getDraft(guild, id);

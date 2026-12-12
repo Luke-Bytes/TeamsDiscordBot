@@ -613,7 +613,8 @@ export class EventTeamDiscordSync {
   async sync(
     client: Client,
     guildId: string,
-    eventId?: string
+    eventId?: string,
+    verifyFullRoster = false
   ): Promise<EventTeamSyncResult> {
     const result: EventTeamSyncResult = {
       eventId,
@@ -765,7 +766,8 @@ export class EventTeamDiscordSync {
         ctx,
         updated,
         ready,
-        result.failures
+        result.failures,
+        verifyFullRoster
       );
       // Checkpoint state is authoritative even if an exception occurred after writing it.
       for (const team of updated) {
@@ -975,8 +977,9 @@ export const ensureDraftRoles = (
 export const syncEventTeams = (
   client: Client,
   guildId: string,
-  eventId?: string
-) => eventTeamDiscordSync.sync(client, guildId, eventId);
+  eventId?: string,
+  verifyFullRoster = false
+) => eventTeamDiscordSync.sync(client, guildId, eventId, verifyFullRoster);
 export const repairEventTeamResource = (
   client: Client,
   guildId: string,

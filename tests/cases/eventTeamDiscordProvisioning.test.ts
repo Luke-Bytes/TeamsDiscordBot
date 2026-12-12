@@ -766,6 +766,46 @@ test("event team reconciliation preserves manual roles and restored roles across
   });
 });
 
+test("explicit event team sync restores missing roles even for uncached members", async () => {
+  await withFixture(async (f, d, sync) => {
+    d.confirm();
+    assert(
+      (await sync.sync(f.client, f.guildId, "event")).complete,
+      "initial provisioning"
+    );
+    const [alpha, beta] = d.teams;
+    f.memberMap.get("a").roles.cache.delete(alpha.discordRoleId);
+    f.memberMap.get("b").roles.cache.delete(beta.discordRoleId);
+    f.addMember("manual", [alpha.discordRoleId, "unrelated"]);
+    f.guild.members.cache = f.memberMap.filter(
+      (member: { id: string }) => member.id !== "a" && member.id !== "b"
+    );
+    const before = f.operations.length;
+    await sync.sync(f.client, f.guildId, "event");
+    assert(
+      !hasRole(f, "a", alpha.discordRoleId),
+      "uncached drift not observed"
+    );
+    await sync.sync(f.client, f.guildId, "event", true);
+    assert(hasRole(f, "a", alpha.discordRoleId), "uncached captain restored");
+    assert(hasRole(f, "b", beta.discordRoleId), "uncached captain restored");
+    assert(hasRole(f, "manual", alpha.discordRoleId), "manual role preserved");
+    assert(
+      !f.operations
+        .slice(before)
+        .some((change: string) => change.startsWith("remove:")),
+      "restoration never removes member roles"
+    );
+    const after = f.operations.length;
+    await sync.sync(f.client, f.guildId, "event", true);
+    assertEqual(
+      f.operations.length,
+      after,
+      "repeated restoration is idempotent"
+    );
+  });
+});
+
 test("event team membership token changed during Discord request remains pending", async () => {
   await withFixture(async (f, d, sync) => {
     d.confirm();
