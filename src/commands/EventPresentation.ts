@@ -136,6 +136,66 @@ export function eventDisplay(value: string): string {
   return escapeText(value);
 }
 
+/** Public team list: preserve every roster entry and Discord's embed limits. */
+export function eventTeamListEmbeds(
+  event: Pick<StandaloneEvent, "title">,
+  rows: readonly Pick<EventSignup, "id" | "minecraftUsername">[],
+  teams: readonly (TeamList[number] & { playingCapacity: number | null })[]
+): EmbedBuilder[] {
+  const names = new Map(rows.map((row) => [row.id, row.minecraftUsername]));
+  const makeEmbed = () =>
+    new EmbedBuilder()
+      .setColor(0x5865f2)
+      .setTitle("Event teams")
+      .setDescription(
+        `**${eventDisplay(event.title.slice(0, 150))}**\n${teams.length ? `${teams.length} teams · ${teams.reduce((sum, team) => sum + team.memberships.filter((m) => m.kind !== "NON_PLAYING_CAPTAIN").length, 0)} playing` : "No event teams yet."}`
+      );
+  const pages = [makeEmbed()];
+  let page = pages[0];
+  for (const team of teams) {
+    const playing = team.memberships.filter((m) => m.kind !== "NON_PLAYING_CAPTAIN").length;
+    const heading = `${eventDisplay(team.name).slice(0, 210)} — ${playing}/${team.playingCapacity ?? "∞"}`;
+    const ordered = [
+      ...team.memberships.filter((m) => m.kind !== "PLAYER"),
+      ...team.memberships.filter((m) => m.kind === "PLAYER"),
+    ];
+    const entries = ordered.map((m) => {
+      const name = eventDisplay(names.get(m.signupId) ?? "Unknown");
+      if (m.kind === "PLAYER") return name;
+      return `**${name}**${m.kind === "NON_PLAYING_CAPTAIN" ? " *(non-playing)*" : ""}`;
+    });
+    const chunks: string[] = [];
+    let value = "";
+    for (const entry of entries) {
+      if (value && value.length + 1 + entry.length > 1024) {
+        chunks.push(value);
+        value = "";
+      }
+      value = value ? `${value}\n${entry}` : entry;
+    }
+    chunks.push(value || "*No members yet.*");
+    for (const [part, chunk] of chunks.entries()) {
+      const name = part ? `${heading} (continued)` : heading;
+      // Discord renders up to three inline fields per row; a spacer gives
+      // the roster two balanced columns on wide clients.
+      let spacer = (page.data.fields?.length ?? 0) % 3 === 2;
+      if (
+        (page.data.fields?.length ?? 0) + (spacer ? 2 : 1) > 25 ||
+        page.length + name.length + chunk.length + (spacer ? 2 : 0) > 5900
+      ) {
+        page = makeEmbed();
+        pages.push(page);
+        spacer = false;
+      }
+      if (spacer) page.addFields({ name: "\u200b", value: "\u200b", inline: true });
+      page.addFields({ name, value: chunk, inline: true });
+    }
+  }
+  if (pages.length > 1)
+    pages.forEach((embed, index) => embed.setFooter({ text: `Page ${index + 1}/${pages.length}` }));
+  return pages;
+}
+
 const RESPONSE_PAGE_SIZE = 6;
 
 function answerPreview(value: unknown): string {

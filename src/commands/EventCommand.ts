@@ -320,7 +320,17 @@ export default class EventCommand implements Command {
           await showEventBulkPreview(i, event);
           return;
         }
-        await this.respond(i, group === "team" ? await executeEventTeam(i, event) : await executeEventDraft(i, event, this.startDraft));
+        const result =
+          group === "team"
+            ? await executeEventTeam(i, event)
+            : await executeEventDraft(i, event, this.startDraft);
+        if (typeof result === "string") {
+          await this.respond(i, result);
+        } else {
+          await i.editReply({ embeds: [result[0]], allowedMentions: { parse: [] } });
+          for (const embed of result.slice(1))
+            await i.followUp({ embeds: [embed], allowedMentions: { parse: [] } });
+        }
         return;
       }
       if (action === "list") {

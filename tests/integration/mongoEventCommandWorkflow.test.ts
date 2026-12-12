@@ -416,9 +416,20 @@ test("manual event team commands recover pending cleanup without a draft", async
     await command("team", "assign", { team: red.id, participant: rows[3].id });
     await command("team", "remove", { participant: rows[3].id });
     await command("team", "assign", { team: red.id, participant: rows[3].id });
+    const listCalls = await f.slash(handler, "team", "list", {});
+    const listReply = listCalls.find((c: { method: string }) => c.method === "edit")?.payload;
+    const fields = listReply?.embeds?.[0]?.toJSON().fields ?? [];
     check(
-      (await command("team", "list")).includes("Crimson"),
-      "Renamed team shown"
+      fields.some((field: { name: string; value: string }) =>
+        field.name === "Crimson — 2/4" &&
+        field.value.startsWith(`**${rows[0].minecraftUsername}**\n`)
+      ),
+      "Renamed team shown in captain-first embed"
+    );
+    check(listReply?.allowedMentions?.parse?.length === 0, "No roster mentions");
+    check(
+      !listCalls.some((c: { method: string; payload: { flags?: number } }) => c.method === "defer" && c.payload?.flags === MessageFlags.Ephemeral),
+      "Team list is public"
     );
     equal(f.requests.length, 0, "Manual setup has no Discord resources");
     await command("team", "confirm");

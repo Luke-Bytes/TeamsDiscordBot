@@ -6,6 +6,7 @@ import {
   eventExportCsv,
   eventRosterText,
   eventTeamSummary,
+  eventTeamListEmbeds,
 } from "../../src/commands/EventPresentation";
 
 const event: any = {
@@ -108,6 +109,71 @@ test("team roster and export formatting join stable signup IDs and preserve lega
   assert(csv.includes(`"'=Team,""Blue"""`), "Team name receives existing CSV protection");
   assertEqual(eventTeamSummary(event, []), "", "No-team events retain original view");
   assert(eventTeamSummary({ teamsConfirmedAt: new Date() }, teams, "COMPLETED").includes("Confirmed"), "Historical team summary retained");
+});
+
+test("event team list uses compact captain-first fields with playing counts", () => {
+  const rows = [
+    { id: "a", minecraftUsername: "DantePeulis" },
+    { id: "b", minecraftUsername: "EggsNihilo" },
+    { id: "c", minecraftUsername: "NonPlaying" },
+    { id: "d", minecraftUsername: "Ice_otter" },
+  ];
+  const teams = [
+    { id: "secret-team-id", name: "eggs", playingCapacity: 12, memberships: [
+      { signupId: "a", kind: "PLAYER" as const },
+      { signupId: "b", kind: "PLAYING_CAPTAIN" as const },
+      { signupId: "d", kind: "PLAYER" as const },
+    ] },
+    { name: "wized", playingCapacity: null, memberships: [
+      { signupId: "missing", kind: "PLAYER" as const },
+      { signupId: "c", kind: "NON_PLAYING_CAPTAIN" as const },
+    ] },
+    { name: "empty", playingCapacity: 5, memberships: [] },
+  ];
+  const pages = eventTeamListEmbeds(event, rows, teams);
+  assertEqual(pages.length, 1, "Small rosters use one embed");
+  const data = pages[0].toJSON();
+  assertEqual(data.fields![0].name, "eggs — 3/12", "Playing capacity");
+  assertEqual(data.fields![0].value.split("\n")[0], "**EggsNihilo**", "Captain first and bold");
+  assertEqual(data.fields![0].value.split("\n")[1], "DantePeulis", "No player suffix");
+  assert(data.fields![0].value.includes("Ice\\_otter"), "IGN markdown escaped");
+  assertEqual(data.fields![1].name, "wized — 1/∞", "Non-playing captain excluded from playing count");
+  assertEqual(data.fields![1].value, "**NonPlaying** *(non-playing)*\nUnknown", "Non-playing and missing signup display");
+  assertEqual(data.fields![2].name, "\u200b", "Two-column layout spacer");
+  assertEqual(data.fields![3].value, "*No members yet.*", "Empty team display");
+  assert(data.description!.includes("3 teams · 4 playing"), "Total roster count");
+  assert(!JSON.stringify(data).includes("secret-team-id"), "No internal IDs");
+  assert(eventTeamListEmbeds(event, [], [])[0].toJSON().description!.includes("No event teams yet."), "No teams display");
+});
+
+test("event team list paginates oversized rosters without losing names", () => {
+  const rows = Array.from({ length: 640 }, (_, n) => ({
+    id: String(n), minecraftUsername: `Member${String(n).padStart(4, "0")}`,
+  }));
+  const teams = Array.from({ length: 16 }, (_, n) => ({
+    name: `Team ${n}`, playingCapacity: null,
+    memberships: rows.slice(n * 40, (n + 1) * 40).map((r, i) => ({
+      signupId: r.id, kind: i === 39 ? "PLAYING_CAPTAIN" as const : "PLAYER" as const,
+    })),
+  }));
+  // Exercise both oversized individual fields and the aggregate page budget.
+  teams[0].memberships = teams.slice(0, 4).flatMap((t) => t.memberships);
+  teams.splice(1, 3);
+  const pages = eventTeamListEmbeds(event, rows, teams);
+  assert(pages.length > 1, "Multiple messages for large roster");
+  const values: string[] = [];
+  for (const page of pages) {
+    const data = page.toJSON();
+    assert(page.length <= 6000, "Discord aggregate limit");
+    assert(data.fields!.length <= 25, "Discord field count limit");
+    for (const field of data.fields!) {
+      assert(field.name.length <= 256 && field.value.length <= 1024, "Discord field length limits");
+      if (field.name !== "\u200b") values.push(...field.value.split("\n").map((v) => v.replace(/\*\*/g, "")));
+    }
+  }
+  assertEqual(values.length, rows.length, "All entries retained");
+  assertEqual(new Set(values).size, rows.length, "No duplicated entries");
+  assert(rows.every((r) => values.includes(r.minecraftUsername)), "All names preserved");
 });
 
 test("event response grid rejects invalid question and page selections", () => {

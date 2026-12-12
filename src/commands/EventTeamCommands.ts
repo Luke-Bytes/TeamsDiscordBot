@@ -1,6 +1,7 @@
 import {
   AutocompleteInteraction,
   ChatInputCommandInteraction,
+  EmbedBuilder,
   SlashCommandBuilder,
 } from "discord.js";
 import type { StandaloneEvent } from "@prisma/client";
@@ -14,7 +15,7 @@ import {
   syncEventTeams,
   EventTeamSyncResult,
 } from "../logic/EventTeamDiscordSync";
-import { eventDisplay, eventTeamKindLabel } from "./EventPresentation";
+import { eventTeamListEmbeds } from "./EventPresentation";
 import { refreshEventDraft } from "./EventDraftPresentation";
 
 export function registerEventTeamCommands(data: SlashCommandBuilder) {
@@ -205,7 +206,7 @@ export async function confirmEventTeams(
 export async function executeEventTeam(
   i: ChatInputCommandInteraction,
   event: StandaloneEvent
-): Promise<string> {
+): Promise<string | EmbedBuilder[]> {
   const guild = i.guildId!,
     id = event.id,
     o = i.options,
@@ -216,15 +217,7 @@ export async function executeEventTeam(
       service.list(guild, id),
       eventService.roster(guild, id),
     ]);
-    const names = new Map(roster.map((r) => [r.id, r.minecraftUsername]));
-    return (
-      teams
-        .map(
-          (t) =>
-            `${eventDisplay(t.name)} — ${t.memberships.filter((m) => m.kind !== "NON_PLAYING_CAPTAIN").length}/${t.playingCapacity ?? "∞"} playing\nID: ${t.id}\n${t.memberships.map((m) => `${eventDisplay(names.get(m.signupId) ?? "Unknown")} — ${eventTeamKindLabel(m.kind)}`).join("\n")}`
-        )
-        .join("\n\n") || "No event teams."
-    );
+    return eventTeamListEmbeds(event, roster, teams);
   }
   if (action === "sync") {
     const team = o.getString("team"),
