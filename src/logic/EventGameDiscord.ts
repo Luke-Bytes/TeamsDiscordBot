@@ -50,7 +50,7 @@ const announcementUrl = (g: EventGame, d: EventGameDelivery, guildId: string) =>
     .update(g.id + "|" + d.teamId)
     .digest("hex")}`;
 
-function matchesAnnouncement(
+export function matchesAnnouncement(
   embed: Pick<Embed, "url" | "footer">,
   g: EventGame,
   d: EventGameDelivery,

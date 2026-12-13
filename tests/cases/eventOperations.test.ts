@@ -315,13 +315,18 @@ test("withdrawal notifies the former team only after commit and reports delivery
   }
 });
 
-test("event VC moves only confirmed team members in the source VC and reports missing channels or failures", async () => {
+test("event VC start gathers confirmed members from any voice and end returns only assigned members", async () => {
   const config = ConfigManager.getConfig();
   const oldPicking = config.channels.teamPickingVC;
   const oldList = eventTeamService.list,
     oldRoster = eventService.roster;
   config.channels.teamPickingVC = "picking-voice";
-  const guild: any = { id: "guild" };
+  const guild: any = {
+    id: "guild",
+    available: true,
+    client: { isReady: () => true, options: { intents: { has: () => true } } },
+    voiceStates: { cache: new Map() },
+  };
   const makeVoice = (id: string) => ({
     id,
     type: ChannelType.GuildVoice,
@@ -330,8 +335,9 @@ test("event VC moves only confirmed team members in the source VC and reports mi
   });
   const picking = makeVoice("picking-voice"),
     blue = makeVoice("team-blue-voice"),
-    red = makeVoice("team-red-voice");
-  const channels = new Map([picking, blue, red].map((c) => [c.id, c]));
+    red = makeVoice("team-red-voice"),
+    lobby = makeVoice("unrelated-lobby");
+  const channels = new Map([picking, blue, red, lobby].map((c) => [c.id, c]));
   guild.channels = { fetch: async (id: string) => channels.get(id) };
   const calls: string[] = [];
   function member(id: string, source: typeof picking, fail = false) {
@@ -349,11 +355,17 @@ test("event VC moves only confirmed team members in the source VC and reports mi
       },
     };
     source.members.set(id, m);
+    guild.voiceStates.cache.set(id, {
+      get channelId() {
+        return m.voice.channelId;
+      },
+      member: m,
+    });
     return m;
   }
   member("captain", picking);
-  member("player", picking);
-  member("outsider", picking);
+  member("player", lobby);
+  member("outsider", lobby);
   member("reserve", picking);
   member("fail", picking, true);
   member("other-team", red);
@@ -396,9 +408,13 @@ test("event VC moves only confirmed team members in the source VC and reports mi
       status: id === "reserve" ? "RESERVE" : "CONFIRMED",
     })) as any;
   try {
+    config.channels.teamPickingVC = undefined as any;
     const start = await moveEventVoice(guild, event, "start");
+    config.channels.teamPickingVC = picking.id;
     assert(
       start.includes("2 moved") &&
+        start.includes("1 already there") &&
+        start.includes("1 not in voice") &&
         start.includes("1 failed") &&
         start.includes("VC unavailable"),
       "Partial outcomes reported"
@@ -406,10 +422,10 @@ test("event VC moves only confirmed team members in the source VC and reports mi
     assertEqual(
       calls.join(","),
       "captain:team-blue-voice,player:team-blue-voice",
-      "Only assigned confirmed source members move"
+      "Confirmed assigned members move from picking and arbitrary lobby"
     );
     assert(
-      picking.members.has("outsider") && picking.members.has("reserve"),
+      lobby.members.has("outsider") && picking.members.has("reserve"),
       "Unrelated and reserve members untouched"
     );
     member("unassigned-visitor", blue);

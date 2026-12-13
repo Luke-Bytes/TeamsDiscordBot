@@ -10,9 +10,15 @@ import {
   attendanceReminderPayload,
 } from "../../src/logic/EventGameReminders";
 import { lockedRosterReport } from "../../src/logic/EventGameRosterReport";
-import { ChannelType, PermissionFlagsBits as P, type Guild } from "discord.js";
+import {
+  ChannelType,
+  Collection,
+  PermissionFlagsBits as P,
+  type Guild,
+} from "discord.js";
 import {
   eventMissing,
+  manualAttendanceMessages,
   resolveAttendanceContext,
   teamAttendance,
   type attendanceResources,
@@ -57,6 +63,17 @@ import {
 import { eventGameAnnouncementSummary } from "../../src/logic/EventGameAnnouncementSummary";
 import EventGameCommand from "../../src/commands/EventGameCommand";
 import { executeEventGame } from "../../src/commands/EventGameCommands";
+import {
+  sideSelectionInput,
+  sideTeamChoices,
+} from "../../src/commands/EventGameSideOptions";
+import { sideRosterPayload } from "../../src/logic/EventGameRoomRoster";
+import { resolveRosterGame } from "../../src/logic/EventGameRoster";
+import {
+  gameNumberChoices,
+  swapPlayerChoices,
+  swapPlayerInput,
+} from "../../src/commands/EventGameRosterOptions";
 import { respondToGameReport } from "../../src/commands/EventCommandSupport";
 import {
   parseAnnouncementTime,
@@ -255,6 +272,36 @@ test("locked rosters preserve original evidence and derive live substitutes and 
   );
 });
 
+test("side roster payload bounds long lists and labels incomplete evidence", () => {
+  const players = Array.from({ length: 180 }, (_, i) => ({
+    ...player(String(i), teams[0].id, sides[0].id),
+    minecraftUsername: "LongUsername" + String(i).padStart(4, "0"),
+  }));
+  const game = fixture({
+    status: "SCHEDULED",
+    audit: [savedRosterAudit("LOCK_ROSTER", "organiser")],
+    availability: [
+      {
+        teamId: teams[0].id,
+        verified: true,
+        eligible: players,
+        available: players,
+      },
+    ],
+  });
+  const payload = sideRosterPayload(game, sides[0], ["role-id0", "role-id2"]);
+  assert(
+    payload.content.length <= 2000 && payload.content.includes("at least 180"),
+    "Incomplete evidence labelled within message limit"
+  );
+  assertEqual(payload.files.length, 1, "Oversized roster attached in full");
+  assertEqual(
+    (payload.files[0].attachment as Buffer).toString().split("\n").length,
+    180,
+    "No truncation"
+  );
+});
+
 test("attendance reminder window and persisted claims are conservative", () => {
   const now = new Date(1_000_000);
   const g = fixture({
@@ -406,7 +453,7 @@ test("event attendance counts only effective eligible starters and pings verifie
       [present, missing, unknown, inaccessible, sub].map((p) => p.discordUserId)
     )
   );
-  const team = { id: teamId, discordRoleId: "team-role" };
+  const team = { id: teamId, name: "Eggs", discordRoleId: "team-role" };
   const voice = { type: ChannelType.GuildVoice, id: "side-voice" };
   const text = { type: ChannelType.GuildText, id: "team-text" };
   const resources = {
@@ -451,6 +498,50 @@ test("event attendance counts only effective eligible starters and pings verifie
   assertEqual(a.unknown.length, 1, "Unknown membership remains unknown");
   assertEqual(a.inaccessible.length, 1, "Missing team role flagged");
   assertEqual(a.row.inconsistent.length, 1, "Moved identity flagged");
+  const manual = manualAttendanceMessages(game, a, () => true);
+  assertEqual(manual.length, 1, "Concise public reminder");
+  assertEqual(
+    manual[0].allowedMentions.users.join(","),
+    [missing, withdrawn].map((p) => p.discordUserId).join(","),
+    "Manual reminder includes withdrawn locked starters"
+  );
+  assert(
+    manual[0].content.includes("<@" + missing.discordUserId + ">"),
+    "Actual user mention"
+  );
+  assert(
+    !manual[0].content.includes("<@" + sub.discordUserId + ">"),
+    "Substitutes never pinged"
+  );
+  assertEqual(
+    manual[0].allowedMentions.parse.length,
+    0,
+    "Explicit user mentions only"
+  );
+  assertEqual(
+    manualAttendanceMessages(game, a, () => false)[0].allowedMentions.users
+      .length,
+    0,
+    "Players who joined are excluded"
+  );
+  const many = Array.from({ length: 130 }, (_, i) => ({
+    ...missing,
+    discordUserId: String(300000000000000000n + BigInt(i)),
+  }));
+  const pages = manualAttendanceMessages(
+    game,
+    { ...a, missing: many },
+    () => true
+  );
+  assert(
+    pages.every((page) => page.content.length <= 2000),
+    "All reminder pages fit Discord limits"
+  );
+  assertEqual(
+    pages.flatMap((page) => page.allowedMentions.users).length,
+    130,
+    "No missing starters silently truncated"
+  );
   const payload = attendanceReminderPayload(game, a);
   assertEqual(
     payload?.ids.join(","),
@@ -575,6 +666,11 @@ test("event game side rooms are private, persisted, retryable and cleaned up wit
       (room) => room.key === sides[0].id + ":voice"
     )!;
     const redChannel = discord.channelMap.get(red.channelId);
+    assertEqual(
+      redChannel.name,
+      "eggs-meramii",
+      "Channel named after allied teams"
+    );
     assert(
       redChannel.permissionOverwrites.cache
         .get(discord.guildId)
@@ -627,6 +723,102 @@ test("event game side rooms are private, persisted, retryable and cleaned up wit
     );
     await run();
     assertEqual(discord.requests.length, 4, "Repeated setup is idempotent");
+    const sends: any[] = [],
+      edits: any[] = [];
+    let loseAcknowledgement = true;
+    const textRooms = gameRooms(game).filter((room) => room.kind === "text");
+    for (const room of textRooms) {
+      const channel = discord.channelMap.get(room.channelId);
+      const messages = new Collection<string, any>();
+      channel.messages = {
+        fetch: async (query: string | object) =>
+          typeof query === "string" ? messages.get(query) : messages,
+      };
+      channel.send = async (payload: any) => {
+        sends.push(payload);
+        const message = {
+          id: "roster-" + room.key,
+          author: { id: room.botId },
+          content: payload.content,
+          attachments: new Collection(),
+          edit: async (updated: any) => {
+            edits.push(updated);
+            message.content = updated.content;
+            return message;
+          },
+        };
+        messages.set(message.id, message);
+        if (loseAcknowledgement) {
+          loseAcknowledgement = false;
+          throw new Error("Lost message acknowledgement");
+        }
+        return message;
+      };
+    }
+    const lockedPlayers = teams.map((team, i) =>
+      player(String(i + 1), team.id, "")
+    );
+    const replacement = player("9", teams[0].id, "");
+    game = {
+      ...game,
+      revision: game.revision + 1,
+      availabilityStatus: "CLOSED",
+      availability: lockedPlayers.map((p) => ({
+        teamId: p.teamId,
+        verified: true,
+        eligible: [p],
+        available: [p],
+      })),
+      audit: [...game.audit, savedRosterAudit("LOCK_ROSTER", "organiser")],
+    };
+    const partial = await run();
+    assert(partial.includes("need attention"), "Uncertain send reported");
+    assertEqual(sends.length, 2, "Other side notified despite uncertain send");
+    assert(
+      sends[0].content.includes("🟥 Red") &&
+        sends[0].content.includes("```\nIGN1\nIGN3\n```"),
+      "Red roster is colour-labelled and copyable"
+    );
+    assert(!sends[0].content.includes("IGN2"), "Opponent names omitted");
+    assertEqual(
+      sends[0].allowedMentions.roles.join(","),
+      "role-id0,role-id2",
+      "Only allied roles pinged"
+    );
+    assertEqual(
+      sends[0].allowedMentions.parse.length,
+      0,
+      "No implicit mentions"
+    );
+    assert(sends[0].enforceNonce, "Transport deduplication enabled");
+    const recovered = await run();
+    assert(
+      recovered.includes("Locked roster messages synced: 2"),
+      "Exact bot-authored message recovered"
+    );
+    assertEqual(sends.length, 2, "Retry never sends duplicate ping");
+    game = {
+      ...game,
+      revision: game.revision + 1,
+      audit: [
+        ...game.audit,
+        savedRosterAudit(
+          "SWAP_ROSTER",
+          "organiser",
+          null,
+          lockedPlayers[0],
+          replacement
+        ),
+      ],
+    };
+    await run();
+    assertEqual(sends.length, 2, "Swap edits instead of sending");
+    assertEqual(edits.length, 1, "Only changed side updated");
+    assert(
+      edits[0].content.includes("IGN9") && !edits[0].content.includes("IGN1"),
+      "Effective locked roster updated"
+    );
+    assertEqual(edits[0].allowedMentions.parse.length, 0, "No repeat mentions");
     game = { ...game, status: "COMPLETED" };
     discord.failDelete.add(red.channelId);
     await failed(() => run());
@@ -702,6 +894,247 @@ test("event game summaries omit routine diagnostics and preserve explicit recove
   assert(
     completed.includes("**Result**") && completed.includes("Win"),
     "Known result is visible"
+  );
+});
+
+test("roster commands default to the newest scheduled game and respect explicit game numbers", async () => {
+  const originalList = eventGameService.list;
+  const originalGet = eventGameService.get;
+  const older = fixture({ number: 1, status: "SCHEDULED" });
+  const newest = fixture({ number: 3, status: "SCHEDULED" });
+  try {
+    eventGameService.list = async (guildId, eventId, where) => {
+      assertEqual(guildId, "guild", "Guild scoped");
+      assertEqual(eventId, "event", "Event scoped");
+      assertEqual(where?.status, "SCHEDULED", "Only scheduled games");
+      return [newest, older];
+    };
+    eventGameService.get = async (_guildId, _eventId, number) => {
+      assertEqual(number, 1, "Explicit number preserved");
+      return older;
+    };
+    assertEqual(
+      (await resolveRosterGame("guild", "event", null)).number,
+      3,
+      "Latest scheduled game"
+    );
+    assertEqual(
+      (await resolveRosterGame("guild", "event", 1)).number,
+      1,
+      "Explicit older game"
+    );
+    assertEqual(
+      gameNumberChoices([newest, older], "")[0].value,
+      3,
+      "Newest first in autocomplete"
+    );
+    eventGameService.list = async () => [];
+    let rejected = false;
+    try {
+      await resolveRosterGame("guild", "event", null);
+    } catch {
+      rejected = true;
+    }
+    assert(rejected, "No scheduled game fails safely");
+  } finally {
+    eventGameService.list = originalList;
+    eventGameService.get = originalGet;
+  }
+});
+
+test("swap autocomplete uses locked starters and verified same-team substitutes", async () => {
+  const starter = player("1", teams[0].id, sides[0].id);
+  const renamed = { ...starter, minecraftUsername: "CurrentIGN" };
+  const sub = player("2", teams[0].id, sides[0].id);
+  const opponent = player("3", teams[1].id, sides[1].id);
+  const game = fixture({
+    status: "SCHEDULED",
+    number: 3,
+    result: null,
+    audit: [savedRosterAudit("LOCK_ROSTER", "organiser")],
+    availability: [
+      {
+        teamId: starter.teamId,
+        verified: true,
+        eligible: [starter, sub],
+        available: [starter],
+      },
+      {
+        teamId: opponent.teamId,
+        verified: true,
+        eligible: [opponent],
+        available: [opponent],
+      },
+    ],
+  });
+  let verified = true;
+  let liveCalls = 0;
+  const reads = {
+    eligibility: async () => [{ eligible: [renamed, sub, opponent] }] as any,
+    live: async (_guild: Guild, g: EventGame, ids?: string[]) => {
+      liveCalls++;
+      assertEqual(
+        ids?.join(","),
+        starter.teamId,
+        "Only outgoing player's team queried"
+      );
+      return [
+        rosterAvailability(
+          g,
+          starter.teamId,
+          [renamed, sub],
+          verified ? new Set([sub.discordUserId]) : null
+        ),
+      ];
+    },
+  };
+  const guild = {} as Guild;
+  const outgoing = await swapPlayerChoices(
+    guild,
+    game,
+    "out",
+    "current",
+    null,
+    reads
+  );
+  assertEqual(outgoing.length, 1, "Current IGN of locked starter suggested");
+  assert(
+    outgoing[0].name.includes("eggs") && outgoing[0].name.includes("Game #3"),
+    "Team and game visible"
+  );
+  assertEqual(
+    swapPlayerInput(game, outgoing[0].value),
+    starter.signupId,
+    "Stable signup identity"
+  );
+  assertEqual(
+    swapPlayerInput(game, "IGN1"),
+    "IGN1",
+    "Manual input remains supported"
+  );
+  rejects(() =>
+    swapPlayerInput({ ...game, id: "different" }, outgoing[0].value)
+  );
+  assertEqual(
+    (await swapPlayerChoices(guild, game, "in", "", null, reads)).length,
+    0,
+    "Choose outgoing player first"
+  );
+  assertEqual(liveCalls, 0, "No unnecessary reaction reads");
+  const incoming = await swapPlayerChoices(
+    guild,
+    game,
+    "in",
+    "",
+    outgoing[0].value,
+    reads
+  );
+  assertEqual(incoming.length, 1, "Only verified substitute suggested");
+  assertEqual(
+    swapPlayerInput(game, incoming[0].value),
+    sub.signupId,
+    "Substitute identity"
+  );
+  verified = false;
+  assertEqual(
+    (await swapPlayerChoices(guild, game, "in", "", outgoing[0].value, reads))
+      .length,
+    0,
+    "Unknown reactions never presented as available"
+  );
+  assertEqual(
+    (
+      await swapPlayerChoices(
+        guild,
+        { ...game, status: "COMPLETED" },
+        "out",
+        "",
+        null,
+        reads
+      )
+    ).length,
+    0,
+    "Terminal games excluded"
+  );
+  const builder = new EventGameCommand().data
+    .toJSON()
+    .options?.find((o) => o.name === "swap") as any;
+  for (const name of ["out", "in", "game"])
+    assert(
+      builder.options.find((o: any) => o.name === name)?.autocomplete,
+      name + " autocomplete registered"
+    );
+  assert(
+    !builder.options.find((o: any) => o.name === "game").required,
+    "Game optional"
+  );
+});
+
+test("colour fields select allies without advanced syntax and preserve compatibility", () => {
+  const options = (values: Record<string, string>) => ({
+    getString: (key: string) => values[key] ?? null,
+  });
+  const input = sideSelectionInput(
+    options({
+      red: "wized",
+      red_ally: "banting",
+      blue: "meramii",
+      blue_ally: "eggs",
+    })
+  );
+  assertEqual(
+    input,
+    "red=wized+banting|blue=meramii+eggs",
+    "Colour fields translate to the existing parser"
+  );
+  assertEqual(
+    parseGameSides(input, teams)[0].teams.length,
+    2,
+    "Allied teams resolved"
+  );
+  assertEqual(
+    sideSelectionInput(options({ sides: input })),
+    input,
+    "Legacy syntax preserved"
+  );
+  assertEqual(
+    sideSelectionInput(
+      options({ red: "wized, banting", blue: "eggs", green: "meramii" })
+    ),
+    "red=wized+banting|blue=eggs|green=meramii",
+    "Extra allies and three sides"
+  );
+  rejects(() => sideSelectionInput(options({ sides: input, red: "eggs" })));
+  rejects(() =>
+    sideSelectionInput(options({ red_ally: "wized", blue: "eggs" }))
+  );
+  rejects(() => sideSelectionInput(options({ red: "wized" })));
+  rejects(() =>
+    parseGameSides(
+      sideSelectionInput(options({ red: "eggs", blue: "eggs" })),
+      teams
+    )
+  );
+  assertEqual(
+    sideTeamChoices(teams, "wized, b", ["eggs"])[0].value,
+    "wized, banting",
+    "Autocomplete appends the selected ally"
+  );
+  assertEqual(
+    sideTeamChoices(teams, "", ["eggs", "id1"]).length,
+    2,
+    "Already selected teams omitted"
+  );
+  const sub = new EventGameCommand().data
+    .toJSON()
+    .options?.find((o) => o.name === "sides") as any;
+  assert(
+    sub.options.find((o: any) => o.name === "red_ally")?.autocomplete,
+    "Individual allies have autocomplete"
+  );
+  assert(
+    !sub.options.find((o: any) => o.name === "sides").required,
+    "Legacy syntax optional"
   );
 });
 

@@ -8,6 +8,7 @@ import { test } from "../framework/test";
 import { assert, assertEqual } from "../framework/assert";
 import {
   createChatInputInteraction,
+  createControlInteraction,
   FakeGuild,
   FakeGuildMember,
   FakeVoiceChannel,
@@ -277,6 +278,12 @@ test("/vc add resolves mentions, IDs, and latest IGNs", async () => {
   const cmd = new VcCommand();
   const guild = new FakeGuild() as any;
   store.players.set("steve", { discordSnowflake: "333333333333333333" });
+  for (const id of [
+    "222222222222222222",
+    "333333333333333333",
+    "444444444444444444",
+  ])
+    guild.addMember(new FakeGuildMember(id));
 
   try {
     await cmd.execute(
@@ -402,7 +409,11 @@ test("startup recovery deletes expired channels and reschedules active ones", as
   const expiredChannel = guild.addChannel(
     new FakeVoiceChannel("expired-vc", "expired")
   );
-  guild.addChannel(new FakeVoiceChannel("active-vc", "active"));
+  expiredChannel.parentId = "temp-category";
+  const activeChannel = guild.addChannel(
+    new FakeVoiceChannel("active-vc", "active")
+  );
+  activeChannel.parentId = "temp-category";
   const client = {
     guilds: {
       cache: { get: (id: string) => (id === guild.id ? guild : undefined) },
@@ -420,6 +431,360 @@ test("startup recovery deletes expired channels and reschedules active ones", as
     assert(
       manager.getScheduledExpiryDelay("active-vc")! > 0,
       "active record should be rescheduled"
+    );
+  } finally {
+    store.restore();
+  }
+});
+
+const OWNER = "111111111111111111";
+const INVITEE = "222222222222222222";
+
+function controlId(payload: any, action: string): string {
+  const component = payload.components
+    .flatMap((row: any) => row.toJSON().components)
+    .find((component: any) =>
+      component.custom_id?.startsWith("ux:vc:" + action + ":")
+    );
+  assert(component, "Expected action " + action);
+  return component.custom_id;
+}
+
+test("VC panel creates, invites, locks, changes limit and removes access through dispatcher", async () => {
+  configureChannels();
+  const store = setupTempStore();
+  const guild = new FakeGuild() as any;
+  guild.addMember(new FakeGuildMember(OWNER));
+  const invitee = guild.addMember(new FakeGuildMember(INVITEE));
+  const handler = new CommandHandler();
+  handler.loadCommands();
+  const command = handler.vcCommand;
+  const opts = { guild, channelId: "bot-commands" };
+  try {
+    const open = interaction(OWNER, { subcommand: "manage", guild });
+    await handler.handleInteraction(open);
+    let payload = open.replies[0].payload;
+    const createButton = createControlInteraction(
+      "button",
+      controlId(payload, "private"),
+      OWNER,
+      opts
+    );
+    await handler.handleInteraction(createButton);
+    const modal = createButton.replies[0].payload.toJSON();
+    assertEqual(
+      modal.components.length,
+      3,
+      "Creation editor has name, limit and auto-lock"
+    );
+    const createModal = createControlInteraction(
+      "modal",
+      modal.custom_id,
+      OWNER,
+      { ...opts, fields: { name: "Squad Room", limit: "6", "auto-lock": "20" } }
+    );
+    await handler.handleInteraction(createModal);
+    payload = createModal.replies[0].payload;
+    const record = Array.from(store.records.values())[0];
+    assertEqual(record.name, "squad-room", "Shared name normalisation");
+    assert(
+      record.locked && record.autoLockAt,
+      "Private with optional auto-lock persisted"
+    );
+    assertEqual(
+      payload.components.length,
+      3,
+      "Panel includes actions and native selectors"
+    );
+    const foreign = createControlInteraction(
+      "user-select",
+      controlId(payload, "invite"),
+      INVITEE,
+      { ...opts, values: [OWNER] }
+    );
+    await handler.handleInteraction(foreign);
+    assert(
+      /no longer available/i.test(foreign.replies[0].payload.content),
+      "Foreign session rejected"
+    );
+    const invite = createControlInteraction(
+      "user-select",
+      controlId(payload, "invite"),
+      OWNER,
+      { ...opts, values: [INVITEE] }
+    );
+    await handler.handleInteraction(invite);
+    payload = invite.replies[0].payload;
+    assert(
+      store.records.get(record.channelId)?.invitedUserIds.includes(INVITEE),
+      "Invite uses native selector"
+    );
+    const unlock = createControlInteraction(
+      "button",
+      controlId(payload, "unlock"),
+      OWNER,
+      opts
+    );
+    await handler.handleInteraction(unlock);
+    payload = unlock.replies[0].payload;
+    assertEqual(store.records.get(record.channelId)?.locked, false, "Unlocked");
+    const limit = createControlInteraction(
+      "button",
+      controlId(payload, "limit"),
+      OWNER,
+      opts
+    );
+    await handler.handleInteraction(limit);
+    const limitModal = createControlInteraction(
+      "modal",
+      limit.replies[0].payload.toJSON().custom_id,
+      OWNER,
+      { ...opts, fields: { limit: "9" } }
+    );
+    await handler.handleInteraction(limitModal);
+    payload = limitModal.replies[0].payload;
+    assertEqual(
+      guild.channels.cache.get(record.channelId).userLimit,
+      9,
+      "Limit changed via modal"
+    );
+    // Call the feature directly here to avoid unrelated generic command-spam limits
+    // from compressing an entire multi-step human workflow into one millisecond.
+    invitee.voice.channelId = record.channelId;
+    const remove = createControlInteraction(
+      "user-select",
+      controlId(payload, "remove"),
+      OWNER,
+      { ...opts, values: [INVITEE] }
+    );
+    await command.handleUserSelectMenu(remove);
+    payload = remove.replies[0].payload;
+    assertEqual(
+      invitee.voice.channelId,
+      null,
+      "Removed user actually disconnected"
+    );
+    const deleteButton = createControlInteraction(
+      "button",
+      controlId(payload, "delete"),
+      OWNER,
+      opts
+    );
+    await command.handleButtonPress(deleteButton);
+    const confirm = createControlInteraction(
+      "button",
+      controlId(deleteButton.replies[0].payload, "confirm-delete"),
+      OWNER,
+      opts
+    );
+    await command.handleButtonPress(confirm);
+    assertEqual(
+      store.records.size,
+      0,
+      "Confirmed deletion clears durable record"
+    );
+    const replay = createControlInteraction(
+      "button",
+      confirm.customId,
+      OWNER,
+      opts
+    );
+    await command.handleButtonPress(replay);
+    assert(
+      /no longer available/i.test(replay.replies[0].payload.content),
+      "Single-use confirmation"
+    );
+  } finally {
+    store.restore();
+  }
+});
+
+test("VC manager serialises concurrent invite/remove and reports unverified disconnect", async () => {
+  configureChannels();
+  const store = setupTempStore();
+  const guild = new FakeGuild() as any;
+  const other = "333333333333333333";
+  const member = guild.addMember(new FakeGuildMember(INVITEE));
+  guild.addMember(new FakeGuildMember(other));
+  const manager = new TempVoiceChannelManager();
+  try {
+    const created = await manager.create({
+      guild,
+      ownerId: OWNER,
+      name: "room",
+    });
+    assert(created.ok, "Created");
+    if (!created.ok) return;
+    const stale = created.record;
+    await Promise.all([
+      manager.addUsers(stale, guild, [INVITEE]),
+      manager.addUsers(stale, guild, [other]),
+    ]);
+    assertEqual(
+      store.records.get(stale.channelId)?.invitedUserIds.length,
+      2,
+      "No lost concurrent invitation"
+    );
+    member.voice.channelId = stale.channelId;
+    member.voice.setChannel = async () => {
+      throw new Error("Denied");
+    };
+    const [removed] = await Promise.all([
+      manager.removeUsers(stale, guild, [INVITEE]),
+      manager.addUsers(stale, guild, [other]),
+    ]);
+    assertEqual(
+      removed.disconnected.length,
+      0,
+      "Failed disconnect never reported as successful"
+    );
+    assertEqual(
+      removed.disconnectUnverified[0],
+      INVITEE,
+      "Unverified disconnect identified"
+    );
+    assertEqual(
+      store.records.get(stale.channelId)?.invitedUserIds.join(","),
+      other,
+      "Fresh lists preserve other invite"
+    );
+    const wrong = await manager.addUsers(stale, guild, ["444444444444444444"]);
+    assertEqual(
+      wrong.failed.length,
+      1,
+      "Unknown guild member is not given access"
+    );
+  } finally {
+    store.restore();
+  }
+});
+
+test("VC delete confirmation cannot delete a replacement room and expiry cleanup is idempotent", async () => {
+  configureChannels();
+  const store = setupTempStore();
+  const guild = new FakeGuild() as any;
+  const cmd = new VcCommand();
+  const opts = { guild, channelId: "bot-commands" };
+  try {
+    const created = await cmd.manager.create({
+      guild,
+      ownerId: OWNER,
+      name: "original",
+    });
+    if (!created.ok) throw new Error("Create failed");
+    const open = interaction(OWNER, { subcommand: "manage", guild });
+    await cmd.execute(open);
+    const deleteButton = createControlInteraction(
+      "button",
+      controlId(open.replies[0].payload, "delete"),
+      OWNER,
+      opts
+    );
+    await cmd.handleButtonPress(deleteButton);
+    const confirmId = controlId(
+      deleteButton.replies[0].payload,
+      "confirm-delete"
+    );
+    await Promise.all([
+      cmd.manager.deleteExact(created.record, guild),
+      cmd.manager.deleteExact(created.record, guild),
+    ]);
+    const replacement = await cmd.manager.create({
+      guild,
+      ownerId: OWNER,
+      name: "replacement",
+    });
+    if (!replacement.ok) throw new Error("Replacement failed");
+    const stale = createControlInteraction("button", confirmId, OWNER, opts);
+    await cmd.handleButtonPress(stale);
+    assert(
+      store.records.has(replacement.record.channelId),
+      "Old confirmation does not delete replacement"
+    );
+    assert(
+      !guild.channels.cache.get(replacement.record.channelId).deleted,
+      "Replacement Discord channel untouched"
+    );
+  } finally {
+    store.restore();
+  }
+});
+
+test("VC unknown Discord resource retains record; organiser override remains limited to slash info/delete", async () => {
+  configureChannels();
+  const store = setupTempStore();
+  const guild = new FakeGuild() as any;
+  const cmd = new VcCommand();
+  const organiser = guild.addMember(
+    new FakeGuildMember(INVITEE, ["organiser"])
+  );
+  try {
+    const created = await cmd.manager.create({
+      guild,
+      ownerId: OWNER,
+      name: "room",
+    });
+    if (!created.ok) throw new Error("Create failed");
+    const foreign = interaction(INVITEE, {
+      guild,
+      subcommand: "delete",
+      users: {
+        user: {
+          id: OWNER,
+          toString: () => `<@${OWNER}>` as const,
+          valueOf: () => OWNER,
+        },
+      },
+    });
+    await cmd.execute(foreign);
+    assert(
+      store.records.has(created.record.channelId),
+      "Non-organiser cannot delete another user's room"
+    );
+    const originalFetch = guild.channels.fetch;
+    guild.channels.fetch = async () => {
+      throw Object.assign(new Error("Forbidden"), { code: 50013 });
+    };
+    const open = interaction(OWNER, { subcommand: "manage", guild });
+    await cmd.execute(open);
+    const payload = open.replies[0].payload;
+    assert(
+      payload.embeds[0]
+        .toJSON()
+        .fields.some(
+          (field: any) =>
+            field.name === "Resource" && /unverified/i.test(field.value)
+        ),
+      "Resource unavailable indicated"
+    );
+    let failed = false;
+    try {
+      await cmd.manager.deleteExact(created.record, guild);
+    } catch {
+      failed = true;
+    }
+    assert(
+      failed && store.records.has(created.record.channelId),
+      "Unknown resource is not deleted from database"
+    );
+    guild.channels.fetch = originalFetch;
+    const admin = interaction(INVITEE, {
+      guild,
+      subcommand: "delete",
+      member: organiser,
+      users: {
+        user: {
+          id: OWNER,
+          toString: () => `<@${OWNER}>` as const,
+          valueOf: () => OWNER,
+        },
+      },
+    });
+    await cmd.execute(admin);
+    assertEqual(
+      store.records.size,
+      0,
+      "Organiser retains explicit slash delete override"
     );
   } finally {
     store.restore();

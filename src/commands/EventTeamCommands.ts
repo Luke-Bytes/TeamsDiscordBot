@@ -237,13 +237,15 @@ export async function requireTeamPreflight(
 export async function confirmEventTeams(
   i: { client: ChatInputCommandInteraction["client"]; guildId: string | null },
   eventId: string,
-  control?: { runId: string; expectedRevision: number }
+  control?: { runId: string; expectedRevision: number },
+  expectedEventRevision?: number
 ) {
   const guildId = i.guildId!;
   const result = await eventDraftService.confirmTeams(
     guildId,
     eventId,
-    control
+    control,
+    expectedEventRevision
   );
   if (control) {
     try {
@@ -254,8 +256,7 @@ export async function confirmEventTeams(
   }
   if (result.draft?.status === "INVALIDATED")
     return "Draft invalidated. Cancel it before restarting.";
-  const sync = await syncEventTeams(i.client, guildId, eventId);
-  return `Teams confirmed.\n${teamSyncText(sync)}`;
+  return finishTeamMutation(i, eventId, "Teams confirmed.");
 }
 
 export async function executeEventTeam(
@@ -308,33 +309,30 @@ export async function executeEventTeam(
   }
   switch (action) {
     case "create":
-      await service.create(guild, id, {
+      return mutateEventTeam(i, id, {
+        kind: "create",
         name: o.getString("name", true),
-        playingCapacity: o.getInteger("capacity") || null,
+        capacity: o.getInteger("capacity") || null,
       });
-      break;
     case "edit": {
       const name = o.getString("name"),
         capacity = o.getInteger("capacity");
       if (name === null && capacity === null)
         throw new EventRequestError("Specify name or capacity.");
-      await service.update(guild, id, o.getString("team", true), {
+      return mutateEventTeam(i, id, {
+        kind: "edit",
+        teamId: o.getString("team", true),
         ...(name !== null ? { name } : {}),
-        ...(capacity !== null ? { playingCapacity: capacity || null } : {}),
+        ...(capacity !== null ? { capacity: capacity || null } : {}),
       });
-      break;
     }
     case "captain":
-      await service.setCaptain(
-        guild,
-        id,
-        o.getString("team", true),
-        o.getString("participant", true),
-        o.getBoolean("playing", true)
-          ? "PLAYING_CAPTAIN"
-          : "NON_PLAYING_CAPTAIN"
-      );
-      break;
+      return mutateEventTeam(i, id, {
+        kind: "captain",
+        teamId: o.getString("team", true),
+        signupId: o.getString("participant", true),
+        playing: o.getBoolean("playing", true),
+      });
     case "assign": {
       const result = await eventTeamBulkService.assign({
         guildId: guild,
@@ -343,37 +341,118 @@ export async function executeEventTeam(
         players: o.getString("participant", true),
       });
       const summary = `Team assignment saved. Assigned: ${result.assigned}; already in team: ${result.skipped}.`;
-      if (!result.assigned) return summary;
-      try {
-        return `${summary}\n${teamSyncText(await syncEventTeams(i.client, guild, id))}`;
-      } catch {
-        return `${summary}\nDiscord team updates are pending. Use /event team sync.`;
-      }
+      return result.assigned ? finishTeamMutation(i, id, summary) : summary;
     }
     case "transfer":
-      await service.transfer(
-        guild,
-        id,
-        o.getString("participant", true),
-        o.getString("team", true)
-      );
-      break;
+      return mutateEventTeam(i, id, {
+        kind: "transfer",
+        signupId: o.getString("participant", true),
+        teamId: o.getString("team", true),
+      });
     case "remove":
-      await service.remove(guild, id, o.getString("participant", true));
-      break;
+      return mutateEventTeam(i, id, {
+        kind: "remove",
+        signupId: o.getString("participant", true),
+      });
     case "delete":
-      await service.delete(guild, id, o.getString("team", true));
-      break;
+      return mutateEventTeam(i, id, {
+        kind: "delete",
+        teamId: o.getString("team", true),
+      });
     default:
       throw new EventRequestError("Unknown event team operation.");
   }
-  const confirmations: Record<string, string> = {
-    create: "Team created.",
-    edit: "Team updated.",
-    captain: "Captain updated.",
-    transfer: "Player transferred.",
-    remove: "Player removed from the team.",
-    delete: "Team deleted.",
-  };
-  return `${confirmations[action] ?? "Team updated."}\n${teamSyncText(await syncEventTeams(i.client, guild, id))}`;
+}
+
+type TeamContext = {
+  client: ChatInputCommandInteraction["client"];
+  guildId: string | null;
+};
+export type EventTeamMutation =
+  | { kind: "create"; name: string; capacity: number | null }
+  | { kind: "edit"; teamId: string; name?: string; capacity?: number | null }
+  | { kind: "captain"; teamId: string; signupId: string; playing: boolean }
+  | { kind: "transfer"; teamId: string; signupId: string }
+  | { kind: "remove"; signupId: string }
+  | { kind: "delete"; teamId: string };
+
+export async function finishTeamMutation(
+  context: TeamContext,
+  eventId: string,
+  summary: string
+) {
+  try {
+    return `${summary}\n${teamSyncText(await syncEventTeams(context.client, context.guildId!, eventId))}`;
+  } catch {
+    return `${summary}\nDiscord team updates are pending. Use /event team sync.`;
+  }
+}
+
+export async function mutateEventTeam(
+  context: TeamContext,
+  eventId: string,
+  mutation: EventTeamMutation,
+  expectedRevision?: number
+) {
+  const guildId = context.guildId;
+  if (!guildId)
+    throw new EventRequestError("Use this operation in the event server.");
+  const service = eventTeamService;
+  let summary: string;
+  switch (mutation.kind) {
+    case "create":
+      await service.create(
+        guildId,
+        eventId,
+        { name: mutation.name, playingCapacity: mutation.capacity },
+        expectedRevision
+      );
+      summary = "Team created.";
+      break;
+    case "edit":
+      await service.update(
+        guildId,
+        eventId,
+        mutation.teamId,
+        { name: mutation.name, playingCapacity: mutation.capacity },
+        expectedRevision
+      );
+      summary = "Team updated.";
+      break;
+    case "captain":
+      await service.setCaptain(
+        guildId,
+        eventId,
+        mutation.teamId,
+        mutation.signupId,
+        mutation.playing ? "PLAYING_CAPTAIN" : "NON_PLAYING_CAPTAIN",
+        expectedRevision
+      );
+      summary = "Captain updated.";
+      break;
+    case "transfer":
+      await service.transfer(
+        guildId,
+        eventId,
+        mutation.signupId,
+        mutation.teamId,
+        expectedRevision
+      );
+      summary = "Player transferred.";
+      break;
+    case "remove":
+      await service.remove(
+        guildId,
+        eventId,
+        mutation.signupId,
+        expectedRevision
+      );
+      summary = "Player removed from the team.";
+      break;
+    case "delete":
+      await service.delete(guildId, eventId, mutation.teamId, expectedRevision);
+      summary = "Team deleted.";
+      break;
+  }
+  return finishTeamMutation(context, eventId, summary);
 }

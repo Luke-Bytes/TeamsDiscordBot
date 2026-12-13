@@ -17,7 +17,7 @@ export function sameRosterIdentity(
   return (
     a.signupId === b.signupId &&
     a.discordUserId === b.discordUserId &&
-    a.minecraftUUID === b.minecraftUUID &&
+    a.minecraftUUID.toLowerCase() === b.minecraftUUID.toLowerCase() &&
     a.teamId === b.teamId
   );
 }
@@ -26,7 +26,7 @@ function overlaps(a: EventGamePlayerSnapshot, b: EventGamePlayerSnapshot) {
   return (
     a.signupId === b.signupId ||
     a.discordUserId === b.discordUserId ||
-    a.minecraftUUID === b.minecraftUUID
+    a.minecraftUUID.toLowerCase() === b.minecraftUUID.toLowerCase()
   );
 }
 
@@ -92,7 +92,14 @@ export function rosterAvailability(
   users: Set<string> | null
 ) {
   const roster = effectiveRoster(game);
-  const expected = roster.filter((p) => p.teamId === teamId);
+  const expected = roster
+    .filter((p) => p.teamId === teamId)
+    .map((p) => {
+      const current = eligible.find((e) => sameRosterIdentity(p, e));
+      return current
+        ? { ...p, minecraftUsername: current.minecraftUsername }
+        : p;
+    });
   const inconsistent = expected.filter(
     (p) => !eligible.some((e) => sameRosterIdentity(p, e))
   );

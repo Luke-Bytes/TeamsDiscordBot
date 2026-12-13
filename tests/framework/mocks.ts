@@ -1,5 +1,6 @@
 import {
   ButtonInteraction,
+  ChannelType,
   ChatInputCommandInteraction,
   Guild,
   Message,
@@ -54,6 +55,7 @@ export class FakeGuildMember {
 }
 
 export class FakeVoiceChannel {
+  public readonly type = ChannelType.GuildVoice;
   public deleted = false;
   public userLimit = 0;
   public parentId?: string;
@@ -118,7 +120,10 @@ export class FakeGuild {
   private _channels = new Map<string, FakeVoiceChannel>();
   channels = {
     cache: { get: (id: string) => this._channels.get(id) as any },
-    fetch: async (id: string) => (this._channels.get(id) as any) ?? null,
+    fetch: async (id: string) => {
+      const channel = this._channels.get(id);
+      return channel?.deleted ? null : (channel ?? null);
+    },
     create: async (options: any) => {
       const channel = new FakeVoiceChannel(
         `vc-${this._channels.size + 1}`,
@@ -164,6 +169,7 @@ export function createChatInputInteraction(
   const fakeUser = {
     id: userId,
     username: `user-${userId}`,
+    tag: `user-${userId}`,
     valueOf: () => userId,
   } as any;
   const options = {
@@ -186,6 +192,7 @@ export function createChatInputInteraction(
       (opts.channelId ? ({ id: opts.channelId } as any) : undefined),
     channelId: opts.channelId,
     guild: opts.guild as any,
+    guildId: opts.guild?.id ?? null,
     member: opts.member,
     commandName: opts.commandName ?? "test",
     replied: false,
@@ -214,6 +221,13 @@ export function createChatInputInteraction(
     }) as any,
     isRepliable: () => true,
     isChatInputCommand: () => true,
+    isMessageContextMenuCommand: () => false,
+    isUserContextMenuCommand: () => false,
+    isButton: () => false,
+    isStringSelectMenu: () => false,
+    isUserSelectMenu: () => false,
+    isModalSubmit: () => false,
+    isAutocomplete: () => false,
     inGuild: () => Boolean(opts.guild),
   };
   return interaction as ChatInputCommandInteraction & { replies: any[] };
@@ -236,4 +250,49 @@ export function createButtonInteraction(
     deferUpdate: (async (_opts?: any) => ({}) as any) as any,
   };
   return interaction as unknown as ButtonInteraction;
+}
+
+/** Offline component fixture using the same acknowledgement recording as slash interactions. */
+export function createControlInteraction(
+  kind: "button" | "user-select" | "string-select" | "modal",
+  customId: string,
+  userId: string,
+  opts: ChatOptions & {
+    values?: string[];
+    fields?: Record<string, string>;
+  } = {}
+) {
+  const interaction = createChatInputInteraction(userId, opts) as any;
+  Object.assign(interaction, {
+    customId,
+    isChatInputCommand: () => false,
+    isButton: () => kind === "button",
+    isUserSelectMenu: () => kind === "user-select",
+    isStringSelectMenu: () => kind === "string-select",
+    isModalSubmit: () => kind === "modal",
+    isFromMessage: () => kind === "modal",
+    values: opts.values ?? [],
+    fields: {
+      fields: new Map(
+        Object.entries(opts.fields ?? {}).map(([customId, value]) => [
+          customId,
+          { customId, value },
+        ])
+      ),
+      getTextInputValue: (id: string) => opts.fields?.[id] ?? "",
+    },
+    message: { id: "panel-message" },
+    update: async (payload: unknown) => {
+      interaction.replied = true;
+      interaction.replies.push({ type: "update", payload });
+    },
+    deferUpdate: async () => {
+      interaction.deferred = true;
+    },
+    showModal: async (payload: unknown) => {
+      interaction.replied = true;
+      interaction.replies.push({ type: "modal", payload });
+    },
+  });
+  return interaction;
 }

@@ -131,7 +131,8 @@ export class InteractionGuard {
   }
 
   public async checkInputSafety(interaction: Interaction): Promise<boolean> {
-    if (!interaction.isChatInputCommand?.()) return true;
+    if (!interaction.isChatInputCommand?.() && !interaction.isModalSubmit?.())
+      return true;
     const unsafeInputs: string[] = [];
     type OptionLike = {
       type: ApplicationCommandOptionType;
@@ -155,7 +156,13 @@ export class InteractionGuard {
         }
       }
     };
-    collectStrings(interaction.options?.data ?? []);
+    if (interaction.isChatInputCommand())
+      collectStrings(interaction.options?.data ?? []);
+    else if (interaction.isModalSubmit()) {
+      for (const field of interaction.fields?.fields?.values() ?? []) {
+        if (typeof field.value === "string") unsafeInputs.push(field.value);
+      }
+    }
     for (const input of unsafeInputs) {
       const validation = MessageSafetyUtil.validateUserInput(input);
       if (!validation.valid) {
@@ -164,6 +171,7 @@ export class InteractionGuard {
           `[Filter] Blocked unsafe input user=${interaction.user.id}`
         );
         await interaction.reply({
+          flags: MessageFlags.Ephemeral,
           content:
             validation.feedback ??
             "Please remove slurs or mass mentions and try again.",
@@ -205,10 +213,16 @@ export class InteractionGuard {
     if (interaction.isUserContextMenuCommand?.())
       return interaction.commandName;
     if (interaction.isAutocomplete?.()) return interaction.commandName;
-    if (interaction.isButton?.()) return `button:${interaction.customId}`;
+    // Rotating session tokens must not bypass repeated-action limits.
+    const key = (id: string) =>
+      id.match(/^(ux:[a-z]+:[a-z-]+:)[a-f0-9]{24}$/)?.[1] ?? id;
+    if (interaction.isButton?.()) return `button:${key(interaction.customId)}`;
     if (interaction.isStringSelectMenu?.())
-      return `select:${interaction.customId}`;
-    if (interaction.isModalSubmit?.()) return `modal:${interaction.customId}`;
+      return `select:${key(interaction.customId)}`;
+    if (interaction.isUserSelectMenu?.())
+      return `user-select:${key(interaction.customId)}`;
+    if (interaction.isModalSubmit?.())
+      return `modal:${key(interaction.customId)}`;
     return null;
   }
 }

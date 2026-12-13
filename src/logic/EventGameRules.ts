@@ -281,7 +281,7 @@ export function resolveParticipants(
       result.some(
         (p) =>
           p.discordUserId === row.discordUserId ||
-          p.minecraftUUID === row.minecraftUUID
+          p.minecraftUUID.toLowerCase() === row.minecraftUUID.toLowerCase()
       )
     )
       return fail("Duplicate participant.");

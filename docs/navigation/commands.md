@@ -78,19 +78,19 @@ Start at `src/commands/CommandHandler.ts` → `loadCommands` (the registry), the
 
 ## Navi and miscellaneous — [Navi](navi.md), [Discord infrastructure](discord-infrastructure.md)
 
-| Command    | Handler          | Delegation / subcommands                                                  | Context; scope                            |
-| ---------- | ---------------- | ------------------------------------------------------------------------- | ----------------------------------------- |
-| /ask       | AskCommand       | AiRequestService, AiChannelPolicy                                         | D; N                                      |
-| /vc        | VcCommand        | create/delete/lock/unlock/add/remove/limit/info → TempVoiceChannelManager | G; botCommands, owner/organiser checks; C |
-| /spectate  | SpectateCommand  | request/approval buttons; captain/clan leader approval                    | G; F                                      |
-| /help      | HelpCommand      | loaded CommandHandler.commands; filters context/scope                     | D; C                                      |
-| /timestamp | TimeStampCommand | TimestampUtil, timezone choices                                           | D; A, C                                   |
-| /maps      | MapsCommand      | AnniMap enum                                                              | D; F                                      |
-| /coinflip  | CoinflipCommand  | local random choice                                                       | D; F                                      |
-| /website   | WebsiteCommand   | link response                                                             | D; F                                      |
-| /wiki      | WikiCommand      | type/name options, AnniClass/AnniMap autocomplete; link response          | D; F (no registered wiki-specific test)   |
-| /shotbow   | ShotbowCommand   | ShotbowStatusAPI, MinecraftServicesAPI                                    | D; F                                      |
-| /test      | TestCommand      | local test response; inspect before use                                   | G; F                                      |
+| Command    | Handler          | Delegation / subcommands                                                                            | Context; scope                            |
+| ---------- | ---------------- | --------------------------------------------------------------------------------------------------- | ----------------------------------------- |
+| /ask       | AskCommand       | AiRequestService, AiChannelPolicy                                                                   | D; N                                      |
+| /vc        | VcCommand        | manage/create/delete/lock/unlock/add/remove/limit/info → VcInteractionPanel/TempVoiceChannelManager | G; botCommands, owner/organiser checks; C |
+| /spectate  | SpectateCommand  | request/approval buttons; captain/clan leader approval                                              | G; F                                      |
+| /help      | HelpCommand      | loaded CommandHandler.commands; filters context/scope                                               | D; C                                      |
+| /timestamp | TimeStampCommand | TimestampUtil, timezone choices                                                                     | D; A, C                                   |
+| /maps      | MapsCommand      | AnniMap enum                                                                                        | D; F                                      |
+| /coinflip  | CoinflipCommand  | local random choice                                                                                 | D; F                                      |
+| /website   | WebsiteCommand   | link response                                                                                       | D; F                                      |
+| /wiki      | WikiCommand      | type/name options, AnniClass/AnniMap autocomplete; link response                                    | D; F (no registered wiki-specific test)   |
+| /shotbow   | ShotbowCommand   | ShotbowStatusAPI, MinecraftServicesAPI                                                              | D; F                                      |
+| /test      | TestCommand      | local test response; inspect before use                                                             | G; F                                      |
 
 ## Interaction lookup
 

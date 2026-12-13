@@ -8,6 +8,10 @@ import {
 } from "discord.js";
 import { StandaloneEvent } from "@prisma/client";
 import { eventService } from "../logic/EventService";
+import {
+  EventRequestError,
+  eventRequestMessage,
+} from "../logic/EventRequestError";
 import { fetchGuildMember } from "../util/DiscordFailures";
 import { PermissionsUtil } from "../util/PermissionsUtil";
 import { eventDisplay } from "./EventPresentation";
@@ -17,6 +21,8 @@ interface PendingDeletion {
   guildId: string;
   userId: string;
   eventId: string;
+  channelId?: string;
+  revision: number;
   expiresAt: number;
 }
 const pending = new Map<string, PendingDeletion>();
@@ -24,7 +30,8 @@ const pending = new Map<string, PendingDeletion>();
 export function eventDeletePrompt(
   guildId: string,
   userId: string,
-  event: Pick<StandaloneEvent, "id" | "title">
+  event: Pick<StandaloneEvent, "id" | "title" | "revision">,
+  channelId?: string
 ) {
   for (const [key, value] of pending)
     if (value.expiresAt <= Date.now()) pending.delete(key);
@@ -33,6 +40,8 @@ export function eventDeletePrompt(
     guildId,
     userId,
     eventId: event.id,
+    channelId,
+    revision: event.revision,
     expiresAt: Date.now() + CONFIRMATION_TTL_MS,
   });
   return {
@@ -64,7 +73,8 @@ export async function handleEventDeleteButton(
     !request ||
     request.expiresAt <= Date.now() ||
     request.guildId !== i.guildId ||
-    request.userId !== i.user.id
+    request.userId !== i.user.id ||
+    (request.channelId !== undefined && request.channelId !== i.channelId)
   ) {
     await i.reply({
       content: "This confirmation has expired or belongs to another organiser.",
@@ -82,12 +92,18 @@ export async function handleEventDeleteButton(
   pending.delete(match![2]);
   await i.deferUpdate();
   try {
-    if (!i.guild) throw new Error("This action requires a server.");
+    if (!i.guild) throw new EventRequestError("This action requires a server.");
     const member = await fetchGuildMember(i.guild, i.user.id);
     if (!member || !PermissionsUtil.hasRole(member, "organiserRole"))
-      throw new Error("You no longer have permission to delete events.");
+      throw new EventRequestError(
+        "You no longer have permission to delete events."
+      );
 
-    await eventService.deleteDraft(request.guildId, request.eventId);
+    await eventService.deleteDraft(
+      request.guildId,
+      request.eventId,
+      request.revision
+    );
     await i.editReply({
       content: "Draft event deleted permanently.",
       components: [],
@@ -95,8 +111,7 @@ export async function handleEventDeleteButton(
   } catch (error) {
     pending.delete(match![2]);
     await i.editReply({
-      content:
-        error instanceof Error ? error.message : "Could not delete the draft.",
+      content: eventRequestMessage(error),
       components: [],
       allowedMentions: { parse: [] },
     });

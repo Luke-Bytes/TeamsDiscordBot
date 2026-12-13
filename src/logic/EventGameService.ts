@@ -525,7 +525,7 @@ export class EventGameService {
             (o) =>
               o.signupId === p.signupId ||
               o.discordUserId === p.discordUserId ||
-              o.minecraftUUID === p.minecraftUUID
+              o.minecraftUUID.toLowerCase() === p.minecraftUUID.toLowerCase()
           )
         )
       )

@@ -202,7 +202,12 @@ export class EventService {
       if (date && !Number.isFinite(date.getTime()))
         throw new EventRequestError("Invalid event date.");
   }
-  async update(guildId: string, eventId: string, patch: Partial<EventInput>) {
+  async update(
+    guildId: string,
+    eventId: string,
+    patch: Partial<EventInput>,
+    expectedRevision?: number
+  ) {
     patch = {
       ...patch,
       ...(patch.capacity !== undefined
@@ -212,6 +217,10 @@ export class EventService {
     this.validateMetadata(patch);
     return this.transaction(async (tx) => {
       const event = await this.lock(tx, guildId, eventId);
+      if (expectedRevision !== undefined && event.revision !== expectedRevision)
+        throw new EventRequestError(
+          "The event changed. Refresh before editing."
+        );
       if (event.state === "FINISHED")
         throw new EventRequestError("Finished events cannot be edited.");
       if (patch.terms !== undefined && event.openedAt)
@@ -234,9 +243,17 @@ export class EventService {
       return updated;
     });
   }
-  async deleteDraft(guildId: string, eventId: string) {
+  async deleteDraft(
+    guildId: string,
+    eventId: string,
+    expectedRevision?: number
+  ) {
     return this.transaction(async (tx) => {
       const event = await this.lock(tx, guildId, eventId);
+      if (expectedRevision !== undefined && event.revision !== expectedRevision)
+        throw new EventRequestError(
+          "The draft changed. Review it again before deleting."
+        );
       if (event.state !== "DRAFT" || event.openedAt)
         throw new EventRequestError(
           "Only unopened draft events can be deleted."
@@ -271,11 +288,19 @@ export class EventService {
   async setQuestions(
     guildId: string,
     eventId: string,
-    questions: EventQuestion[]
+    questions: EventQuestion[],
+    expectedFormRevision?: number
   ) {
     validateEventQuestions(questions);
     return this.transaction(async (tx) => {
       const event = await this.lock(tx, guildId, eventId);
+      if (
+        expectedFormRevision !== undefined &&
+        event.formRevision !== expectedFormRevision
+      )
+        throw new EventRequestError(
+          "The form changed. Refresh before editing questions."
+        );
       if (
         !["DRAFT", "CLOSED"].includes(event.state) ||
         (event.state === "DRAFT" && event.openedAt)
@@ -316,9 +341,13 @@ export class EventService {
       });
     });
   }
-  async open(guildId: string, eventId: string) {
+  async open(guildId: string, eventId: string, expectedRevision?: number) {
     return this.transaction(async (tx) => {
       const event = await this.lock(tx, guildId, eventId);
+      if (expectedRevision !== undefined && event.revision !== expectedRevision)
+        throw new EventRequestError(
+          "The event changed. Refresh before opening."
+        );
       if (event.state !== "DRAFT")
         throw new EventRequestError("Only draft events can be opened.");
       validateEventQuestions(eventQuestions(event));
@@ -346,9 +375,18 @@ export class EventService {
       });
     });
   }
-  private async transition(guildId: string, eventId: string, state: string) {
+  private async transition(
+    guildId: string,
+    eventId: string,
+    state: string,
+    expectedRevision?: number
+  ) {
     return this.transaction(async (tx) => {
       const event = await this.lock(tx, guildId, eventId);
+      if (expectedRevision !== undefined && event.revision !== expectedRevision)
+        throw new EventRequestError(
+          "The event changed. Refresh before changing registration."
+        );
       if (!["OPEN", "CLOSED"].includes(event.state))
         throw new EventRequestError("This event is not active.");
       if (state === "FINISHED") {
@@ -384,14 +422,14 @@ export class EventService {
       return result;
     });
   }
-  async close(guildId: string, eventId: string) {
-    return this.transition(guildId, eventId, "CLOSED");
+  async close(guildId: string, eventId: string, expectedRevision?: number) {
+    return this.transition(guildId, eventId, "CLOSED", expectedRevision);
   }
-  async reopen(guildId: string, eventId: string) {
-    return this.transition(guildId, eventId, "OPEN");
+  async reopen(guildId: string, eventId: string, expectedRevision?: number) {
+    return this.transition(guildId, eventId, "OPEN", expectedRevision);
   }
-  async finish(guildId: string, eventId: string) {
-    return this.transition(guildId, eventId, "FINISHED");
+  async finish(guildId: string, eventId: string, expectedRevision?: number) {
+    return this.transition(guildId, eventId, "FINISHED", expectedRevision);
   }
   async roster(guildId: string, eventId?: string): Promise<EventSignup[]> {
     const event = await this.get(guildId, eventId);
@@ -529,17 +567,29 @@ export class EventService {
       });
   }
   /** Explicit organiser promotion bypasses the queue/deadline and makes room atomically. */
-  async promoteReserve(guildId: string, eventId: string, userId: string) {
+  async promoteReserve(
+    guildId: string,
+    eventId: string,
+    userId: string,
+    expected?: { signupId: string; revision: number }
+  ) {
     return this.transaction(async (tx) => {
       const event = await this.lock(tx, guildId, eventId);
+      if (expected && event.revision !== expected.revision)
+        throw new EventRequestError(
+          "The event changed. Review the reserve list again."
+        );
       if (!["OPEN", "CLOSED"].includes(event.state))
         throw new EventRequestError("Only active events can promote reserves.");
       const signup = await tx.eventSignup.findUnique({
         where: { eventId_discordUserId: { eventId, discordUserId: userId } },
       });
-      if (signup?.status !== "RESERVE")
+      if (
+        signup?.status !== "RESERVE" ||
+        (expected && signup.id !== expected.signupId)
+      )
         throw new EventRequestError(
-          "That player does not have a reserve sign-up."
+          "That player does not have the selected reserve sign-up."
         );
       const capacity = effectiveEventCapacity(event.capacity);
       let capacityIncreasedTo: number | null = null;
@@ -711,7 +761,12 @@ export class EventService {
       })
     );
   }
-  async withdraw(guildId: string, eventId: string, userId: string) {
+  async withdraw(
+    guildId: string,
+    eventId: string,
+    userId: string,
+    expected?: { signupId: string; updatedAt: Date }
+  ) {
     return this.transaction(async (tx) => {
       const event = await this.lock(tx, guildId, eventId);
       if (!["OPEN", "CLOSED"].includes(event.state))
@@ -721,6 +776,19 @@ export class EventService {
       });
       if (!signup || signup.status === "WITHDRAWN")
         throw new EventRequestError("You do not have an active sign-up.");
+      if (expected) {
+        const current = await tx.eventGuildState.findUnique({
+          where: { guildId },
+        });
+        if (
+          current?.currentEventId !== eventId ||
+          signup.id !== expected.signupId ||
+          signup.updatedAt.getTime() !== expected.updatedAt.getTime()
+        )
+          throw new EventRequestError(
+            "Your application changed. Reopen it before withdrawing."
+          );
+      }
       const wasConfirmed = signup.status === "CONFIRMED";
       // Capture the assignment under the same revision lock before removing it.
       const membership = await tx.eventTeamMembership.findUnique({

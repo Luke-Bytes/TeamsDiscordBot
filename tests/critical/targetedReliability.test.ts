@@ -146,6 +146,7 @@ test("temporary voice recovery promptly locks overdue active channels once", asy
   const channel = guild.addChannel(
     new FakeVoiceChannel("vc-overdue", "Overdue")
   );
+  channel.parentId = "category";
   const record: any = {
     guildId: guild.id,
     channelId: channel.id,

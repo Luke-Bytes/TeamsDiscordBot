@@ -3,11 +3,27 @@ import { assert } from "../framework/assert";
 import { InteractionGuard } from "../../src/util/InteractionGuard";
 import {
   createChatInputInteraction,
+  createControlInteraction,
   FakeGuild,
   FakeGuildMember,
 } from "../framework/mocks";
 import { ConfigManager } from "../../src/ConfigManager";
-import { ApplicationCommandOptionType } from "discord.js";
+import {
+  ApplicationCommandOptionType,
+  ApplicationCommandType,
+  ContextMenuCommandBuilder,
+  InteractionContextType,
+  SlashCommandBuilder,
+} from "discord.js";
+import { CommandHandler } from "../../src/commands/CommandHandler";
+import { Command } from "../../src/commands/CommandInterface";
+import { serializeCommand } from "../../src/commands/CommandContexts";
+import { GameRecoveryCoordinator } from "../../src/logic/ActiveGameRecovery";
+import { OwnedInteractionSessions } from "../../src/util/OwnedInteractionSessions";
+import {
+  parseInteractionId,
+  resolveComponentRoute,
+} from "../../src/util/InteractionRoutes";
 
 function withMockedNow(times: number[], fn: () => void | Promise<void>) {
   const origNow = Date.now;
@@ -148,4 +164,263 @@ test("Rate limit blocks too many unique commands in 15s", async () => {
     const blocked = await guard.checkRateLimit(makeInteraction("f"));
     assert(!blocked, "6th unique command blocked");
   });
+});
+
+test("Modal input safety uses real text field shape and native selectors share action rate keys", async () => {
+  const guard = new InteractionGuard();
+  const bad = createControlInteraction(
+    "modal",
+    "ux:vc:create:" + "a".repeat(24),
+    "modal-user",
+    { fields: { name: "@everyone" } }
+  );
+  assert(!(await guard.checkInputSafety(bad)), "Unsafe modal field rejected");
+  const clean = createControlInteraction(
+    "modal",
+    "ux:vc:create:" + "a".repeat(24),
+    "modal-user",
+    { fields: { name: "Room name", optional: "" } }
+  );
+  assert(await guard.checkInputSafety(clean), "Legitimate input allowed");
+  for (let index = 0; index < 4; index++) {
+    const select = createControlInteraction(
+      "user-select",
+      "ux:vc:invite:" + String(index).repeat(24),
+      "select-user"
+    );
+    assert(
+      (await guard.checkRateLimit(select)) === index < 3,
+      "Token rotation cannot evade native selection rate limit"
+    );
+  }
+});
+
+test("Owner-bound sessions enforce identity, expiration, capacity and synchronous consumption", () => {
+  const actor = { userId: "user", guildId: "guild", channelId: "channel" };
+  const sessions = new OwnedInteractionSessions<string>(1000, 2);
+  const originalNow = Date.now;
+  let now = 100;
+  Date.now = () => now;
+  try {
+    const token = sessions.create(actor, "target");
+    assert(
+      sessions.get(token, { ...actor, guildId: "different" }) === undefined,
+      "Guild bound"
+    );
+    assert(
+      sessions.get(token, { ...actor, channelId: "different" }) === undefined,
+      "Channel bound"
+    );
+    assert(
+      sessions.consume(token, { ...actor, userId: "foreign" }) === undefined,
+      "Foreign actor cannot consume"
+    );
+    assert(
+      sessions.allowNavigation(token, actor),
+      "Initial navigation admitted"
+    );
+    assert(
+      !sessions.allowNavigation(token, actor),
+      "Rapid navigation throttled"
+    );
+    assert(
+      sessions.consume(token, actor) === "target" &&
+        sessions.consume(token, actor) === undefined,
+      "Single use"
+    );
+    const oldest = sessions.create(actor, "oldest");
+    sessions.create(actor, "second");
+    const latest = sessions.create(actor, "latest");
+    assert(sessions.get(oldest, actor) === undefined, "Capacity bounded");
+    assert(
+      parseInteractionId("ux:vc:delete:" + latest, "ux:vc:")?.token === latest,
+      "Delimited token parsed"
+    );
+    assert(
+      !parseInteractionId("ux:vc:delete:" + latest + ":extra", "ux:vc:"),
+      "Extra segments rejected"
+    );
+    now += 1000;
+    assert(
+      sessions.get(latest, actor) === undefined,
+      "Expired session rejected"
+    );
+  } finally {
+    Date.now = originalNow;
+  }
+});
+
+test("Dispatcher separates new namespace owners and context command types, preserving legacy matching", async () => {
+  const handler = new CommandHandler();
+  const calls: string[] = [];
+  const base = {
+    name: "same",
+    description: "test",
+    buttonIds: [],
+    execute: async () => {},
+  };
+  const slash: Command = {
+    ...base,
+    data: new SlashCommandBuilder().setName("same").setDescription("test"),
+    execute: async () => {
+      calls.push("slash");
+    },
+  };
+  const message: Command = {
+    ...base,
+    data: new ContextMenuCommandBuilder()
+      .setName("same")
+      .setType(ApplicationCommandType.Message),
+    execute: async () => {
+      calls.push("message");
+    },
+  };
+  const user: Command = {
+    ...base,
+    data: new ContextMenuCommandBuilder()
+      .setName("same")
+      .setType(ApplicationCommandType.User),
+    execute: async () => {
+      calls.push("user");
+    },
+  };
+  const control: Command = {
+    ...slash,
+    interactionNamespace: "ux:vc:",
+    userSelectMenuIds: ["ux:vc:invite:"],
+    buttonIds: ["ux:vc:open", "legacy_"],
+    handleUserSelectMenu: async () => {
+      calls.push("select");
+    },
+    handleButtonPress: async () => {
+      calls.push("legacy");
+    },
+  };
+  handler.commands = [slash, message, user, control];
+  const guild = new FakeGuild() as any;
+  const makeContext = (
+    kind: ApplicationCommandType.Message | ApplicationCommandType.User,
+    inGuild: boolean
+  ) =>
+    Object.assign(
+      createChatInputInteraction("context-user", {
+        commandName: "same",
+        guild: inGuild ? guild : undefined,
+      }),
+      {
+        isChatInputCommand: () => false,
+        isMessageContextMenuCommand: () =>
+          kind === ApplicationCommandType.Message,
+        isUserContextMenuCommand: () => kind === ApplicationCommandType.User,
+        commandType: kind,
+        targetId: "target",
+      }
+    );
+  await handler.handleInteraction(
+    makeContext(ApplicationCommandType.User, true)
+  );
+  await handler.handleInteraction(
+    makeContext(ApplicationCommandType.Message, true)
+  );
+  await handler.handleInteraction(
+    createChatInputInteraction("slash-user", { commandName: "same", guild })
+  );
+  await handler.handleInteraction(
+    makeContext(ApplicationCommandType.User, false)
+  );
+  assert(
+    calls.join(",") === "user,message,slash",
+    "Dispatch by type and name, rejecting context DMs"
+  );
+  const global = serializeCommand(user, false);
+  assert(
+    "contexts" in global &&
+      global.contexts?.length === 1 &&
+      global.contexts[0] === InteractionContextType.Guild,
+    "Context menu global scope is guild-only"
+  );
+  assert(
+    !("contexts" in serializeCommand(user, true)),
+    "Dev guild scope omits contexts"
+  );
+  const select = createControlInteraction(
+    "user-select",
+    "ux:vc:invite:" + "a".repeat(24),
+    "select-user",
+    { guild }
+  );
+  await handler.handleInteraction(select);
+  assert(calls.includes("select"), "Native select dispatched");
+  const stale = createControlInteraction(
+    "button",
+    "ux:vc:open-extra",
+    "stale-user",
+    { guild }
+  );
+  await handler.handleInteraction(stale);
+  assert(
+    stale.replies.length === 1 &&
+      /no longer available/i.test(stale.replies[0].payload.content),
+    "Exact ID cannot match a longer name"
+  );
+  assert(
+    !resolveComponentRoute([control, { ...control }], select),
+    "Conflicting namespace ownership fails closed"
+  );
+  const legacy = createControlInteraction(
+    "button",
+    "legacy_123",
+    "legacy-user",
+    { guild }
+  );
+  await handler.handleInteraction(legacy);
+  assert(calls.includes("legacy"), "Legacy prefix still works");
+});
+
+test("Only explicitly classified registered controls bypass recovery and counted operations release", async () => {
+  const handler = new CommandHandler();
+  const guild = new FakeGuild() as any;
+  let handled = 0;
+  const event: Command = {
+    name: "event-game",
+    description: "test",
+    data: new SlashCommandBuilder()
+      .setName("event-game")
+      .setDescription("test"),
+    execute: async () => {},
+    buttonIds: ["ux:eg:normal:"],
+    userSelectMenuIds: ["ux:eg:select:"],
+    interactionNamespace: "ux:eg:",
+    recoveryIndependentIds: ["ux:eg:select:"],
+    handleUserSelectMenu: async () => {
+      handled++;
+    },
+    handleButtonPress: async () => {
+      handled++;
+    },
+  };
+  handler.commands = [event];
+  const control = (kind: "button" | "user-select", action: string) =>
+    createControlInteraction(
+      kind,
+      "ux:eg:" + action + ":" + "a".repeat(24),
+      "recovery-user",
+      { guild }
+    );
+  GameRecoveryCoordinator.beginStartup();
+  try {
+    await handler.handleInteraction(control("user-select", "select"));
+    const blocked = control("button", "normal");
+    await handler.handleInteraction(blocked);
+    assert(
+      handled === 1 && blocked.replies.length === 1,
+      "Only independent event selection admitted"
+    );
+  } finally {
+    GameRecoveryCoordinator.finishStartup(null);
+  }
+  await handler.handleInteraction(control("button", "normal"));
+  assert(handled === 2, "Normal operation admitted after recovery");
+  const release = await GameRecoveryCoordinator.claimDiscordRecovery(100);
+  release();
 });

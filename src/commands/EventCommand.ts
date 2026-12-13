@@ -2,7 +2,27 @@ import {
   EventRequestError,
   eventRequestMessage,
 } from "../logic/EventRequestError";
-import { randomUUID } from "crypto";
+import {
+  changeEventQuestion,
+  changeEventState,
+  eventDate,
+  promoteEventReserve,
+  saveEventMetadata,
+  type EventTransition,
+} from "./EventAdminOperations";
+import { EventManagementPanel } from "./EventManagementPanel";
+import {
+  TEAM_PANEL_BUTTONS,
+  TEAM_PANEL_SELECTS,
+  TEAM_PANEL_MODALS,
+} from "./EventTeamManagementPanel";
+import {
+  EVENT_MANAGEMENT_NAMESPACE,
+  EVENT_MANAGEMENT_BUTTONS,
+  EVENT_MANAGEMENT_SELECTS,
+  EVENT_MANAGEMENT_MODALS,
+  managementRoutes,
+} from "./EventManagementPresentation";
 import { executeEventGame } from "./EventGameCommands";
 import {
   eventAutocomplete,
@@ -17,7 +37,6 @@ import { eventDraftService } from "../logic/EventDraftService";
 import {
   registerEventTeamCommands,
   executeEventTeam,
-  teamSyncText,
 } from "./EventTeamCommands";
 import {
   registerEventDraftCommands,
@@ -32,8 +51,8 @@ import {
   handleEventBulkButton,
 } from "./EventTeamBulkConfirmation";
 import { remindIncompleteEventSignups } from "./EventSignupReminder";
+import { eventSignupControls } from "./EventSignupControls";
 import { ConfigManager } from "../ConfigManager";
-import { syncEventDiscord } from "../logic/EventDiscordSync";
 import { regularEventSignupOpen } from "../logic/EventPolicy";
 import { moveEventVoice } from "../logic/EventVoiceTransfers";
 import {
@@ -42,6 +61,8 @@ import {
   ButtonInteraction,
   ChatInputCommandInteraction,
   MessageFlags,
+  ModalSubmitInteraction,
+  StringSelectMenuInteraction,
   SlashCommandBuilder,
 } from "discord.js";
 import { Command } from "./CommandInterface";
@@ -64,24 +85,26 @@ import {
   handleEventDeleteButton,
 } from "./EventDeleteConfirmation";
 
-function date(value: string | null): Date | null | undefined {
-  if (value === null) return undefined;
-  if (value === "none") return null;
-  if (
-    !/T.*(?:Z|[+-]\d\d:\d\d)$/.test(value) ||
-    !Number.isFinite(Date.parse(value))
-  ) {
-    throw new EventRequestError(
-      "Use an ISO date with a timezone, e.g. 2027-01-30T19:00:00Z, or none."
-    );
-  }
-  return new Date(value);
-}
-
 export default class EventCommand implements Command {
   name = "event";
   description = "Configure standalone events and inspect sign-ups.";
+  readonly interactionNamespace = EVENT_MANAGEMENT_NAMESPACE;
+  private readonly management = new EventManagementPanel();
+  selectMenuIds = managementRoutes([
+    ...EVENT_MANAGEMENT_SELECTS,
+    ...TEAM_PANEL_SELECTS,
+  ]);
+  modalIds = managementRoutes([
+    ...EVENT_MANAGEMENT_MODALS,
+    ...TEAM_PANEL_MODALS,
+  ]);
+  recoveryIndependentIds = [
+    ...managementRoutes([...EVENT_MANAGEMENT_BUTTONS, ...TEAM_PANEL_BUTTONS]),
+    ...this.selectMenuIds,
+    ...this.modalIds,
+  ];
   buttonIds = [
+    ...managementRoutes([...EVENT_MANAGEMENT_BUTTONS, ...TEAM_PANEL_BUTTONS]),
     "event_delete_confirm:",
     "event_delete_cancel:",
     EVENT_DRAFT_CONTROL,
@@ -104,7 +127,7 @@ export default class EventCommand implements Command {
             .setName(action)
             .setDescription(
               action === "start"
-                ? "Move event players from team picking to their team VCs"
+                ? "Move connected event players from any VC to their team VCs"
                 : "Move event players from their team VCs back to team picking"
             )
             .addStringOption((o) =>
@@ -258,6 +281,24 @@ export default class EventCommand implements Command {
     );
     this.data.addSubcommand((sub) =>
       sub
+        .setName("signup-post")
+        .setDescription(
+          "Post sign-up and application buttons for the current event"
+        )
+    );
+    this.data.addSubcommand((sub) =>
+      sub
+        .setName("manage")
+        .setDescription("Open the private event management panel")
+        .addStringOption((o) =>
+          o
+            .setName("event")
+            .setDescription("Choose an event (optional)")
+            .setAutocomplete(true)
+        )
+    );
+    this.data.addSubcommand((sub) =>
+      sub
         .setName("remind")
         .setDescription(
           "Remind players who started but did not submit the current event form"
@@ -342,7 +383,7 @@ export default class EventCommand implements Command {
     const action = i.options.getSubcommand();
     const group = i.options.getSubcommandGroup();
     const privateConfirmation =
-      (action === "delete" && !group) ||
+      (["delete", "manage"].includes(action) && !group) ||
       (group === "team" && action === "bulk-assign");
     await i.deferReply(
       privateConfirmation ? { flags: MessageFlags.Ephemeral } : {}
@@ -353,7 +394,29 @@ export default class EventCommand implements Command {
         await this.respond(i, await remindIncompleteEventSignups(i));
         return;
       }
+      if (!group && action === "signup-post") {
+        if (i.channelId !== ConfigManager.getConfig().channels.eventSignUps)
+          throw new EventRequestError(
+            "Post this in the configured event sign-up channel."
+          );
+        const event = await eventService.get(guildId);
+        if (!["OPEN", "CLOSED"].includes(event.state))
+          throw new EventRequestError(
+            "The current event is not accepting applications."
+          );
+        await i.editReply({
+          content: `**${eventDisplay(event.title)}**\n${event.state === "CLOSED" ? "Regular registration is closed. Reserve applications are welcome." : "Use the buttons below to sign up or manage your application."}`,
+          components: [eventSignupControls(event.id)],
+          allowedMentions: { parse: [] },
+        });
+        return;
+      }
       const id = i.options.getString("event") ?? undefined;
+      const context = { guildId, client: i.client, guild: i.guild };
+      if (!group && action === "manage") {
+        await this.management.open(i, id);
+        return;
+      }
       // Accept stale global command definitions during Discord propagation.
       if (group === "game") {
         const result = await executeEventGame(
@@ -432,32 +495,32 @@ export default class EventCommand implements Command {
             ? { terms: i.options.getString("terms", true) }
             : {}),
           ...(i.options.getString("starts-at") !== null
-            ? { startsAt: date(i.options.getString("starts-at")) }
+            ? { startsAt: eventDate(i.options.getString("starts-at")) }
             : {}),
           ...(i.options.getString("deadline") !== null
-            ? { signupDeadline: date(i.options.getString("deadline")) }
+            ? { signupDeadline: eventDate(i.options.getString("deadline")) }
             : {}),
           ...(i.options.getInteger("capacity") !== null
             ? { capacity: i.options.getInteger("capacity") || null }
             : {}),
         };
-        const event =
+        const { event, warning } = await saveEventMetadata(
+          context,
+          i.user.id,
           action === "create"
-            ? await eventService.create(guildId, i.user.id, {
-                title: i.options.getString("title", true),
-                description: i.options.getString("description", true),
-                terms: i.options.getString("terms", true),
-                ...patch,
-              })
-            : await eventService.update(
-                guildId,
-                (await eventService.get(guildId, id)).id,
-                patch
-              );
-        await syncEventDiscord(i.client, guildId);
+            ? {
+                input: {
+                  title: i.options.getString("title", true),
+                  description: i.options.getString("description", true),
+                  terms: i.options.getString("terms", true),
+                  ...patch,
+                },
+              }
+            : { event: await eventService.get(guildId, id), patch }
+        );
         await this.respond(
           i,
-          `${action === "create" ? "Draft created" : "Event updated"}: **${eventDisplay(event.title)}**.${action === "create" ? ` Choose this event using the event option when configuring it.\nEvent reference: ${event.id}` : ""}`
+          `${action === "create" ? "Draft created" : "Event updated"}: **${eventDisplay(event.title)}**.${action === "create" ? ` Choose this event using the event option when configuring it.\nEvent reference: ${event.id}` : ""}${warning}`
         );
         return;
       }
@@ -467,7 +530,9 @@ export default class EventCommand implements Command {
           throw new EventRequestError(
             "Only unopened draft events can be deleted."
           );
-        await i.editReply(eventDeletePrompt(guildId, i.user.id, event));
+        await i.editReply(
+          eventDeletePrompt(guildId, i.user.id, event, i.channelId)
+        );
         return;
       }
       if (i.options.getSubcommandGroup() === "question") {
@@ -475,16 +540,24 @@ export default class EventCommand implements Command {
         const index = (i.options.getInteger("number") ?? 1) - 1;
         if (action !== "add" && !questions[index])
           throw new EventRequestError("Question number does not exist.");
-        if (action === "remove") questions.splice(index, 1);
-        else if (action === "move") {
-          const position = i.options.getInteger("position", true) - 1;
-          if (position >= questions.length)
-            throw new EventRequestError("Position is outside this form.");
-          questions.splice(position, 0, questions.splice(index, 1)[0]);
+        if (action === "remove" || action === "move") {
+          await this.respond(
+            i,
+            await changeEventQuestion(
+              guildId,
+              event,
+              action === "remove"
+                ? { action, id: questions[index].id }
+                : {
+                    action,
+                    id: questions[index].id,
+                    position: i.options.getInteger("position", true) - 1,
+                  }
+            )
+          );
         } else {
           const previous = action === "edit" ? questions[index] : undefined;
-          const q: EventQuestion = {
-            id: previous?.id ?? randomUUID(),
+          const question: Omit<EventQuestion, "id"> = {
             label: i.options.getString("label") ?? previous?.label ?? "",
             type: (i.options.getString("type") ??
               previous?.type ??
@@ -497,66 +570,34 @@ export default class EventCommand implements Command {
                 ?.split("|")
                 .map((x) => x.trim()) ?? previous?.options,
           };
-          if (q.type.endsWith("TEXT")) delete q.options;
-          if (action === "add") questions.push(q);
-          else questions[index] = q;
+          await this.respond(
+            i,
+            await changeEventQuestion(
+              guildId,
+              event,
+              previous
+                ? { action: "edit", id: previous.id, patch: question }
+                : { action: "add", question }
+            )
+          );
         }
-        await eventService.setQuestions(guildId, event.id, questions);
-        await this.respond(
-          i,
-          event.state === "CLOSED"
-            ? "Questions saved. Use /event preview, then /event reopen when ready."
-            : "Questions saved. Use /event preview before opening."
-        );
         return;
       }
       if (["open", "close", "reopen", "finish"].includes(action)) {
-        if (action === "open") {
-          const config = ConfigManager.getConfig();
-          const channel = config.channels.eventSignUps
-            ? await i.guild!.channels.fetch(config.channels.eventSignUps)
-            : null;
-          const role = config.roles.eventParticipantRole
-            ? await i.guild!.roles.fetch(config.roles.eventParticipantRole)
-            : null;
-          if (
-            !channel ||
-            !channel.isTextBased() ||
-            !role ||
-            role.id === i.guildId ||
-            role.managed ||
-            !role.editable
-          )
-            throw new EventRequestError(
-              "Configure an event text channel and a participant role the bot can manage before opening."
-            );
-          await eventService.open(guildId, event.id);
-        }
-        if (action === "close") await eventService.close(guildId, event.id);
-        if (action === "reopen") await eventService.reopen(guildId, event.id);
-        if (action === "finish") await eventService.finish(guildId, event.id);
-        const reconciled = await syncEventDiscord(i.client, guildId);
-        const teams = reconciled.get(guildId);
         await this.respond(
           i,
-          action === "finish"
-            ? `Event finished.\n${teams ? teamSyncText(teams) : "Team updates are pending. Use /event team sync."}`
-            : action === "close"
-              ? "Registration is closed."
-              : "Registration is open."
+          await changeEventState(context, event, action as EventTransition)
         );
         return;
       }
       if (action === "promote") {
-        const signup = await eventService.promoteReserve(
-          guildId,
-          event.id,
-          i.options.getUser("player", true).id
-        );
-        await syncEventDiscord(i.client, guildId);
         await this.respond(
           i,
-          `${eventDisplay(signup.minecraftUsername)} is now confirmed for ${eventDisplay(event.title)}.${signup.capacityIncreasedTo !== null ? ` Event capacity increased to ${signup.capacityIncreasedTo}.` : ""}`
+          await promoteEventReserve(
+            context,
+            event,
+            i.options.getUser("player", true).id
+          )
         );
         return;
       }
@@ -651,8 +692,19 @@ export default class EventCommand implements Command {
       await this.respond(i, eventRequestMessage(error));
     }
   }
+  isOwnedNavigationControl(i: ButtonInteraction): boolean {
+    return this.management.isOwnedNavigation(i);
+  }
+  async handleSelectMenu(i: StringSelectMenuInteraction): Promise<void> {
+    await this.management.handle(i);
+  }
+  async handleModalSubmit(i: ModalSubmitInteraction): Promise<void> {
+    await this.management.handle(i);
+  }
   async handleButtonPress(i: ButtonInteraction): Promise<void> {
-    if (i.customId.startsWith(EVENT_BULK_CONTROL))
+    if (i.customId.startsWith(EVENT_MANAGEMENT_NAMESPACE))
+      await this.management.handle(i);
+    else if (i.customId.startsWith(EVENT_BULK_CONTROL))
       await handleEventBulkButton(i);
     else if (i.customId.startsWith(EVENT_DRAFT_CONTROL))
       await handleEventDraftButton(i);

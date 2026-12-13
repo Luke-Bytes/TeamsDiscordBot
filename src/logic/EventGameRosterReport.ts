@@ -12,7 +12,9 @@ export function lockedRosterReport(
   const expected = effectiveRoster(game);
   const rows = game.availability.map((row) => ({
     ...row,
-    available: expected.filter((p) => p.teamId === row.teamId),
+    available:
+      live?.find((team) => team.teamId === row.teamId)?.expected ??
+      expected.filter((p) => p.teamId === row.teamId),
   }));
   const roster = registeredGameReport(game, rows, true);
   if (!live) return roster;

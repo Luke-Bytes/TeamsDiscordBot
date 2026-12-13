@@ -7,6 +7,7 @@ import { eligiblePlayers } from "./EventGameRules";
 import { reactionUsers } from "./EventGameDiscord";
 import type { EventTransaction } from "./EventTransaction";
 import { EventRequestError } from "./EventRequestError";
+import { refreshEventGameIdentity } from "./EventGameIdentityReactions";
 import {
   rosterLocked,
   rosterLockAction,
@@ -60,6 +61,42 @@ export async function liveAvailability(guild: Guild, g: EventGame) {
   if (g.availabilityStatus !== "OPEN") return g.availability;
   return collect(guild, g, await eligibility(prismaClient, g));
 }
+/** Reconcile a bounded batch of missed reactions before creating the closing
+ * checkpoint. Read-only displays and CLOSING recovery never invoke Mojang. */
+async function reconcileBeforeLock(guild: Guild, game: EventGame) {
+  const rows = await collect(
+    guild,
+    game,
+    await eligibility(prismaClient, game)
+  );
+  const candidates = rows.flatMap((row) => {
+    const delivery = game.deliveries.find((d) => d.teamId === row.teamId);
+    return row.verified && delivery
+      ? row.available.map((player) => ({ player, delivery }))
+      : [];
+  });
+  const unique = [
+    ...new Map(
+      candidates.map((entry) => [entry.player.discordUserId, entry])
+    ).values(),
+  ].slice(0, 12);
+  // Provider concurrency is also capped in the shared refresh implementation.
+  for (let i = 0; i < unique.length; i += 4) {
+    await Promise.allSettled(
+      unique
+        .slice(i, i + 4)
+        .map(({ player, delivery }) =>
+          refreshEventGameIdentity(
+            game,
+            delivery,
+            guild.id,
+            player.discordUserId
+          )
+        )
+    );
+  }
+}
+
 export async function closeAvailability(
   guild: Guild,
   g: EventGame,
@@ -67,6 +104,12 @@ export async function closeAvailability(
   acceptUnknown: boolean,
   activateRoster = false
 ) {
+  if (
+    activateRoster &&
+    g.status === "SCHEDULED" &&
+    g.availabilityStatus === "OPEN"
+  )
+    await reconcileBeforeLock(guild, g).catch(() => undefined);
   const token = randomUUID();
   const closing = await eventGameService.mutate(
     guild.id,

@@ -118,6 +118,28 @@ test("organiser can close an opened event, edit questions, and reopen with exist
   assertEqual(f.event.questions[0].id, "q1", "question ID remains stable");
 });
 
+test("a stale interactive question editor cannot overwrite a newer form revision", async () => {
+  const f = fixture("DRAFT");
+  const revision = f.event.formRevision;
+  const first = [{ ...oldQuestion, label: "First saved edit" }];
+  await f.service.setQuestions("guild", "cup", first, revision);
+  const error = await errorMessage(() =>
+    f.service.setQuestions(
+      "guild",
+      "cup",
+      [{ ...oldQuestion, label: "Stale edit" }],
+      revision
+    )
+  );
+  assert(error.toLowerCase().includes("changed"), "stale form rejected");
+  assertEqual(f.questionWrites(), 1, "stale form never writes");
+  assertEqual(
+    f.event.questions[0].label,
+    first[0].label,
+    "newer edit preserved"
+  );
+});
+
 test("questions stay locked while OPEN or FINISHED, and draft editing still works", async () => {
   const questions = [{ ...oldQuestion, label: "Updated question" }];
   const open = fixture("OPEN");

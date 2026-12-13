@@ -8,6 +8,15 @@ import {
 import { updatePlayerIdentityAndEventSignups } from "../../src/logic/EventIdentitySync";
 import { MojangAPI } from "../../src/api/MojangAPI";
 import { prismaClient } from "../../src/database/prismaClient";
+import {
+  applyEventIdentityRepair,
+  parseIdentityRepairArgs,
+  planEventIdentityRepair,
+} from "../../src/logic/EventIdentityRepair";
+import {
+  sameRosterIdentity,
+  rosterAvailability,
+} from "../../src/logic/EventGameRosterState";
 
 const primary = "a".repeat(32);
 const replacement = "b".repeat(32);
@@ -618,4 +627,257 @@ test("username identity mutation updates live signups atomically and preserves h
   } finally {
     db.$transaction = originalTransaction;
   }
+});
+
+test("identity repair CLI requires exact target and reviewed plan for apply", () => {
+  const args = [
+    "--guild",
+    "guild",
+    "--event",
+    "event",
+    "--database",
+    "a".repeat(64),
+  ];
+  assertEqual(parseIdentityRepairArgs(args).apply, false, "Dry-run by default");
+  for (const invalid of [
+    args.slice(0, 4),
+    [...args, "--apply"],
+    [...args, "--apply", "--plan", "b".repeat(64)],
+    [
+      ...args,
+      "--verify",
+      "--apply",
+      "--maintenance-confirmed",
+      "--plan",
+      "b".repeat(64),
+    ],
+  ]) {
+    let rejected = false;
+    try {
+      parseIdentityRepairArgs(invalid);
+    } catch {
+      rejected = true;
+    }
+    assert(rejected, "Unsafe invocation rejected");
+  }
+  assertEqual(
+    parseIdentityRepairArgs([
+      ...args,
+      "--apply",
+      "--maintenance-confirmed",
+      "--plan",
+      "b".repeat(64),
+    ]).apply,
+    true,
+    "Explicit reviewed apply"
+  );
+});
+
+test("repair preview never writes and only commits reviewed same-UUID corrections", async () => {
+  const date = new Date("2026-01-01T00:00:00Z");
+  const event = { id: "event", guildId: "guild", state: "OPEN", revision: 1 };
+  const player = {
+    id: "player",
+    discordSnowflake: "member",
+    primaryMinecraftAccount: primary,
+    latestIGN: "OldName",
+    minecraftAccounts: ["OldName"],
+  };
+  const other = {
+    id: "other",
+    discordSnowflake: "other",
+    primaryMinecraftAccount: replacement,
+    latestIGN: "OtherName",
+    minecraftAccounts: ["OtherName"],
+  };
+  const signup = {
+    id: "signup",
+    eventId: "event",
+    discordUserId: "member",
+    status: "CONFIRMED",
+    minecraftUUID: primary,
+    minecraftUsername: "OldName",
+    updatedAt: date,
+    queuedAt: date,
+    answers: { private: "not printed" },
+  };
+  const historical = {
+    ...signup,
+    id: "historical",
+    discordUserId: "former",
+    status: "WITHDRAWN",
+  };
+  let writes = 0;
+  let transactions = 0;
+  let recovery = false;
+  const db: any = {
+    player: {
+      findMany: async () => structuredClone([player, other]),
+      findUnique: async () => structuredClone(player),
+      findRaw: async () => [],
+      updateMany: async ({ data }: any) => {
+        writes++;
+        Object.assign(player, data);
+        return { count: 1 };
+      },
+    },
+    standaloneEvent: {
+      findFirst: async ({ where }: any) =>
+        where.guildId === event.guildId && where.id === event.id
+          ? structuredClone(event)
+          : null,
+      findMany: async () => [structuredClone(event)],
+    },
+    eventSignup: {
+      findMany: async ({ where }: any) =>
+        structuredClone(
+          where.discordUserId
+            ? [signup].filter((s) => s.discordUserId === where.discordUserId)
+            : [signup, historical]
+        ),
+      updateMany: async ({ data }: any) => {
+        writes++;
+        Object.assign(signup, data);
+        return { count: 1 };
+      },
+    },
+    eventTeamMembership: { findMany: async () => [] },
+    eventTeam: { findMany: async () => [] },
+    eventDraft: { findMany: async () => [] },
+    eventGame: {
+      count: async () => (recovery ? 1 : 0),
+      findMany: async () => [],
+    },
+    eventGuildState: { findMany: async () => [] },
+    $transaction: async (work: any) => {
+      transactions++;
+      return work(db);
+    },
+  };
+  const target = { guildId: "guild", eventId: "event", database: "offline" };
+  const lookup = async () => "NewName";
+  const preview = await planEventIdentityRepair(target, db, lookup);
+  assert(writes === 0 && transactions === 0, "Preview is strictly read-only");
+  assertEqual(
+    preview.entries[0].classification,
+    "repair",
+    "Same UUID name correction"
+  );
+  assertEqual(preview.historicalExcluded, 1, "Withdrawn application excluded");
+  assert(
+    !JSON.stringify(preview).includes("not printed"),
+    "Private answer absent from preview"
+  );
+  signup.minecraftUsername = "Different";
+  let stale = false;
+  try {
+    await applyEventIdentityRepair(
+      target,
+      preview.fingerprint,
+      () => {},
+      db,
+      lookup
+    );
+  } catch {
+    stale = true;
+  }
+  assert(stale && writes === 0, "Stale reviewed plan cannot write");
+  const reviewed = await planEventIdentityRepair(target, db, lookup);
+  const result = await applyEventIdentityRepair(
+    target,
+    reviewed.fingerprint,
+    () => {},
+    db,
+    lookup
+  );
+  assertEqual(result.failed, 0, "Repair completed");
+  assert(result.protectedUnchanged, "Protected evidence unchanged");
+  assertEqual(
+    [
+      player.latestIGN,
+      signup.minecraftUsername,
+      historical.minecraftUsername,
+    ].join(","),
+    "NewName,NewName,OldName",
+    "Current identity only"
+  );
+  assertEqual(
+    signup.updatedAt.getTime(),
+    date.getTime(),
+    "Form edit timestamp preserved"
+  );
+  assertEqual(
+    player.minecraftAccounts.join(","),
+    "OldName,NewName",
+    "Verified name appended once"
+  );
+  assertEqual(
+    result.unresolved.length,
+    0,
+    "No redundant repair after application"
+  );
+  const next = await planEventIdentityRepair(target, db, lookup);
+  await applyEventIdentityRepair(
+    target,
+    next.fingerprint,
+    () => {},
+    db,
+    lookup
+  );
+  assertEqual(writes, 2, "Repeat has no writes");
+  other.minecraftAccounts.push(primary.toUpperCase());
+  assertEqual(
+    (await planEventIdentityRepair(target, db, lookup)).entries[0]
+      .classification,
+    "ownership-conflict",
+    "External legacy UUID claim blocks repair"
+  );
+  recovery = true;
+  let blocked = false;
+  try {
+    await planEventIdentityRepair(target, db, lookup);
+  } catch {
+    blocked = true;
+  }
+  assert(blocked, "CLOSING or uncertain delivery blocks repair");
+});
+
+test("locked event roster projects same-account names without changing saved evidence", () => {
+  const original = {
+    signupId: "signup",
+    discordUserId: "member",
+    teamId: "team",
+    sideId: "side",
+    minecraftUUID: primary.toUpperCase(),
+    minecraftUsername: "OldName",
+  };
+  const renamed = {
+    ...original,
+    minecraftUUID: primary,
+    minecraftUsername: "NewName",
+  };
+  const game = {
+    sides: [],
+    audit: [],
+    availability: [
+      {
+        teamId: "team",
+        verified: true,
+        eligible: [original],
+        available: [original],
+      },
+    ],
+  } as any;
+  assert(
+    sameRosterIdentity(original, renamed),
+    "UUID casing and name do not change membership"
+  );
+  const live = rosterAvailability(game, "team", [renamed], new Set(["member"]));
+  assertEqual(
+    live.expected[0].minecraftUsername,
+    "NewName",
+    "Current name projected"
+  );
+  assertEqual(live.inconsistent.length, 0, "Rename is not an inconsistency");
+  assertEqual(original.minecraftUsername, "OldName", "Frozen name unchanged");
 });

@@ -80,6 +80,7 @@ test("/help lists all reviewed executable player paths from the actual registry"
     "name history",
     "nickname",
     "punished",
+    "vc manage",
     "vc create",
     "vc delete",
     "vc lock",

@@ -231,6 +231,7 @@ test("registration preparation reduces calls and protects ownership, moderation,
   const originalFindFirst = prismaClient.player.findFirst;
   const originalCreate = prismaClient.player.create;
   const originalUpdate = prismaClient.player.update;
+  const originalTransaction = prismaClient.$transaction;
   const originalStats = (prismaClient as any).playerStats;
   const originalSeason = (prismaClient as any).season;
   const originalProfile = (prismaClient as any).profile;
@@ -395,6 +396,47 @@ test("registration preparation reduces calls and protects ownership, moderation,
       Object.assign(row, data);
       return copy(row);
     };
+    (prismaClient as any).$transaction = async (work: any) =>
+      work({
+        player: {
+          findUnique: async ({ where }: any) =>
+            copy([...rows.values()].find((row) => row.id === where.id)),
+          findRaw: async ({ filter }: any) => {
+            const regex = new RegExp(
+              filter.$or[0].primaryMinecraftAccount.$regex,
+              "i"
+            );
+            return [...rows.values()].filter(
+              (row) =>
+                row.id !== filter._id.$ne &&
+                [row.primaryMinecraftAccount, ...row.minecraftAccounts].some(
+                  (value) => regex.test(value ?? "")
+                )
+            );
+          },
+          updateMany: async ({ where, data }: any) => {
+            try {
+              await prismaClient.player.update({
+                where: {
+                  id: where.id,
+                  AND: [
+                    { primaryMinecraftAccount: where.primaryMinecraftAccount },
+                    ...where.AND,
+                  ],
+                },
+                data,
+              });
+              return { count: 1 };
+            } catch (error) {
+              if ((error as { code?: string }).code === "P2025")
+                return { count: 0 };
+              throw error;
+            }
+          },
+        },
+        eventSignup: { findMany: async () => [] },
+        standaloneEvent: { findMany: async () => [] },
+      });
     (prismaClient as any).season = {
       findFirst: async () => ({ id: "active-season" }),
     };
@@ -672,13 +714,13 @@ test("registration preparation reduces calls and protects ownership, moderation,
     const results = await Promise.all([run("owner"), run("duplicate")]);
     assertEqual(
       game.getPlayers().length,
-      1,
-      "Concurrent registrations cannot duplicate UUID even across casing"
+      0,
+      "Conflicting canonical UUID ownership blocks both registrations"
     );
     assertEqual(
       results.filter((result) => /successfully registered/.test(result)).length,
-      1,
-      "Only one success"
+      0,
+      "Neither duplicate ownership claim is authoritative"
     );
 
     reset();
@@ -762,7 +804,7 @@ test("registration preparation reduces calls and protects ownership, moderation,
     rows.set("changed", record("changed", uuid, "OldName"));
     changeBeforeWrite = true;
     assert(
-      /stored Minecraft identity changed/.test(
+      /identity or an active event application changed/.test(
         await run("changed", "CurrentName")
       ),
       "Conditional write reports concurrent identity change"
@@ -1142,6 +1184,7 @@ test("registration preparation reduces calls and protects ownership, moderation,
     (prismaClient as any).player.findFirst = originalFindFirst;
     (prismaClient as any).player.create = originalCreate;
     (prismaClient as any).player.update = originalUpdate;
+    prismaClient.$transaction = originalTransaction;
     (prismaClient as any).playerStats = originalStats;
     (prismaClient as any).season = originalSeason;
     (prismaClient as any).profile = originalProfile;

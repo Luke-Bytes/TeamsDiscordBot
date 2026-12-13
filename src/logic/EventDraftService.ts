@@ -559,16 +559,31 @@ export class EventDraftService {
   async confirmTeams(
     guildId: string,
     eventId: string,
-    control?: { runId: string; expectedRevision: number }
+    control?: { runId: string; expectedRevision: number },
+    expectedEventRevision?: number
   ) {
     if (!control)
-      return { event: await this.teams.confirm(guildId, eventId), draft: null };
+      return {
+        event: await this.teams.confirm(
+          guildId,
+          eventId,
+          expectedEventRevision
+        ),
+        draft: null,
+      };
     return eventTransaction(this.db, async (tx) => {
       const { event, draft } = await controlledDraft(tx, {
         guildId,
         eventId,
         ...control,
       });
+      if (
+        expectedEventRevision !== undefined &&
+        event.revision !== expectedEventRevision
+      )
+        throw new EventRequestError(
+          "The event changed. Review team confirmation again."
+        );
       if (draft.status !== "AWAITING_CONFIRMATION")
         throw new EventRequestError("The draft must be awaiting confirmation.");
       const context = await loadContext(tx, eventId);

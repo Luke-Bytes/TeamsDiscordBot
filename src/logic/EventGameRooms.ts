@@ -1,5 +1,10 @@
 import { randomUUID } from "crypto";
-import { AuditLogEvent, type Guild } from "discord.js";
+import {
+  AuditLogEvent,
+  ChannelType,
+  PermissionFlagsBits as P,
+  type Guild,
+} from "discord.js";
 import type { EventGame } from "@prisma/client";
 import { prismaClient } from "../database/prismaClient";
 import { discordErrorCode } from "../util/DiscordFailures";
@@ -18,10 +23,13 @@ import {
   parseCheckpoint,
   requiredPermissions,
   reservedResource,
+  resourceName,
   sameOverwrites,
   type CreateTeamResource,
 } from "./EventTeamDiscordResources";
 import type { EventDatabase } from "./EventTransaction";
+import { rosterLocked } from "./EventGameRosterState";
+import { syncRoomRoster } from "./EventGameRoomRoster";
 import {
   ownedIds,
   validOrganiser,
@@ -53,10 +61,21 @@ async function checkpoint(
       const existing = gameRooms(current).find((r) => r.key === room.key);
       if (
         existing?.token !== expected?.token ||
-        existing?.channelId !== expected?.channelId
+        existing?.channelId !== expected?.channelId ||
+        existing?.rosterMessageId !== expected?.rosterMessageId
       )
         throw new EventRequestError(
           "Game rooms changed. Retry the room operation."
+        );
+      if (
+        room.rosterMessageId === null &&
+        expected?.rosterMessageId === undefined &&
+        (current.revision !== game.revision ||
+          current.status !== "SCHEDULED" ||
+          !rosterLocked(current))
+      )
+        throw new EventRequestError(
+          "Game changed. Retry the roster notification."
         );
       if (
         !expected &&
@@ -208,6 +227,17 @@ export async function syncEventGameRooms(
     );
 
   const desired: GameRoom[] = [];
+  const existingRooms = gameRooms(game);
+  const occupiedNames = new Set(
+    [...ctx.channels.values()]
+      .filter(
+        (channel) =>
+          "parentId" in channel &&
+          channel.parentId === ctx.category!.id &&
+          !existingRooms.some((room) => room.channelId === channel.id)
+      )
+      .map((channel) => channel.name.toLowerCase())
+  );
   for (const side of game.sides) {
     const roleIds = side.teams.map((snapshot) => {
       const team = teams.find(
@@ -230,13 +260,29 @@ export async function syncEventGameRooms(
         );
       return role.id;
     });
+    const base = resourceName(
+      "text",
+      side.teams.map((team) => team.name).join("-")
+    );
+    const savedName = existingRooms.find((room) =>
+      room.key.startsWith(side.id + ":")
+    )?.name;
+    let name = savedName ?? base;
+    if (!savedName && occupiedNames.has(name)) {
+      const suffix = `-game-${game.number}-${(side.colour ?? side.id).toLowerCase()}`;
+      name = base.slice(0, 100 - suffix.length) + suffix;
+      for (let i = 2; occupiedNames.has(name); i++) {
+        const extra = suffix + "-" + i;
+        name = base.slice(0, 100 - extra.length) + extra;
+      }
+    }
+    occupiedNames.add(name);
     for (const kind of ["voice", "text"] as const) {
-      const colour = (side.colour ?? side.id).toLowerCase();
       desired.push({
         key: side.id + ":" + kind,
         kind,
         token: randomUUID(),
-        name: `game-${game.number}-${colour}`,
+        name,
         categoryId: ctx.category.id,
         roleIds,
         organiserId: ctx.organiser!.id,
@@ -294,7 +340,66 @@ export async function syncEventGameRooms(
       room
     );
   }
-  return game.sides
+  const rosterFailures: string[] = [];
+  let rosterSynced = 0;
+  if (game.status === "SCHEDULED" && rosterLocked(game)) {
+    for (const desiredRoom of desired.filter((r) => r.kind === "text")) {
+      try {
+        game = await service.get(guild.id, game.eventId, game.number);
+        if (game.status !== "SCHEDULED" || !rosterLocked(game)) break;
+        const room = gameRooms(game).find((r) => r.key === desiredRoom.key);
+        if (
+          !room?.channelId ||
+          JSON.stringify(room.roleIds) !==
+            JSON.stringify(desiredRoom.roleIds) ||
+          room.categoryId !== desiredRoom.categoryId ||
+          room.organiserId !== desiredRoom.organiserId ||
+          room.botId !== desiredRoom.botId
+        )
+          throw new EventRequestError(
+            "Side rooms changed. Retry the room command."
+          );
+        const channel = await fetchRoom(guild, room);
+        if (
+          !channel ||
+          channel.type !== ChannelType.GuildText ||
+          channel.guild.id !== guild.id ||
+          channel.parentId !== room.categoryId ||
+          owned.has(channel.id) ||
+          reservedResource(channel.id) ||
+          !sameOverwrites(channel, roomOverwrites(guild.id, room))
+        )
+          throw new EventRequestError(
+            "The side roster channel is missing or unsafe."
+          );
+        if (
+          room.rosterMessageId === undefined &&
+          !channel.permissionsFor(ctx.bot)?.has(P.MentionEveryone) &&
+          room.roleIds.some((id) => !ctx.roles.get(id)?.mentionable)
+        )
+          throw new EventRequestError(
+            "The bot cannot mention the side's team roles."
+          );
+        game = await syncRoomRoster(
+          channel,
+          game,
+          room,
+          (next, expected) =>
+            checkpoint(service, guild, game, actor, next, expected),
+          () => service.get(guild.id, game.eventId, game.number)
+        );
+        rosterSynced++;
+      } catch (error) {
+        rosterFailures.push(
+          error instanceof EventRequestError
+            ? error.message
+            : "A side roster message could not be updated. Retry /event-game rooms."
+        );
+      }
+    }
+  }
+  game = await service.get(guild.id, game.eventId, game.number);
+  const links = game.sides
     .map((side) => {
       const rooms = gameRooms(game).filter((r) =>
         r.key.startsWith(side.id + ":")
@@ -302,4 +407,14 @@ export async function syncEventGameRooms(
       return `**${side.colour ?? side.label}** — ${rooms.map((r) => `<#${r.channelId}>`).join(" · ")}`;
     })
     .join("\n");
+  return [
+    links,
+    rosterSynced ? `Locked roster messages synced: ${rosterSynced}.` : "",
+    rosterFailures.length
+      ? "**Some locked roster messages need attention.**\n" +
+        [...new Set(rosterFailures)].join("\n")
+      : "",
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 }

@@ -4,7 +4,13 @@ import EventGameCommand from "./EventGameCommand";
 import { validateCommandSizes } from "./CommandSize";
 import SignCommand from "./SignCommand";
 import NeedCommand from "./NeedCommand";
-import { REST, Routes, Interaction } from "discord.js";
+import {
+  REST,
+  Routes,
+  Interaction,
+  ApplicationCommandType,
+  MessageFlags,
+} from "discord.js";
 import { Command } from "./CommandInterface.js";
 import "dotenv/config";
 import { ConfigManager } from "../ConfigManager";
@@ -69,7 +75,16 @@ import {
   discordErrorCode,
 } from "../util/DiscordFailures";
 import { GameRecoveryCoordinator } from "../logic/ActiveGameRecovery";
-import { isGuildOnlyCommand, serializeCommand } from "./CommandContexts";
+import {
+  commandType,
+  requiresGuild,
+  serializeCommand,
+} from "./CommandContexts";
+import {
+  isRecoveryIndependentRoute,
+  resolveComponentRoute,
+  replyStaleControl,
+} from "../util/InteractionRoutes";
 import { commandAuditLog } from "../util/CommandAuditLog";
 import {
   isScenarioInteraction,
@@ -238,11 +253,17 @@ export class CommandHandler {
       interaction.isButton() &&
       (interaction.customId.startsWith("fix-game-confirm:") ||
         interaction.customId.startsWith("fix-game-cancel:"));
+    const componentRoute = resolveComponentRoute(this.commands, interaction);
+    const independentRoute = isRecoveryIndependentRoute(
+      componentRoute,
+      interaction
+    );
     const done =
       restart ||
       eventInteraction ||
       discordRecoveryInteraction ||
-      fixConfirmation
+      fixConfirmation ||
+      independentRoute
         ? () => {}
         : GameRecoveryCoordinator.enterOperation();
     if (!done) {
@@ -272,7 +293,8 @@ export class CommandHandler {
       const ownedNavigation =
         interaction.isButton() &&
         (this.leaderboardsCommand.isOwnedNavigation(interaction) ||
-          this.historyCommand.isOwnedNavigation(interaction));
+          this.historyCommand.isOwnedNavigation(interaction) ||
+          componentRoute?.isOwnedNavigationControl?.(interaction));
       if (
         !signComponent &&
         !ownedNavigation &&
@@ -286,7 +308,7 @@ export class CommandHandler {
       if (
         (interaction.isButton() ||
           interaction.isStringSelectMenu() ||
-          interaction.isUserSelectMenu() ||
+          interaction.isUserSelectMenu?.() ||
           interaction.isModalSubmit()) &&
         isScenarioInteraction(interaction)
       ) {
@@ -296,12 +318,14 @@ export class CommandHandler {
       if (interaction.isChatInputCommand()) {
         const chatInteraction = interaction;
         const command = this.commands.find(
-          (cmd) => cmd.name === chatInteraction.commandName
+          (cmd) =>
+            cmd.name === chatInteraction.commandName &&
+            commandType(cmd) === ApplicationCommandType.ChatInput
         );
 
         if (command) {
           if (
-            isGuildOnlyCommand(command.name) &&
+            requiresGuild(command) &&
             !chatInteraction.guildId &&
             !chatInteraction.guild
           ) {
@@ -321,65 +345,94 @@ export class CommandHandler {
 
           await command.execute(chatInteraction);
         }
-      } else if (interaction.isMessageContextMenuCommand()) {
-        const messageInteraction = interaction;
+      } else if (
+        interaction.isMessageContextMenuCommand() ||
+        interaction.isUserContextMenuCommand?.()
+      ) {
         const command = this.commands.find(
-          (cmd) => cmd.name === messageInteraction.commandName
+          (cmd) =>
+            cmd.name === interaction.commandName &&
+            commandType(cmd) === interaction.commandType
         );
         if (command) {
+          if (
+            requiresGuild(command) &&
+            !interaction.guildId &&
+            !interaction.guild
+          ) {
+            await interaction.reply({
+              content: "Use this command in the server.",
+              flags: MessageFlags.Ephemeral,
+            });
+            return;
+          }
           console.log(
-            commandAuditLog(
-              messageInteraction.user.tag,
-              messageInteraction.commandName,
-              [{ name: "targetId", value: messageInteraction.targetId }]
-            )
+            commandAuditLog(interaction.user.tag, interaction.commandName, [
+              { name: "targetId", value: interaction.targetId },
+            ])
           );
-          await command.execute(messageInteraction);
-        }
-      } else if (interaction.isButton()) {
-        const command = this.commands.find((command) =>
-          command.buttonIds.some(
-            (id) =>
-              interaction.customId === id || interaction.customId.startsWith(id)
-          )
-        );
-
-        if (command && command.handleButtonPress) {
-          await command.handleButtonPress(interaction);
-        }
-      } else if (interaction.isStringSelectMenu()) {
-        const command = this.commands.find((command) =>
-          (command.selectMenuIds ?? []).some(
-            (id) =>
-              interaction.customId === id || interaction.customId.startsWith(id)
-          )
-        );
-        if (command && command.handleSelectMenu) {
-          await command.handleSelectMenu(interaction);
+          await command.execute(interaction);
         }
       } else if (interaction.isAutocomplete()) {
         const command = this.commands.find(
-          (cmd) => cmd.name === interaction.commandName
+          (cmd) =>
+            cmd.name === interaction.commandName &&
+            commandType(cmd) === ApplicationCommandType.ChatInput
         );
-        if (command && command.handleAutocomplete) {
-          await command.handleAutocomplete(interaction);
-        }
-      } else if (interaction.isModalSubmit()) {
-        const command = this.commands.find((command) =>
-          (command.modalIds ?? []).some(
-            (id) =>
-              interaction.customId === id || interaction.customId.startsWith(id)
+        if (command?.handleAutocomplete) {
+          if (
+            requiresGuild(command) &&
+            !interaction.guildId &&
+            !interaction.guild
           )
-        );
-        if (command && command.handleModalSubmit) {
-          await command.handleModalSubmit(interaction);
+            await interaction.respond([]);
+          else await command.handleAutocomplete(interaction);
         }
+      } else if (
+        interaction.isButton() ||
+        interaction.isStringSelectMenu() ||
+        interaction.isUserSelectMenu?.() ||
+        interaction.isModalSubmit()
+      ) {
+        if (
+          componentRoute &&
+          requiresGuild(componentRoute) &&
+          !interaction.guildId &&
+          !interaction.guild &&
+          interaction.customId.startsWith("ux:")
+        ) {
+          await replyStaleControl(interaction);
+          return;
+        }
+        if (interaction.isButton() && componentRoute?.handleButtonPress)
+          await componentRoute.handleButtonPress(interaction);
+        else if (
+          interaction.isStringSelectMenu() &&
+          componentRoute?.handleSelectMenu
+        )
+          await componentRoute.handleSelectMenu(interaction);
+        else if (
+          interaction.isUserSelectMenu?.() &&
+          componentRoute?.handleUserSelectMenu
+        )
+          await componentRoute.handleUserSelectMenu(interaction);
+        else if (
+          interaction.isModalSubmit() &&
+          componentRoute?.handleModalSubmit
+        )
+          await componentRoute.handleModalSubmit(interaction);
+        else if (interaction.customId.startsWith("ux:"))
+          await replyStaleControl(interaction);
       }
     } catch (error: unknown) {
       // Never print requestBody: interaction tokens can be embedded in it.
       console.error(
         `Interaction failed command=${"commandName" in interaction ? interaction.commandName : "component"} guild=${interaction.guildId ?? "dm"} code=${discordErrorCode(error) ?? "other"}`,
-        error instanceof Error ? error.message : String(error)
+        interaction.isModalSubmit()
+          ? "Modal processing failed"
+          : error instanceof Error
+            ? error.message
+            : String(error)
       );
       if (!interaction.isRepliable() || isUnknownInteraction(error)) return;
 
@@ -387,7 +440,7 @@ export class CommandHandler {
         if (interaction.deferred || interaction.replied) {
           await interaction.editReply({
             content:
-              "The command encountered an error. Some changes may already have been applied; check the current game before retrying.",
+              "The command encountered an error. Some changes may already have been applied; check the current state before retrying.",
           });
         } else {
           await interaction.reply({

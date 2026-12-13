@@ -15,6 +15,8 @@ Use the Friendly War announcement as the visual reference, not a universal layou
 | Short acknowledgement or validation | Plain text is fine; state what happened and what to do next.                                                                                                    |
 | Recovery/repair                     | Follow `commands/RecoverGameCommand` and `commands/FixGameCommand`; evidence, ownership and exact confirmation details take precedence over cosmetics.          |
 
+For interactive management panels, see the [shared interaction contract](navigation/discord-infrastructure.md#shared-interaction-contract-vc-pilot). Keep private controls reopenable via a slash command and show verified availability separately from saved state. Discord.js 14.18.0 supports up to five action rows, five buttons per button row, one select per select row, 25 string options and 100-character custom IDs. Do not silently omit valid choices.
+
 ## Visual and language conventions
 
 - Use spring green (#00FF7F) for announcements/success, blurple (#5865F2) for information, amber (#FFA500) for warnings or incomplete delivery, red (#ED4245) for errors. Existing team, rank, season and rarity colours may retain their meaning.

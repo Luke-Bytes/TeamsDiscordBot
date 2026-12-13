@@ -1,4 +1,5 @@
 import {
+  ApplicationCommandType,
   ApplicationCommandOptionType,
   ChatInputCommandInteraction,
   EmbedBuilder,
@@ -7,7 +8,11 @@ import {
 import { Command } from "./CommandInterface";
 import { escapeText } from "../util/Utils";
 import { ConfigManager } from "../ConfigManager";
-import { isBotDirectMessage, isGuildOnlyCommand } from "./CommandContexts";
+import {
+  commandType,
+  isBotDirectMessage,
+  requiresGuild,
+} from "./CommandContexts";
 
 type HelpCategory = "user" | "organiser" | "dev";
 
@@ -216,7 +221,8 @@ export default class HelpCommand implements Command {
     const commands = this.getCommands().filter(
       (cmd) =>
         cmd.name !== this.name &&
-        (!directMessage || !isGuildOnlyCommand(cmd.name))
+        commandType(cmd) === ApplicationCommandType.ChatInput &&
+        (!directMessage || !requiresGuild(cmd))
     );
     const filtered = commands.flatMap((command) => {
       const category = this.inferCategory(command);

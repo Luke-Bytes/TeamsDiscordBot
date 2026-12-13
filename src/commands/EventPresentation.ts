@@ -223,7 +223,7 @@ export function eventTeamListEmbeds(
   return pages;
 }
 
-const RESPONSE_PAGE_SIZE = 6;
+export const RESPONSE_PAGE_SIZE = 6;
 
 function answerPreview(value: unknown): string {
   const answer = Array.isArray(value) ? value.join(", ") : String(value ?? "");

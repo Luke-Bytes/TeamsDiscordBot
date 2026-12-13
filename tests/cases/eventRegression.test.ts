@@ -1,6 +1,7 @@
 import { test } from "../framework/test";
 import { assert, assertEqual } from "../framework/assert";
 import { EventService, eventService } from "../../src/logic/EventService";
+import { EventRequestError } from "../../src/logic/EventRequestError";
 import SignCommand from "../../src/commands/SignCommand";
 import EventCommand from "../../src/commands/EventCommand";
 import EventGameCommand from "../../src/commands/EventGameCommand";
@@ -13,6 +14,11 @@ import {
   hasCurrentEventDraftDisclosure,
 } from "../../src/logic/EventDraftDisclosure";
 import { eventTeamService } from "../../src/logic/EventTeamService";
+import { eventDraftService } from "../../src/logic/EventDraftService";
+import {
+  eventTeamBulkService,
+  planBulkTeam,
+} from "../../src/logic/EventTeamBulkService";
 import { eventTeamDiscordSync } from "../../src/logic/EventTeamDiscordSync";
 
 test("event and sign command builders serialize within Discord option limits", () => {
@@ -40,6 +46,301 @@ test("event and sign command builders serialize within Discord option limits", (
   inspect(sign.options ?? []);
 });
 
+test("private event management browses all events and rejects stale or foreign confirmations", async () => {
+  const old = {
+    list: eventService.list,
+    get: eventService.get,
+    roster: eventService.roster,
+    teams: eventTeamService.list,
+    draft: eventDraftService.getDraft,
+    preview: eventTeamBulkService.preview,
+    confirm: eventTeamBulkService.confirm,
+    close: eventService.close,
+    auth: PermissionsUtil.isUserAuthorised,
+    role: PermissionsUtil.hasRole,
+  };
+  const events = Array.from({ length: 26 }, (_, index) => ({
+    id: `event-${index}`,
+    guildId: "guild",
+    title: `Event ${index}`,
+    state: "OPEN",
+    revision: 3,
+    formRevision: 1,
+    questions: [],
+    description: "Description",
+    terms: "Terms",
+    capacity: null,
+    startsAt: null,
+    signupDeadline: null,
+    openedAt: new Date(),
+  }));
+  const selected = events[25];
+  const attempted: Array<{ id: string; revision?: number }> = [];
+  let permitted = true;
+  PermissionsUtil.isUserAuthorised = async () => true;
+  PermissionsUtil.hasRole = () => permitted;
+  eventService.list = async () => events as any;
+  eventService.get = async (_guild, id) => {
+    if (!id) throw new Error("The panel must use an explicit event ID");
+    const event = events.find((event) => event.id === id);
+    return event ? ({ ...event } as any) : null;
+  };
+  eventService.roster = async () => [];
+  eventTeamService.list = async () => [];
+  eventService.close = async (_guild, id, revision) => {
+    attempted.push({ id, revision });
+    throw new EventRequestError(
+      "The event changed. Refresh before changing registration."
+    );
+  };
+  const command = new EventCommand();
+  function interaction(
+    kind: "slash" | "button" | "select",
+    customId?: string,
+    value?: string,
+    user = "organiser",
+    channelId = "admin"
+  ) {
+    const calls: Record<string, any> = {};
+    const i: any = {
+      guildId: "guild",
+      channelId,
+      user: { id: user },
+      member: {},
+      guild: { id: "guild", members: { fetch: async () => ({}) } },
+      client: {},
+      customId,
+      values: [value],
+      options: {
+        getSubcommand: () => "manage",
+        getSubcommandGroup: () => null,
+        getString: () => null,
+      },
+      isButton: () => kind === "button",
+      isStringSelectMenu: () => kind === "select",
+      isModalSubmit: () => false,
+      deferReply: async (payload: any) => {
+        i.deferred = true;
+        calls.deferReply = payload;
+      },
+      deferUpdate: async () => {
+        i.deferred = true;
+        calls.deferUpdate = true;
+      },
+      editReply: async (payload: any) => {
+        calls.editReply = payload;
+      },
+      followUp: async (payload: any) => {
+        calls.followUp = payload;
+      },
+      reply: async (payload: any) => {
+        calls.reply = payload;
+      },
+    };
+    return { i, calls };
+  }
+  function control(payload: any, action: string): string {
+    const match = payload.components
+      .flatMap((row: any) => row.toJSON().components)
+      .find((component: any) =>
+        component.custom_id.startsWith(`ux:ev:${action}:`)
+      );
+    if (!match) throw new Error(`Missing control: ${action}`);
+    return match.custom_id;
+  }
+  try {
+    const slash = interaction("slash");
+    await command.execute(slash.i);
+    assertEqual(
+      slash.calls.deferReply.flags,
+      MessageFlags.Ephemeral,
+      "Manager is private"
+    );
+    const next = control(slash.calls.editReply, "next");
+    const page = interaction("button", next);
+    await command.handleButtonPress(page.i);
+    const options =
+      page.calls.editReply.components[0].toJSON().components[0].options;
+    assertEqual(options.length, 6, "Older events remain selectable");
+    assert(
+      options.some((option: any) => option.value === selected.id),
+      "Stable event ID is used"
+    );
+    const select = interaction(
+      "select",
+      control(page.calls.editReply, "event"),
+      selected.id
+    );
+    await command.handleSelectMenu(select.i);
+    assertEqual(
+      select.calls.editReply.embeds[0].toJSON().title,
+      selected.title,
+      "Exact event shown"
+    );
+    const close = interaction(
+      "select",
+      control(select.calls.editReply, "action"),
+      "close"
+    );
+    await command.handleSelectMenu(close.i);
+    assert(
+      close.calls.editReply.content.includes(selected.title),
+      "Confirmation advertises exact event"
+    );
+    const confirm = control(close.calls.editReply, "confirm");
+    const foreign = interaction("button", confirm, undefined, "intruder");
+    await command.handleButtonPress(foreign.i);
+    assert(
+      foreign.calls.reply?.flags,
+      "Foreign confirmation gets private rejection"
+    );
+    const wrongChannel = interaction(
+      "button",
+      confirm,
+      undefined,
+      "organiser",
+      "other"
+    );
+    await command.handleButtonPress(wrongChannel.i);
+    assert(wrongChannel.calls.reply?.flags, "Wrong channel rejected");
+    permitted = false;
+    await command.handleButtonPress(interaction("button", confirm).i);
+    assertEqual(attempted.length, 0, "Revoked permission cannot mutate");
+    permitted = true;
+    selected.revision++;
+    const stale = interaction("button", confirm);
+    await command.handleButtonPress(stale.i);
+    assertEqual(attempted.length, 1, "Exact confirmation invoked once");
+    assertEqual(
+      attempted[0].id,
+      selected.id,
+      "Never resolves the current event"
+    );
+    assertEqual(attempted[0].revision, 3, "Uses reviewed revision");
+    assert(
+      stale.calls.followUp?.content.includes("event changed"),
+      "Stale revision gets actionable error"
+    );
+    await command.handleButtonPress(interaction("button", confirm).i);
+    assertEqual(
+      attempted.length,
+      1,
+      "Confirmation consumed even on stale rejection"
+    );
+
+    const team = {
+      id: "team-id",
+      name: "Team One",
+      playingCapacity: null,
+      memberships: [],
+    };
+    const roster = Array.from({ length: 26 }, (_, n) => ({
+      id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+      minecraftUsername: `Player${n}`,
+      discordUserId: String(n),
+      status: "CONFIRMED",
+    }));
+    eventService.roster = async () => roster as any;
+    eventTeamService.list = async () => [team] as any;
+    eventDraftService.getDraft = async () => null;
+    eventTeamBulkService.preview = async (input) =>
+      planBulkTeam(selected as any, team, [team], roster, [], input);
+    const batches: Array<{ players: string; revision?: number }> = [];
+    eventTeamBulkService.confirm = async (input, _plan, revision) => {
+      batches.push({ players: input.players, revision });
+      throw new EventRequestError(
+        "The event changed. Review the bulk assignment again."
+      );
+    };
+    const reopen = interaction("slash");
+    reopen.i.options.getString = () => selected.id;
+    await command.execute(reopen.i);
+    const teams = interaction(
+      "select",
+      control(reopen.calls.editReply, "action"),
+      "teams"
+    );
+    await command.handleSelectMenu(teams.i);
+    const teamChoice = interaction(
+      "select",
+      control(teams.calls.editReply, "team-select"),
+      team.id
+    );
+    await command.handleSelectMenu(teamChoice.i);
+    const assign = interaction(
+      "select",
+      control(teamChoice.calls.editReply, "team-action"),
+      "assign"
+    );
+    await command.handleSelectMenu(assign.i);
+    const first = interaction(
+      "select",
+      control(assign.calls.editReply, "team-player"),
+      roster[0].id
+    );
+    await command.handleSelectMenu(first.i);
+    const nextPlayers = interaction(
+      "button",
+      control(first.calls.editReply, "team-next")
+    );
+    await command.handleButtonPress(nextPlayers.i);
+    const second = interaction(
+      "select",
+      control(nextPlayers.calls.editReply, "team-player"),
+      roster[25].id
+    );
+    await command.handleSelectMenu(second.i);
+    const review = interaction(
+      "button",
+      control(second.calls.editReply, "team-review")
+    );
+    await command.handleButtonPress(review.i);
+    assert(
+      review.calls.editReply.embeds[0].toJSON().description.includes("Player0"),
+      "First page selection retained"
+    );
+    assert(
+      review.calls.editReply.embeds[0]
+        .toJSON()
+        .description.includes("Player25"),
+      "Second page selection retained"
+    );
+    const commit = control(review.calls.editReply, "team-confirm");
+    await command.handleButtonPress(
+      interaction("button", commit, undefined, "intruder").i
+    );
+    assertEqual(
+      batches.length,
+      0,
+      "Foreign confirmation cannot commit a team batch"
+    );
+    await command.handleButtonPress(interaction("button", commit).i);
+    await command.handleButtonPress(interaction("button", commit).i);
+    assertEqual(batches.length, 1, "Bulk confirmation is single use");
+    assertEqual(
+      batches[0].players,
+      [roster[0].id, roster[25].id].join(" "),
+      "Exact stable signup IDs committed"
+    );
+    assertEqual(
+      batches[0].revision,
+      selected.revision,
+      "Team mutation carries reviewed revision"
+    );
+  } finally {
+    eventService.list = old.list;
+    eventService.get = old.get;
+    eventService.roster = old.roster;
+    eventTeamService.list = old.teams;
+    eventDraftService.getDraft = old.draft;
+    eventTeamBulkService.preview = old.preview;
+    eventTeamBulkService.confirm = old.confirm;
+    eventService.close = old.close;
+    PermissionsUtil.isUserAuthorised = old.auth;
+    PermissionsUtil.hasRole = old.role;
+  }
+});
+
 test("closed event withdrawal promotes FIFO reserves; finishing retains history and prevents changes", async () => {
   const event: any = {
     id: "event",
@@ -55,6 +356,7 @@ test("closed event withdrawal promotes FIFO reserves; finishing retains history 
       discordUserId: "confirmed",
       status: "CONFIRMED",
       queuedAt: new Date(1),
+      updatedAt: new Date(100),
     },
     {
       id: "later",
@@ -84,6 +386,7 @@ test("closed event withdrawal promotes FIFO reserves; finishing retains history 
       },
       update: async ({ data }: any) => Object.assign(event, data),
     },
+    eventGuildState: { findUnique: async () => ({ currentEventId: "event" }) },
     eventDraft: { findUnique: async () => null },
     eventTeam: { count: async () => 0 },
     eventGame: { count: async () => 0, findMany: async () => [] },
@@ -124,7 +427,27 @@ test("closed event withdrawal promotes FIFO reserves; finishing retains history 
     $transaction: async (run: any) => run(db),
   };
   const service = new EventService(db);
-  const withdrawn = await service.withdraw("guild", "event", "confirmed");
+  for (const expected of [
+    { signupId: "other-signup", updatedAt: new Date(100) },
+    { signupId: "confirmed", updatedAt: new Date(99) },
+  ]) {
+    let rejected = false;
+    try {
+      await service.withdraw("guild", "event", "confirmed", expected);
+    } catch {
+      rejected = true;
+    }
+    assert(rejected, "Stale or different signup confirmation is rejected");
+    assertEqual(
+      rows[0].status,
+      "CONFIRMED",
+      "Rejected confirmation cannot withdraw"
+    );
+  }
+  const withdrawn = await service.withdraw("guild", "event", "confirmed", {
+    signupId: "confirmed",
+    updatedAt: new Date(100),
+  });
   assertEqual(
     withdrawn.withdrawnTeam,
     "team-chat",

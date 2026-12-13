@@ -5,6 +5,8 @@ import type {
 import { eventService } from "../logic/EventService";
 import { PermissionsUtil } from "../util/PermissionsUtil";
 import { eventTeamAutocomplete } from "./EventTeamCommands";
+import { eventGameSideAutocomplete, sideFields } from "./EventGameSideOptions";
+import { eventGameRosterAutocomplete } from "./EventGameRosterOptions";
 import { eventPages } from "./EventPresentation";
 import { eventStatusLabel, summaryEmbeds } from "../util/DiscordPresentation";
 import {
@@ -26,13 +28,32 @@ export async function eventAutocomplete(
     return;
   }
   const focused = i.options.getFocused(true);
-  const query = focused.value.toLowerCase();
+  const query = String(focused.value).toLowerCase();
   if (focused.name === "map" || focused.name === "banned_classes") {
     await i.respond(
       focused.name === "map"
         ? announcementMapChoices(query, false)
         : announcementClassChoices(query)
     );
+    return;
+  }
+  if (i.commandName === "event-game") {
+    const action = i.options.getSubcommand();
+    if (
+      (focused.name === "game" &&
+        ["lock", "swap", "registered", "sides"].includes(action)) ||
+      (action === "swap" && ["out", "in"].includes(focused.name))
+    ) {
+      await eventGameRosterAutocomplete(i, focused.name, query);
+      return;
+    }
+  }
+  if (
+    i.commandName === "event-game" &&
+    i.options.getSubcommand() === "sides" &&
+    sideFields.includes(focused.name)
+  ) {
+    await eventGameSideAutocomplete(i, focused.name, focused.value);
     return;
   }
   if (focused.name === "team" || focused.name === "participant") {

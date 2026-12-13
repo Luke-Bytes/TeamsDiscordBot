@@ -1,5 +1,9 @@
 import {
   ChatInputCommandInteraction,
+  ButtonInteraction,
+  ModalSubmitInteraction,
+  MessageFlags,
+  UserSelectMenuInteraction,
   GuildMember,
   SlashCommandBuilder,
 } from "discord.js";
@@ -11,24 +15,61 @@ import {
   TemporaryVoiceChannelRecord,
 } from "../logic/TempVoiceChannelManager";
 import { PrismaUtils } from "../util/PrismaUtils";
+import { VcInteractionPanel, VC_NAMESPACE } from "./VcInteractionPanel";
+import { normalizeVcName, vcCreationError } from "./VcCreation";
+import { escapeText } from "../util/Utils";
 
 type ResolvedUsers = {
   userIds: string[];
   unresolved: string[];
 };
 
-const CHANNEL_NAME_MAX = 100;
-
 export default class VcCommand implements Command {
   public name = "vc";
   public description = "Create and manage your temporary voice channel";
-  public buttonIds: string[] = [];
+  public interactionNamespace = VC_NAMESPACE;
+  public buttonIds = [
+    "ux:vc:public:",
+    "ux:vc:private:",
+    "ux:vc:limit:",
+    "ux:vc:delete:",
+    "ux:vc:confirm-delete:",
+    "ux:vc:cancel:",
+    "ux:vc:lock:",
+    "ux:vc:unlock:",
+    "ux:vc:refresh:",
+  ];
+  public userSelectMenuIds = ["ux:vc:invite:", "ux:vc:remove:"];
+  public modalIds = ["ux:vc:create:", "ux:vc:set-limit:"];
+  private readonly panel: VcInteractionPanel;
 
-  public constructor(public readonly manager = new TempVoiceChannelManager()) {}
+  public constructor(public readonly manager = new TempVoiceChannelManager()) {
+    this.panel = new VcInteractionPanel(manager);
+  }
+
+  public isOwnedNavigationControl(interaction: ButtonInteraction) {
+    return this.panel.isOwnedNavigation(interaction);
+  }
+  public handleButtonPress(interaction: ButtonInteraction) {
+    return this.panel.handle(interaction);
+  }
+  public handleUserSelectMenu(interaction: UserSelectMenuInteraction) {
+    return this.panel.handle(interaction);
+  }
+  public handleModalSubmit(interaction: ModalSubmitInteraction) {
+    return this.panel.handle(interaction);
+  }
 
   public data = new SlashCommandBuilder()
     .setName(this.name)
     .setDescription(this.description)
+    .addSubcommand((subcommand) =>
+      subcommand
+        .setName("manage")
+        .setDescription(
+          "Create or manage your voice channel using an interactive panel"
+        )
+    )
     .addSubcommand((subcommand) =>
       subcommand
         .setName("create")
@@ -141,11 +182,17 @@ export default class VcCommand implements Command {
     }
 
     const subcommand = interaction.options.getSubcommand(true);
+    if (subcommand === "manage") {
+      await this.panel.open(interaction);
+      return;
+    }
     if (subcommand === "create") {
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       await this.create(interaction);
       return;
     }
 
+    await interaction.deferReply();
     if (subcommand === "delete") {
       await this.delete(interaction);
       return;
@@ -192,20 +239,14 @@ export default class VcCommand implements Command {
   }
 
   private async create(interaction: ChatInputCommandInteraction) {
-    const rawName = interaction.options.getString("name", true);
-    const normalizedName = this.normalizeChannelName(rawName);
-    if (!normalizedName) {
-      await this.reply(
-        interaction,
-        "Use a channel name with at least one letter or number."
-      );
-      return;
-    }
-    if (normalizedName.length > CHANNEL_NAME_MAX) {
-      await this.reply(
-        interaction,
-        `Channel names must be ${CHANNEL_NAME_MAX} characters or fewer.`
-      );
+    const normalizedName = normalizeVcName(
+      interaction.options.getString("name", true)
+    );
+    const userLimit = interaction.options.getInteger("user-limit");
+    const autoLockMinutes = interaction.options.getInteger("auto-lock-minutes");
+    const error = vcCreationError(normalizedName, userLimit, autoLockMinutes);
+    if (error) {
+      await this.reply(interaction, error);
       return;
     }
 
@@ -213,18 +254,10 @@ export default class VcCommand implements Command {
       guild: interaction.guild!,
       ownerId: interaction.user.id,
       name: normalizedName,
-      userLimit: interaction.options.getInteger("user-limit"),
-      autoLockMinutes: interaction.options.getInteger("auto-lock-minutes"),
+      userLimit,
+      autoLockMinutes,
       private: interaction.options.getBoolean("private") ?? false,
     });
-
-    if (!result.ok && result.reason === "exists") {
-      await this.reply(
-        interaction,
-        `You already own <#${result.record.channelId}>. Delete it before creating another.`
-      );
-      return;
-    }
 
     if (!result.ok && result.reason === "missing_category") {
       await this.reply(
@@ -234,11 +267,21 @@ export default class VcCommand implements Command {
       return;
     }
 
-    await this.reply(
-      interaction,
-      `Created <#${result.channel.id}>. It expires ${this.discordTimestamp(
-        result.record.expiresAt
-      )}.`
+    const actor = {
+      guildId: interaction.guild!.id,
+      channelId: interaction.channelId,
+      userId: interaction.user.id,
+    };
+    const message = result.ok
+      ? `Created <#${result.record.channelId}>. It expires ${this.discordTimestamp(result.record.expiresAt)}.`
+      : `You already own <#${result.record.channelId}>.`;
+    await interaction.editReply(
+      await this.panel.payload(
+        actor,
+        interaction.guild!,
+        result.record,
+        message
+      )
     );
   }
 
@@ -271,11 +314,14 @@ export default class VcCommand implements Command {
       return;
     }
 
-    const channel = await this.manager.getVoiceChannel(
-      interaction.guild!,
-      record
-    );
-    const limit = channel?.userLimit ? String(channel.userLimit) : "None";
+    const channel = await this.manager
+      .getVoiceChannel(interaction.guild!, record)
+      .catch(() => null);
+    const limit = !channel
+      ? "Unavailable"
+      : channel.userLimit
+        ? String(channel.userLimit)
+        : "Unlimited";
     await this.reply(
       interaction,
       [
@@ -283,8 +329,12 @@ export default class VcCommand implements Command {
         `Owner: <@${record.ownerId}>`,
         `Locked: ${record.locked ? "Yes" : "No"}`,
         `Limit: ${limit}`,
+        `Resource: ${channel ? "Available" : "Unavailable / unverified"}`,
         `Invited: ${record.invitedUserIds.length}`,
         `Expires: ${this.discordTimestamp(record.expiresAt)}`,
+        ...(targetOwnerId === interaction.user.id
+          ? ["Use /vc manage for interactive controls."]
+          : []),
       ].join("\n")
     );
   }
@@ -297,7 +347,13 @@ export default class VcCommand implements Command {
       interaction.options.getString("users", true)
     );
     if (resolved.userIds.length > 0) {
-      await this.manager.addUsers(record, interaction.guild!, resolved.userIds);
+      const result = await this.manager.addUsers(
+        record,
+        interaction.guild!,
+        resolved.userIds
+      );
+      resolved.userIds = result.added;
+      resolved.unresolved.push(...result.failed);
     }
 
     await this.reply(interaction, this.formatBulkResult("Added", resolved));
@@ -318,6 +374,14 @@ export default class VcCommand implements Command {
         resolved.userIds
       );
       disconnected = result.disconnected;
+      resolved.userIds = result.removed;
+      resolved.unresolved.push(...result.failed);
+      if (result.disconnectUnverified.length)
+        resolved.unresolved.push(
+          ...result.disconnectUnverified.map(
+            (id) => `disconnect unverified for <@${id}>`
+          )
+        );
     }
 
     const lines = [this.formatBulkResult("Removed", resolved)];
@@ -399,20 +463,11 @@ export default class VcCommand implements Command {
       );
     }
     if (resolved.unresolved.length > 0) {
-      lines.push(`Unresolved: ${resolved.unresolved.join(", ")}`);
+      lines.push(
+        `Not confirmed: ${resolved.unresolved.map(escapeText).join(", ")}`
+      );
     }
     return lines.length > 0 ? lines.join("\n") : "No users were resolved.";
-  }
-
-  private normalizeChannelName(name: string): string {
-    return name
-      .trim()
-      .toLowerCase()
-      .replace(/['"]/g, "")
-      .replace(/[^a-z0-9 -]/g, "")
-      .replace(/\s+/g, "-")
-      .replace(/-+/g, "-")
-      .replace(/^-|-$/g, "");
   }
 
   private discordTimestamp(date: Date): string {
@@ -423,6 +478,9 @@ export default class VcCommand implements Command {
     interaction: ChatInputCommandInteraction,
     content: string
   ) {
-    await interaction.reply({ content });
+    const payload = { content, allowedMentions: { parse: [] as never[] } };
+    if (interaction.deferred || interaction.replied)
+      await interaction.editReply(payload);
+    else await interaction.reply(payload);
   }
 }

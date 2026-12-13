@@ -3,6 +3,7 @@ import {
   Client,
   Guild,
   PermissionFlagsBits,
+  OverwriteType,
   VoiceChannel,
 } from "discord.js";
 import { prismaClient } from "../database/prismaClient";
@@ -55,9 +56,37 @@ export class TempVoiceChannelManager {
   private readonly timers = new Map<string, NodeJS.Timeout>();
   private readonly autoLockTimers = new Map<string, NodeJS.Timeout>();
   private readonly scheduledExpiryDelays = new Map<string, number>();
-  private readonly autoLocksInFlight = new Set<string>();
+  private readonly mutationTails = new Map<string, Promise<void>>();
+
+  private async serialize<T>(
+    guildId: string,
+    ownerId: string,
+    operation: () => Promise<T>
+  ): Promise<T> {
+    const key = `${guildId}:${ownerId}`;
+    const previous = this.mutationTails.get(key) ?? Promise.resolve();
+    const result = previous.then(operation);
+    const tail = result.then(
+      () => undefined,
+      () => undefined
+    );
+    this.mutationTails.set(key, tail);
+    try {
+      return await result;
+    } finally {
+      if (this.mutationTails.get(key) === tail) this.mutationTails.delete(key);
+    }
+  }
 
   public async create(
+    options: CreateTempVoiceOptions
+  ): Promise<CreateTempVoiceResult> {
+    return this.serialize(options.guild.id, options.ownerId, () =>
+      this.createUnlocked(options)
+    );
+  }
+
+  private async createUnlocked(
     options: CreateTempVoiceOptions
   ): Promise<CreateTempVoiceResult> {
     const categoryId =
@@ -138,13 +167,28 @@ export class TempVoiceChannelManager {
         continue;
       }
 
-      const channel = await this.fetchVoiceChannel(guild, record.channelId);
-      if (!channel || record.expiresAt.getTime() <= now) {
-        await this.deleteRecord(record, guild);
-        continue;
-      }
-
-      this.schedule(record, guild);
+      await this.serialize(guild.id, record.ownerId, async () => {
+        const latest = await this.findExact(guild.id, record.channelId);
+        if (!latest || latest.ownerId !== record.ownerId) return;
+        try {
+          const channel = await this.getVoiceChannel(guild, latest);
+          if (!channel || latest.expiresAt.getTime() <= now) {
+            await this.deleteRecordUnlocked(latest, guild);
+            return;
+          }
+          this.schedule(latest, guild);
+        } catch (error) {
+          console.error(
+            `[temp-voice] recovery verification failed guild=${guild.id} channel=${latest.channelId} code=${discordErrorCode(error) ?? "other"}; retaining record`
+          );
+          // Retry verification at expiry; do not delete an unverified resource.
+          this.scheduleExpiry(
+            latest,
+            guild,
+            Math.max(60_000, latest.expiresAt.getTime() - Date.now())
+          );
+        }
+      });
     }
   }
 
@@ -154,8 +198,7 @@ export class TempVoiceChannelManager {
   ): Promise<TemporaryVoiceChannelRecord | null> {
     const record = await this.findByOwner(guild.id, ownerId);
     if (!record) return null;
-    await this.deleteRecord(record, guild);
-    return record;
+    return this.deleteExact(record, guild);
   }
 
   public async findByOwner(
@@ -165,25 +208,77 @@ export class TempVoiceChannelManager {
     return this.delegate().findFirst({ where: { guildId, ownerId } });
   }
 
-  public async lock(record: TemporaryVoiceChannelRecord, guild: Guild) {
-    const channel = await this.requireVoiceChannel(guild, record.channelId);
-    await channel.permissionOverwrites.edit(this.everyoneRoleId(guild), {
-      Connect: false,
-    });
-    return this.delegate().update({
-      where: { channelId: record.channelId },
-      data: { locked: true },
+  public async findExact(
+    guildId: string,
+    channelId: string
+  ): Promise<TemporaryVoiceChannelRecord | null> {
+    return this.delegate().findFirst({ where: { guildId, channelId } });
+  }
+
+  private async mutate<T>(
+    record: TemporaryVoiceChannelRecord,
+    guild: Guild,
+    operation: (latest: TemporaryVoiceChannelRecord) => Promise<T>
+  ): Promise<T> {
+    if (record.guildId !== guild.id)
+      throw new Error("Temporary voice guild mismatch");
+    return this.serialize(guild.id, record.ownerId, async () => {
+      const latest = await this.findExact(guild.id, record.channelId);
+      if (
+        !latest ||
+        latest.ownerId !== record.ownerId ||
+        latest.expiresAt.getTime() <= Date.now()
+      )
+        throw new Error("Temporary voice channel is no longer active");
+      return operation(latest);
     });
   }
 
-  public async unlock(record: TemporaryVoiceChannelRecord, guild: Guild) {
-    const channel = await this.requireVoiceChannel(guild, record.channelId);
-    await channel.permissionOverwrites.edit(this.everyoneRoleId(guild), {
-      Connect: null,
+  public async deleteExact(
+    record: TemporaryVoiceChannelRecord,
+    guild: Guild
+  ): Promise<TemporaryVoiceChannelRecord | null> {
+    if (record.guildId !== guild.id) return null;
+    return this.serialize(guild.id, record.ownerId, async () => {
+      const latest = await this.findExact(guild.id, record.channelId);
+      if (!latest || latest.ownerId !== record.ownerId) return null;
+      await this.deleteRecordUnlocked(latest, guild);
+      return latest;
     });
+  }
+
+  public async lock(record: TemporaryVoiceChannelRecord, guild: Guild) {
+    return this.mutate(record, guild, (latest) =>
+      this.setLocked(latest, guild, true)
+    );
+  }
+
+  public async unlock(record: TemporaryVoiceChannelRecord, guild: Guild) {
+    return this.mutate(record, guild, (latest) =>
+      this.setLocked(latest, guild, false)
+    );
+  }
+
+  private async setLocked(
+    record: TemporaryVoiceChannelRecord,
+    guild: Guild,
+    locked: boolean
+  ) {
+    const channel = await this.requireVoiceChannel(guild, record);
+    if (locked)
+      await channel.permissionOverwrites.edit(
+        record.ownerId,
+        { ViewChannel: true, Connect: true },
+        { type: OverwriteType.Member }
+      );
+    await channel.permissionOverwrites.edit(
+      this.everyoneRoleId(guild),
+      { Connect: locked ? false : null },
+      { type: OverwriteType.Role }
+    );
     return this.delegate().update({
       where: { channelId: record.channelId },
-      data: { locked: false },
+      data: { locked },
     });
   }
 
@@ -192,19 +287,43 @@ export class TempVoiceChannelManager {
     guild: Guild,
     userIds: string[]
   ) {
-    const channel = await this.requireVoiceChannel(guild, record.channelId);
-    for (const userId of userIds) {
-      await channel.permissionOverwrites.edit(userId, {
-        ViewChannel: true,
-        Connect: true,
+    return this.mutate(record, guild, async (latest) => {
+      const channel = await this.requireVoiceChannel(guild, latest);
+      const added: string[] = [];
+      const failed: string[] = [];
+      for (const userId of new Set(userIds)) {
+        if (userId === latest.ownerId || userId === guild.id) {
+          failed.push(userId);
+          continue;
+        }
+        try {
+          const member = await guild.members.fetch({
+            user: userId,
+            force: true,
+          });
+          if (member.user.bot) {
+            failed.push(userId);
+            continue;
+          }
+          await channel.permissionOverwrites.edit(
+            userId,
+            { ViewChannel: true, Connect: true },
+            { type: OverwriteType.Member }
+          );
+          added.push(userId);
+        } catch {
+          failed.push(userId);
+        }
+      }
+      const updated = await this.delegate().update({
+        where: { channelId: latest.channelId },
+        data: {
+          invitedUserIds: Array.from(
+            new Set([...latest.invitedUserIds, ...added])
+          ),
+        },
       });
-    }
-    const invitedUserIds = Array.from(
-      new Set([...record.invitedUserIds, ...userIds])
-    );
-    return this.delegate().update({
-      where: { channelId: record.channelId },
-      data: { invitedUserIds },
+      return { record: updated, added, failed };
     });
   }
 
@@ -212,33 +331,67 @@ export class TempVoiceChannelManager {
     record: TemporaryVoiceChannelRecord,
     guild: Guild,
     userIds: string[]
-  ): Promise<{ record: TemporaryVoiceChannelRecord; disconnected: string[] }> {
-    const channel = await this.requireVoiceChannel(guild, record.channelId);
-    for (const userId of userIds) {
-      await channel.permissionOverwrites.edit(userId, {
-        Connect: false,
-      });
-    }
-
-    const disconnected: string[] = [];
-    for (const userId of userIds) {
-      const member = await guild.members.fetch(userId).catch(() => null);
-      if (member?.voice?.channelId === record.channelId) {
-        await member.voice.setChannel(null).catch(() => undefined);
-        disconnected.push(userId);
+  ) {
+    return this.mutate(record, guild, async (latest) => {
+      const channel = await this.requireVoiceChannel(guild, latest);
+      const removed: string[] = [];
+      const failed: string[] = [];
+      const disconnected: string[] = [];
+      const disconnectUnverified: string[] = [];
+      for (const userId of new Set(userIds)) {
+        if (userId === latest.ownerId || userId === guild.id) {
+          failed.push(userId);
+          continue;
+        }
+        try {
+          // A user ID must never be resolved as a role ID by the overwrite manager.
+          if (!latest.invitedUserIds.includes(userId)) {
+            const member = await guild.members.fetch({
+              user: userId,
+              force: true,
+            });
+            if (member.user.bot) {
+              failed.push(userId);
+              continue;
+            }
+          }
+          await channel.permissionOverwrites.edit(
+            userId,
+            { Connect: false },
+            { type: OverwriteType.Member }
+          );
+          removed.push(userId);
+        } catch {
+          failed.push(userId);
+          continue;
+        }
+        try {
+          const member = await guild.members.fetch(userId);
+          if (member.voice?.channelId === latest.channelId) {
+            await member.voice.setChannel(null);
+            disconnected.push(userId);
+          }
+        } catch (error) {
+          if (discordErrorCode(error) !== 10007)
+            disconnectUnverified.push(userId);
+        }
       }
-    }
-
-    const removeSet = new Set(userIds);
-    const updated = await this.delegate().update({
-      where: { channelId: record.channelId },
-      data: {
-        invitedUserIds: record.invitedUserIds.filter(
-          (id) => !removeSet.has(id)
-        ),
-      },
+      const updated = await this.delegate().update({
+        where: { channelId: latest.channelId },
+        data: {
+          invitedUserIds: latest.invitedUserIds.filter(
+            (id) => !removed.includes(id)
+          ),
+        },
+      });
+      return {
+        record: updated,
+        removed,
+        failed,
+        disconnected,
+        disconnectUnverified,
+      };
     });
-    return { record: updated, disconnected };
   }
 
   public async setUserLimit(
@@ -246,15 +399,24 @@ export class TempVoiceChannelManager {
     guild: Guild,
     userLimit: number
   ) {
-    const channel = await this.requireVoiceChannel(guild, record.channelId);
-    await channel.setUserLimit(userLimit);
+    if (!Number.isInteger(userLimit) || userLimit < 0 || userLimit > 99)
+      throw new Error("Invalid voice channel limit");
+    return this.mutate(record, guild, async (latest) => {
+      const channel = await this.requireVoiceChannel(guild, latest);
+      await channel.setUserLimit(userLimit);
+    });
   }
 
   public async getVoiceChannel(
     guild: Guild,
     record: TemporaryVoiceChannelRecord
   ): Promise<VoiceChannel | null> {
-    return this.fetchVoiceChannel(guild, record.channelId);
+    if (record.guildId !== guild.id)
+      throw new Error("Temporary voice guild mismatch");
+    const channel = await this.fetchVoiceChannel(guild, record.channelId);
+    if (channel && channel.parentId !== record.categoryId)
+      throw new Error("Temporary voice channel category mismatch");
+    return channel;
   }
 
   public getScheduledExpiryDelay(channelId: string): number | null {
@@ -264,17 +426,7 @@ export class TempVoiceChannelManager {
   private schedule(record: TemporaryVoiceChannelRecord, guild: Guild) {
     this.clearTimers(record.channelId);
     const expiresIn = Math.max(0, record.expiresAt.getTime() - Date.now());
-    const expiryTimer = setTimeout(() => {
-      void this.deleteRecord(record, guild).catch((error) =>
-        console.error(
-          `[temp-voice] expiry deletion failed channel=${record.channelId}`,
-          error
-        )
-      );
-    }, expiresIn);
-    expiryTimer.unref?.();
-    this.timers.set(record.channelId, expiryTimer);
-    this.scheduledExpiryDelays.set(record.channelId, expiresIn);
+    this.scheduleExpiry(record, guild, expiresIn);
 
     if (record.autoLockAt && !record.locked) {
       // Also process overdue locks recovered after a restart.
@@ -294,58 +446,72 @@ export class TempVoiceChannelManager {
     }
   }
 
+  private scheduleExpiry(
+    record: TemporaryVoiceChannelRecord,
+    guild: Guild,
+    delay: number
+  ) {
+    const previous = this.timers.get(record.channelId);
+    if (previous) clearTimeout(previous);
+    const timer = setTimeout(() => {
+      void this.deleteExact(record, guild)
+        .then((deleted) => {
+          if (!deleted && this.timers.get(record.channelId) === timer)
+            this.clearTimers(record.channelId);
+        })
+        .catch((error) => {
+          console.error(
+            `[temp-voice] expiry deletion unverified channel=${record.channelId} code=${discordErrorCode(error) ?? "other"}`
+          );
+          // Every retry performs a fresh exact-record and Discord verification first.
+          if (this.timers.get(record.channelId) === timer)
+            this.scheduleExpiry(record, guild, 60_000);
+        });
+    }, delay);
+    timer.unref?.();
+    this.timers.set(record.channelId, timer);
+    this.scheduledExpiryDelays.set(record.channelId, delay);
+  }
+
   private async autoLockIfDue(
     record: TemporaryVoiceChannelRecord,
     guild: Guild
   ) {
-    if (this.autoLocksInFlight.has(record.channelId)) return;
-    this.autoLocksInFlight.add(record.channelId);
-    try {
-      const latest = await this.findByOwner(record.guildId, record.ownerId);
+    await this.serialize(guild.id, record.ownerId, async () => {
+      const latest = await this.findExact(guild.id, record.channelId);
       if (
         !latest ||
-        latest.channelId !== record.channelId ||
+        latest.ownerId !== record.ownerId ||
         latest.locked ||
         !latest.autoLockAt ||
         latest.autoLockAt.getTime() > Date.now() ||
         latest.expiresAt.getTime() <= Date.now()
       )
         return;
-      const channel = await this.fetchVoiceChannel(guild, latest.channelId);
-      if (!channel) return; // Deleted channels are handled by normal recovery/expiry cleanup.
-      await this.lock(latest, guild);
-    } finally {
-      this.autoLocksInFlight.delete(record.channelId);
-    }
+      const channel = await this.getVoiceChannel(guild, latest);
+      if (channel) await this.setLocked(latest, guild, true);
+    });
   }
 
-  private async deleteRecord(
+  private async deleteRecordUnlocked(
     record: TemporaryVoiceChannelRecord,
-    guild?: Guild
+    guild: Guild
   ): Promise<void> {
-    this.clearTimers(record.channelId);
-    if (!guild) {
-      throw new Error(
-        `Cannot delete temporary voice record ${record.channelId} without verified guild`
-      );
-    }
-    const channel = await this.fetchVoiceChannel(guild, record.channelId);
+    const channel = await this.getVoiceChannel(guild, record);
     if (channel) {
       try {
         await channel.delete();
       } catch (error) {
         if (discordErrorCode(error) !== 10003) {
-          // Timeout/permission failures leave Discord completion unknown.
-          // Do not discard the only durable ownership evidence.
           console.error(
-            `[temp-voice] delete uncertain guild=${record.guildId} channel=${record.channelId}`,
-            error
+            `[temp-voice] delete uncertain guild=${record.guildId} channel=${record.channelId}`
           );
           throw error;
         }
       }
     }
     await this.delegate().delete({ where: { channelId: record.channelId } });
+    this.clearTimers(record.channelId);
   }
 
   private clearTimers(channelId: string) {
@@ -361,11 +527,13 @@ export class TempVoiceChannelManager {
 
   private async requireVoiceChannel(
     guild: Guild,
-    channelId: string
+    record: TemporaryVoiceChannelRecord
   ): Promise<VoiceChannel> {
-    const channel = await this.fetchVoiceChannel(guild, channelId);
+    const channel = await this.getVoiceChannel(guild, record);
     if (!channel) {
-      throw new Error(`Temporary voice channel ${channelId} was not found.`);
+      throw new Error(
+        `Temporary voice channel ${record.channelId} was not found.`
+      );
     }
     return channel;
   }
@@ -374,16 +542,14 @@ export class TempVoiceChannelManager {
     guild: Guild,
     channelId: string
   ): Promise<VoiceChannel | null> {
-    const cached = guild.channels.cache.get(channelId);
-    if (cached?.isVoiceBased()) return cached as VoiceChannel;
     if (!guild.channels.fetch) {
       throw new Error(
         `Cannot verify temporary voice channel ${channelId}: channel fetch unavailable`
       );
     }
     try {
-      const fetched = await guild.channels.fetch(channelId);
-      if (fetched?.isVoiceBased()) return fetched as VoiceChannel;
+      const fetched = await guild.channels.fetch(channelId, { force: true });
+      if (fetched?.type === ChannelType.GuildVoice) return fetched;
       if (fetched)
         throw new Error(`Channel ${channelId} exists but is not voice-based`);
       return null;

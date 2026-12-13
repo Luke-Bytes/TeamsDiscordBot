@@ -29,9 +29,9 @@ export async function resolveRosterGame(
   const games = await eventGameService.list(guildId, eventId, {
     status: "SCHEDULED",
   });
-  if (games.length !== 1)
+  if (!games.length)
     throw new EventRequestError(
-      "Specify the game number; there is not exactly one scheduled game."
+      "No scheduled event game found. Announce a game first."
     );
   return games[0];
 }
@@ -82,7 +82,10 @@ export async function liveRoster(
   );
 }
 
-function resolvePlayer(players: EventGamePlayerSnapshot[], input: string) {
+export function resolveRosterPlayer(
+  players: EventGamePlayerSnapshot[],
+  input: string
+) {
   const token = input.trim();
   const id = /^<@!?(\d{17,20})>$/.exec(token)?.[1] ?? token;
   const exact = players.filter(
@@ -115,7 +118,7 @@ export async function swapRosterPlayer(
   incoming: string
 ) {
   assertSwappable(game);
-  const outgoing = resolvePlayer(effectiveRoster(game), out);
+  const outgoing = resolveRosterPlayer(effectiveRoster(game), out);
   const row = (await liveRoster(guild, game, [outgoing.teamId]))[0];
   if (!row?.verified)
     throw new EventRequestError(
@@ -123,7 +126,7 @@ export async function swapRosterPlayer(
     );
   if (!verifiedRosterTeam(game, outgoing.teamId))
     throw new EventRequestError("This team's original roster is unverified.");
-  const replacement = resolvePlayer(row.eligible, incoming);
+  const replacement = resolveRosterPlayer(row.eligible, incoming);
   if (!row.substitutes.some((p) => sameRosterIdentity(p, replacement)))
     throw new EventRequestError(
       "Incoming player is not an available substitute from the same team."
@@ -149,7 +152,8 @@ export async function swapRosterPlayer(
           (p) =>
             p.signupId === replacement.signupId ||
             p.discordUserId === replacement.discordUserId ||
-            p.minecraftUUID === replacement.minecraftUUID
+            p.minecraftUUID.toLowerCase() ===
+              replacement.minecraftUUID.toLowerCase()
         )
       )
         throw new EventRequestError(

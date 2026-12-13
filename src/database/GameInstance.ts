@@ -14,6 +14,8 @@ import {
 import { PlayerInstance } from "./PlayerInstance";
 import { MapVoteManager } from "../logic/MapVoteManager";
 import { RegistrationIdentity } from "./RegistrationIdentity";
+import { persistVerifiedIdentity } from "../logic/EventIdentityRefresh";
+import { eventTransaction } from "../logic/EventTransaction";
 import { SeasonService } from "./SeasonService";
 import { MojangAPI } from "../api/MojangAPI";
 import {
@@ -567,7 +569,9 @@ export class GameInstance {
     // Refresh the profile after acquiring the roster lock. A database snapshot
     // cannot detect a Minecraft rename while preparation was awaiting Discord.
     const resolved = await MojangAPI.uuidToUsername(uuid, true);
-    const ign = resolved ?? prepared.ign;
+    // A provider outage cannot make a submitted alias authoritative.
+    // New associations require a matching reverse observation.
+    const ign = resolved ?? (expectedPrimary ? expectedIGN : undefined);
     if (this.getLifecycleToken() !== token || this.isRestarting)
       return {
         error: "The announced game changed. Please register again.",
@@ -583,7 +587,7 @@ export class GameInstance {
         error:
           "The Minecraft username changed during verification. Please register again.",
       } as const;
-    if (!MojangAPI.validateUsername(ign))
+    if (!ign || !MojangAPI.validateUsername(ign))
       return {
         error:
           "Unable to retrieve a verified Minecraft username. Please retry later.",
@@ -598,8 +602,8 @@ export class GameInstance {
         return {
           error: "The announced game changed. Please register again.",
         } as const;
-      // Check ownership inside the shared identity-write queue, before linking.
-      if (!expectedPrimary) {
+      // Check ownership for existing links as well as new claims.
+      {
         const owner = await prismaClient.player.findFirst({
           where: {
             NOT: { discordSnowflake },
@@ -650,15 +654,38 @@ export class GameInstance {
             error: "The announced game changed. Please register again.",
           } as const;
       }
-      const addName = !player.minecraftAccounts.includes(ign);
+      const addName = !!resolved && !player.minecraftAccounts.includes(ign);
       const accounts = addName
         ? [...player.minecraftAccounts, ign]
         : player.minecraftAccounts;
       if (
-        !player.primaryMinecraftAccount ||
-        addName ||
-        player.latestIGN !== ign
+        player.primaryMinecraftAccount &&
+        resolved &&
+        (addName || player.latestIGN !== ign)
       ) {
+        try {
+          await eventTransaction(prismaClient, (tx) =>
+            persistVerifiedIdentity(
+              tx,
+              {
+                id: player.playerId,
+                discordSnowflake,
+                primaryMinecraftAccount: player.primaryMinecraftAccount ?? null,
+                latestIGN: player.latestIGN ?? null,
+                minecraftAccounts: player.minecraftAccounts,
+              },
+              ign
+            )
+          );
+        } catch {
+          return {
+            error:
+              "The Minecraft identity or an active event application changed; review the account before retrying.",
+          } as const;
+        }
+        player.minecraftAccounts = accounts;
+        player.latestIGN = ign;
+      } else if (!player.primaryMinecraftAccount) {
         // Compare-and-swap all identity fields: never overwrite a concurrent
         // organiser account change or another registration's name history.
         // MongoDB distinguishes explicitly null fields from missing legacy fields.

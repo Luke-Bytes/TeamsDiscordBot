@@ -12,6 +12,7 @@ export type GameRoom = {
   organiserId: string;
   botId: string;
   channelId: string | null;
+  rosterMessageId?: string | null;
   removed: boolean;
 };
 
@@ -38,6 +39,11 @@ export function gameRooms(game: Pick<EventGame, "audit">): GameRoom[] {
       !(
         value.channelId === null ||
         (typeof value.channelId === "string" && value.channelId)
+      ) ||
+      !(
+        value.rosterMessageId === undefined ||
+        value.rosterMessageId === null ||
+        (typeof value.rosterMessageId === "string" && value.rosterMessageId)
       ) ||
       typeof value.removed !== "boolean"
     )

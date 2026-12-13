@@ -15,6 +15,10 @@ import { eventService as events } from "../../src/logic/EventService";
 import { updatePlayerIdentityAndEventSignups } from "../../src/logic/EventIdentitySync";
 import { RegistrationIdentity } from "../../src/database/RegistrationIdentity";
 import { GameInstance } from "../../src/database/GameInstance";
+import {
+  applyEventIdentityRepair,
+  planEventIdentityRepair,
+} from "../../src/logic/EventIdentityRepair";
 
 test("organiser identity changes reject stale event edit and game admission", async () => {
   const s = await season(106);
@@ -145,4 +149,137 @@ test("organiser identity changes reject stale event edit and game admission", as
       game.reset();
     }
   }
+});
+
+test("event identity repair previews, rejects stale evidence, repairs atomically and preserves application history", async () => {
+  const a = await player(1180);
+  const b = await player(1181);
+  const outside = await player(1182);
+  const guild = "identity-repair-guild";
+  const event = await events.create(guild, a.discordSnowflake, {
+    title: "Identity repair",
+    description: "Synthetic",
+    terms: "Agree",
+  });
+  await events.open(guild, event.id);
+  const form = {
+    answers: {},
+    acceptedTerms: true,
+    formRevision: (await events.get(guild, event.id)).formRevision,
+  };
+  const signup = await events.signup(guild, event.id, a.discordSnowflake, form);
+  await events.signup(guild, event.id, b.discordSnowflake, form);
+  const otherGuild = "identity-repair-other-guild";
+  const other = await events.create(otherGuild, a.discordSnowflake, {
+    title: "Other event",
+    description: "Synthetic",
+    terms: "Agree",
+  });
+  await events.open(otherGuild, other.id);
+  const otherSignup = await events.signup(
+    otherGuild,
+    other.id,
+    a.discordSnowflake,
+    {
+      ...form,
+      formRevision: (await events.get(otherGuild, other.id)).formRevision,
+    }
+  );
+  await db.player.update({
+    where: { id: outside.id },
+    data: { minecraftAccounts: { push: uuid(1181).toUpperCase() } },
+  });
+  const target = {
+    guildId: guild,
+    eventId: event.id,
+    database: "isolated-test",
+  };
+  const lookup = async (id: string) =>
+    id === uuid(1180) ? "Renamed1180" : "Renamed1181";
+  const preview = await planEventIdentityRepair(target, db, lookup);
+  equal(
+    preview.entries.map((entry) => entry.classification).sort(),
+    ["ownership-conflict", "repair"],
+    "Global ownership conflict is not an automatic repair"
+  );
+  equal(
+    preview.affectedEvents.sort(),
+    [event.id, other.id].sort(),
+    "Cross-event compatibility impact is reviewed"
+  );
+  equal(
+    await db.eventSignup.findUnique({ where: { id: signup.id } }),
+    signup,
+    "Dry-run does not write signups"
+  );
+  equal(
+    await db.player.findUnique({ where: { id: a.id } }),
+    a,
+    "Dry-run does not write Player"
+  );
+  await db.eventSignup.update({
+    where: { id: otherSignup.id },
+    data: { minecraftUsername: "StaleOther" },
+  });
+  await rejects(
+    applyEventIdentityRepair(
+      target,
+      preview.fingerprint,
+      () => undefined,
+      db,
+      lookup
+    ),
+    /stale/
+  );
+  const reviewed = await planEventIdentityRepair(target, db, lookup);
+  const before = await db.eventSignup.findUniqueOrThrow({
+    where: { id: otherSignup.id },
+  });
+  const result = await applyEventIdentityRepair(
+    target,
+    reviewed.fingerprint,
+    () => undefined,
+    db,
+    lookup
+  );
+  equal(result.failed, 0, "Safe repair commits");
+  check(result.protectedUnchanged, "No protected records changed");
+  equal(
+    result.unresolved.map((entry) => entry.classification),
+    ["ownership-conflict"],
+    "Conflict remains visible"
+  );
+  const updated = await db.player.findUniqueOrThrow({ where: { id: a.id } });
+  equal(
+    [
+      updated.primaryMinecraftAccount,
+      updated.latestIGN,
+      updated.minecraftAccounts,
+    ],
+    [
+      a.primaryMinecraftAccount,
+      "Renamed1180",
+      [...a.minecraftAccounts, "Renamed1180"],
+    ],
+    "Canonical UUID is stable, verified name recorded once"
+  );
+  equal(
+    await db.eventSignup.findUnique({ where: { id: signup.id } }),
+    { ...signup, minecraftUsername: "Renamed1180" },
+    "All other signup fields remain unchanged"
+  );
+  equal(
+    await db.eventSignup.findUnique({ where: { id: otherSignup.id } }),
+    { ...before, minecraftUsername: "Renamed1180" },
+    "Other active event synced without changing edit token"
+  );
+  const repeated = await planEventIdentityRepair(target, db, lookup);
+  check(
+    !repeated.entries.some((entry) => entry.classification === "repair"),
+    "Repeated preview contains no redundant writes"
+  );
+  await rejects(
+    planEventIdentityRepair({ ...target, guildId: otherGuild }, db, lookup),
+    /absent/
+  );
 });

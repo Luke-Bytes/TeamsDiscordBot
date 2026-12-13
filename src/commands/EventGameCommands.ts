@@ -54,14 +54,26 @@ import {
   swapRosterPlayer,
 } from "../logic/EventGameRoster";
 import { rosterLocked } from "../logic/EventGameRosterState";
+import { gameRooms } from "../logic/EventGameRoomState";
 import { lockedRosterReport } from "../logic/EventGameRosterReport";
+import { sideFields, sideSelectionInput } from "./EventGameSideOptions";
+import { swapPlayerInput } from "./EventGameRosterOptions";
 
-function gameOption(s: SlashCommandSubcommandBuilder, required = true) {
+function gameOption(
+  s: SlashCommandSubcommandBuilder,
+  required = true,
+  autocomplete = !required
+) {
   return s.addIntegerOption((o) =>
     o
       .setName("game")
-      .setDescription("Event game number")
+      .setDescription(
+        required
+          ? "Event game number"
+          : "Game number (defaults to latest scheduled game)"
+      )
       .setMinValue(1)
+      .setAutocomplete(autocomplete)
       .setRequired(required)
   );
 }
@@ -222,17 +234,27 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
           .setMaxValue(1000)
       )
   );
-  sub("sides", "Select playing sides after checking availability", (s) =>
-    gameOption(s).addStringOption((o) =>
+  sub("sides", "Select playing sides after checking availability", (s) => {
+    gameOption(s, true, true);
+    for (const field of sideFields)
+      s.addStringOption((o) =>
+        o
+          .setName(field)
+          .setDescription(
+            field.endsWith("_ally")
+              ? "Select an allied team (optional)"
+              : "Select a team; commas for extra allies"
+          )
+          .setAutocomplete(true)
+          .setMaxLength(400)
+      );
+    return s.addStringOption((o) =>
       o
         .setName("sides")
-        .setDescription(
-          "Use + for allies and | for opponents, e.g. red=eggs|blue=wized"
-        )
+        .setDescription("Advanced syntax: + allies, | opponents")
         .setMaxLength(1800)
-        .setRequired(true)
-    )
-  );
+    );
+  });
   sub(
     "rooms",
     "Retry temporary side rooms or clear them before changing sides",
@@ -301,6 +323,7 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
         .setName("game")
         .setDescription("Game number (defaults to latest active game)")
         .setMinValue(1)
+        .setAutocomplete(true)
     )
   );
   sub("lock", "Lock rosters and open substitutes", (s) =>
@@ -316,13 +339,15 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
         .addStringOption((o) =>
           o
             .setName("out")
-            .setDescription("Outgoing IGN or ID")
+            .setDescription("Select a locked starter (or enter IGN/ID)")
+            .setAutocomplete(true)
             .setRequired(true)
         )
         .addStringOption((o) =>
           o
             .setName("in")
-            .setDescription("Substitute IGN or ID")
+            .setDescription("Select an available teammate (or enter IGN/ID)")
+            .setAutocomplete(true)
             .setRequired(true)
         ),
       false
@@ -663,7 +688,11 @@ export async function executeEventGame(
         : "")
     );
   };
-  const updateRooms = async (updated: EventGame, clear = false) => {
+  const updateRooms = async (
+    updated: EventGame,
+    clear = false,
+    details?: string
+  ) => {
     let message: string;
     try {
       message = await syncEventGameRooms(guild, updated, actor, clear);
@@ -675,7 +704,10 @@ export async function executeEventGame(
           : "Check the bot’s channel permissions and retry /event-game rooms.");
     }
     const current = await eventGameService.get(guildId, id, number);
-    return refresh(current, gameSummary(current) + "\n\n" + message);
+    return refresh(
+      current,
+      (details ?? gameSummary(current)) + "\n\n" + message
+    );
   };
   switch (action) {
     case "rooms":
@@ -687,7 +719,7 @@ export async function executeEventGame(
           id,
           number,
           actor,
-          o.getString("sides", true)
+          sideSelectionInput(o)
         )
       );
     case "publish":
@@ -746,15 +778,19 @@ export async function executeEventGame(
           o.getString("reason", true)
         )
       );
-    case "swap":
-      await swapRosterPlayer(
+    case "swap": {
+      const swapped = await swapRosterPlayer(
         guild,
         g,
         actor,
-        o.getString("out", true),
-        o.getString("in", true)
+        swapPlayerInput(g, o.getString("out", true)),
+        swapPlayerInput(g, o.getString("in", true))
       );
-      return `Game #${number}: roster substitution saved.`;
+      const saved = `Game #${number}: roster substitution saved.`;
+      return gameRooms(swapped).length
+        ? updateRooms(swapped, false, saved)
+        : saved;
+    }
     case "lock":
     case "close": {
       const closed = await closeAvailability(
@@ -764,17 +800,20 @@ export async function executeEventGame(
         o.getBoolean("accept_unknown") ?? false,
         action === "lock"
       );
-      return refresh(
-        closed,
+      const report =
         gameHeadline(closed) +
-          "\n" +
-          availabilityReport(closed, closed.availability) +
-          (closed.availabilityStatus === "CLOSING"
-            ? "\nRetry locking or explicitly accept unknown results."
-            : rosterLocked(closed) && closed.status === "SCHEDULED"
-              ? "\nRosters locked — substitutes open for verified teams. Use /event-game registered to check current availability."
-              : "")
-      );
+        "\n" +
+        availabilityReport(closed, closed.availability) +
+        (closed.availabilityStatus === "CLOSING"
+          ? "\nRetry locking or explicitly accept unknown results."
+          : rosterLocked(closed) && closed.status === "SCHEDULED"
+            ? "\nRosters locked — substitutes open for verified teams. Use /event-game registered to check current availability."
+            : "");
+      return action === "lock" &&
+        rosterLocked(closed) &&
+        closed.sides.length >= 2
+        ? updateRooms(closed, false, report)
+        : refresh(closed, report);
     }
     case "cancel-availability":
       return refresh(

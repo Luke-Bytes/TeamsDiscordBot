@@ -208,13 +208,25 @@ export class EventTeamBulkService {
     return this.commit({ ...input, transfer: false });
   }
 
-  confirm(input: BulkTeamInput, expected: BulkTeamPlan) {
-    return this.commit(input, expected);
+  confirm(
+    input: BulkTeamInput,
+    expected: BulkTeamPlan,
+    expectedRevision?: number
+  ) {
+    return this.commit(input, expected, expectedRevision);
   }
 
-  private commit(input: BulkTeamInput, expected?: BulkTeamPlan) {
+  private commit(
+    input: BulkTeamInput,
+    expected?: BulkTeamPlan,
+    expectedRevision?: number
+  ) {
     return eventTransaction(this.db, async (tx) => {
       const event = await lockEvent(tx, input.guildId, input.eventId);
+      if (expectedRevision !== undefined && event.revision !== expectedRevision)
+        throw new EventRequestError(
+          "The event changed. Review the bulk assignment again."
+        );
       const plan = await this.plan(tx, event, input);
       if (
         expected &&

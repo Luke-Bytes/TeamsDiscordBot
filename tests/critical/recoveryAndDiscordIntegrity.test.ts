@@ -213,6 +213,7 @@ test("temp voice channel deletion failure preserves durable ownership record", a
   };
   const guild = new FakeGuild() as any;
   const channel = new FakeVoiceChannel("temp", "Temp") as any;
+  channel.parentId = "category";
   channel.delete = async () => {
     throw Object.assign(new Error("Forbidden"), { code: 50013 });
   };

@@ -54,7 +54,8 @@ function registrationTest(name: string, run: () => Promise<void>) {
         findFirst: async () => null,
         update: async () => {},
       };
-      MojangAPI.uuidToUsername = async () => null;
+      MojangAPI.uuidToUsername = async (id) =>
+        Buffer.from(id, "hex").toString().replace(/\0+$/, "");
       await run();
     } finally {
       game.reset();

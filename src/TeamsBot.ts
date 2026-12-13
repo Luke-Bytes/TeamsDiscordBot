@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { startEventGameReminders } from "./logic/EventGameReminders";
+import { handleEventGameIdentityReaction } from "./logic/EventGameIdentityReactions";
 import {
   startEventDiscordSync,
   syncReturningEventMember,
@@ -59,13 +60,14 @@ export class TeamsBot {
       intents: [
         GatewayIntentBits.Guilds,
         GatewayIntentBits.GuildMessages,
+        GatewayIntentBits.GuildMessageReactions,
         GatewayIntentBits.GuildMessagePolls,
         GatewayIntentBits.MessageContent,
         GatewayIntentBits.GuildMembers,
         GatewayIntentBits.GuildVoiceStates,
         GatewayIntentBits.DirectMessages,
       ],
-      partials: [Partials.Channel, Partials.Message],
+      partials: [Partials.Channel, Partials.Message, Partials.Reaction],
     });
 
     attachDiscordRateLimitLogging(this.client.rest);
@@ -308,6 +310,8 @@ export class TeamsBot {
         console.error("Failed to initialise season lifecycle:", error);
       }
     });
+
+    this.client.on("messageReactionAdd", handleEventGameIdentityReaction);
 
     this.client.on("messageDelete", (message) => {
       this.commandHandler.leaderboardsCommand.removeMessageSession(message.id);

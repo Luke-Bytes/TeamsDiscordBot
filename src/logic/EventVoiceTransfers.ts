@@ -1,4 +1,4 @@
-import { ChannelType, type Guild } from "discord.js";
+import { ChannelType, GatewayIntentBits, type Guild } from "discord.js";
 import type { StandaloneEvent } from "@prisma/client";
 import { ConfigManager } from "../ConfigManager";
 import { eventService } from "./EventService";
@@ -9,7 +9,7 @@ import { reservedResource } from "./EventTeamDiscordResources";
 
 const movingGuilds = new Set<string>();
 
-/** Move only confirmed members of the selected event, from the exact source VC. */
+/** Start gathers confirmed assigned members from any voice channel; end returns them from their own team VC. */
 export async function moveEventVoice(
   guild: Guild,
   event: StandaloneEvent,
@@ -25,14 +25,24 @@ export async function moveEventVoice(
     );
   movingGuilds.add(guild.id);
   try {
-    const pickingId = ConfigManager.getConfig().channels.teamPickingVC;
-    const picking = pickingId
-      ? await guild.channels.fetch(pickingId).catch(() => null)
-      : null;
     if (
-      !picking ||
-      picking.type !== ChannelType.GuildVoice ||
-      picking.guild.id !== guild.id
+      !guild.available ||
+      !guild.client.isReady() ||
+      !guild.client.options.intents.has(GatewayIntentBits.GuildVoiceStates)
+    )
+      throw new EventRequestError(
+        "Server voice state is unavailable. Try again."
+      );
+    const pickingId = ConfigManager.getConfig().channels.teamPickingVC;
+    const picking =
+      direction === "end" && pickingId
+        ? await guild.channels.fetch(pickingId).catch(() => null)
+        : null;
+    if (
+      direction === "end" &&
+      (!picking ||
+        picking.type !== ChannelType.GuildVoice ||
+        picking.guild.id !== guild.id)
     )
       throw new EventRequestError(
         "The configured team-picking voice channel is unavailable."
@@ -57,7 +67,8 @@ export async function moveEventVoice(
     const results: string[] = [];
     let moved = 0,
       failed = 0,
-      skipped = 0;
+      skipped = 0,
+      already = 0;
     for (const team of teams) {
       const name = escapeText(team.name);
       const id = team.discordVoiceChannelId;
@@ -75,21 +86,48 @@ export async function moveEventVoice(
         );
         continue;
       }
-      const from = direction === "start" ? picking : channel;
       const to = direction === "start" ? channel : picking;
+      if (!to || to.type !== ChannelType.GuildVoice)
+        throw new EventRequestError(
+          "The destination voice channel is unavailable."
+        );
       let teamMoved = 0,
         teamSkipped = 0,
+        teamAlready = 0,
         teamFailed = 0;
       for (const membership of team.memberships) {
         const row = confirmed.get(membership.signupId);
         if (!row || seen.has(row.discordUserId)) continue;
         seen.add(row.discordUserId);
-        const member = from.members.get(row.discordUserId);
-        if (!member || member.voice.channelId !== from.id) {
+        const source = guild.voiceStates.cache.get(row.discordUserId);
+        if (source?.channelId === to.id) {
+          teamAlready++;
+          continue;
+        }
+        if (
+          !source?.channelId ||
+          (direction === "end" && source.channelId !== channel.id)
+        ) {
           teamSkipped++;
           continue;
         }
         try {
+          const member =
+            source.member ?? (await guild.members.fetch(row.discordUserId));
+          const current = guild.voiceStates.cache.get(row.discordUserId);
+          if (!guild.available || !guild.client.isReady())
+            throw new Error("Server voice state is unavailable.");
+          if (current?.channelId === to.id) {
+            teamAlready++;
+            continue;
+          }
+          if (
+            !current?.channelId ||
+            (direction === "end" && current.channelId !== channel.id)
+          ) {
+            teamSkipped++;
+            continue;
+          }
           await member.voice.setChannel(to);
           teamMoved++;
         } catch (error) {
@@ -99,12 +137,15 @@ export async function moveEventVoice(
       }
       moved += teamMoved;
       skipped += teamSkipped;
+      already += teamAlready;
       failed += teamFailed;
+      const skipLabel =
+        direction === "start" ? "not in voice" : "not in team VC";
       results.push(
-        `**${name}** — ${teamMoved} moved, ${teamSkipped} not in source VC${teamFailed ? `, ${teamFailed} failed` : ""}.`
+        `**${name}** — ${teamMoved} moved, ${teamAlready} already there, ${teamSkipped} ${skipLabel}${teamFailed ? `, ${teamFailed} failed` : ""}.`
       );
     }
-    return `Event voice move: ${direction === "start" ? "to team VCs" : "back to team picking"}\n${moved} moved · ${skipped} not in source VC · ${failed} failed\n\n${results.join("\n")}`;
+    return `Event voice move: ${direction === "start" ? "to team VCs" : "back to team picking"}\n${moved} moved · ${already} already there · ${skipped} ${direction === "start" ? "not in voice" : "not in team VC"} · ${failed} failed\n\n${results.join("\n")}`;
   } finally {
     movingGuilds.delete(guild.id);
   }

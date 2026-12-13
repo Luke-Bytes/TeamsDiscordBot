@@ -1,4 +1,9 @@
-import { ChannelType, InteractionContextType } from "discord.js";
+import {
+  ApplicationCommandType,
+  ChannelType,
+  ContextMenuCommandBuilder,
+  InteractionContextType,
+} from "discord.js";
 import type { ChatInputCommandInteraction } from "discord.js";
 import type { Command } from "./CommandInterface";
 
@@ -56,6 +61,20 @@ export function isGuildOnlyCommand(name: string): boolean {
   return GUILD_ONLY_COMMANDS.has(name);
 }
 
+export function commandType(command: Command): ApplicationCommandType {
+  return command.data instanceof ContextMenuCommandBuilder
+    ? command.data.type
+    : ApplicationCommandType.ChatInput;
+}
+
+export function requiresGuild(command: Command): boolean {
+  return (
+    command.guildOnly === true ||
+    commandType(command) !== ApplicationCommandType.ChatInput ||
+    isGuildOnlyCommand(command.name)
+  );
+}
+
 export function isBotDirectMessage(
   interaction: Pick<ChatInputCommandInteraction, "context" | "channel">
 ): boolean {
@@ -74,7 +93,7 @@ export function serializeCommand(command: Command, guildScoped: boolean) {
   }
   return {
     ...data,
-    contexts: isGuildOnlyCommand(command.name)
+    contexts: requiresGuild(command)
       ? [InteractionContextType.Guild]
       : [InteractionContextType.Guild, InteractionContextType.BotDM],
   };

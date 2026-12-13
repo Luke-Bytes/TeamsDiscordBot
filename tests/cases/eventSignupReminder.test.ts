@@ -126,6 +126,11 @@ test("event remind scans current event history and pings only unfinished applica
     );
     assertEqual(sent[0].allowedMentions.parse.length, 0, "No broad pings");
     assert(sent[0].content.includes("/sign up"), "Explains how to restart");
+    assertEqual(
+      sent[0].components[0].toJSON().components[0].custom_id,
+      "ux:sign:up:event",
+      "Reminder includes a signup action bound to the scanned event"
+    );
     assert(replies[0].content.includes("2 players"), "Reports reminder count");
 
     sent.length = 0;

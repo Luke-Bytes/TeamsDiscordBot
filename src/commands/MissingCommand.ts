@@ -6,9 +6,11 @@ import {
 import { Command } from "./CommandInterface.js";
 import { checkMissingPlayersInVC } from "../util/Utils";
 import { PermissionsUtil } from "../util/PermissionsUtil";
-import { eventMissing } from "../logic/EventGameAttendance";
+import {
+  eventMissing,
+  manualAttendanceMessages,
+} from "../logic/EventGameAttendance";
 import { eventRequestMessage } from "../logic/EventRequestError";
-import { summaryEmbeds } from "../util/DiscordPresentation";
 
 export default class MissingCommand implements Command {
   data = new SlashCommandBuilder()
@@ -41,18 +43,44 @@ export default class MissingCommand implements Command {
     ) {
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       try {
-        const pages = summaryEmbeds(
-          "Event game attendance",
-          await eventMissing(interaction)
-        );
+        const { game, attendance, warnings } = await eventMissing(interaction);
+        // Resolve the private deferred response first; subsequent follow-ups
+        // can be public in the verified team channel.
         await interaction.editReply({
-          embeds: [pages[0]],
+          content: ["Attendance checked.", ...warnings]
+            .join("\n")
+            .slice(0, 2000),
           allowedMentions: { parse: [] },
         });
-        for (const embed of pages.slice(1))
-          await interaction.followUp({
-            embeds: [embed],
-            flags: MessageFlags.Ephemeral,
+        let failed = 0;
+        const guild = interaction.guild!;
+        for (const row of attendance) {
+          if (!guild.available || !guild.client.isReady()) {
+            failed++;
+            continue;
+          }
+          // Recheck voice immediately before composing each team's reminder.
+          const messages = manualAttendanceMessages(
+            game,
+            row,
+            (id) => guild.voiceStates.cache.get(id)?.channelId !== row.voice.id
+          );
+          for (const message of messages) {
+            try {
+              await interaction.followUp(message);
+            } catch {
+              failed++;
+            }
+          }
+        }
+        if (failed)
+          await interaction.editReply({
+            content: [
+              `Attendance checked, but ${failed} notification(s) could not be confirmed.`,
+              ...warnings,
+            ]
+              .join("\n")
+              .slice(0, 2000),
             allowedMentions: { parse: [] },
           });
       } catch (error) {

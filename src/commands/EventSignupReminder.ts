@@ -8,6 +8,7 @@ import {
 import { ConfigManager } from "../ConfigManager";
 import { eventService } from "../logic/EventService";
 import { eventDisplay } from "./EventPresentation";
+import { eventSignupControls } from "./EventSignupControls";
 
 const signupPrompt = "Complete your private form to sign up.";
 
@@ -118,6 +119,7 @@ export async function remindIncompleteEventSignups(
     const users = pending.slice(offset, offset + 50);
     await channel.send({
       content: `**Reminder — ${eventDisplay(current.title)}**\n${users.map((id) => `<@${id}>`).join(" ")}\nHey! Looks like you started signing up but didn't quite finish your form. If you're still up for playing, just run \`/sign up\` again (or finish your form if it's still open) and make sure you accept the terms at the end! If sign-ups are closed, you can still join the reserve list.`,
+      components: [eventSignupControls(event.id)],
       allowedMentions: { parse: [], users },
     });
     sent += users.length;

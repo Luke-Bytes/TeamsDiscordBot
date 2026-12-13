@@ -12,8 +12,12 @@ import { prismaClient } from "../database/prismaClient";
 import { PermissionsUtil } from "../util/PermissionsUtil";
 import { presentationText } from "../util/DiscordPresentation";
 import { EventRequestError } from "./EventRequestError";
-import { liveRoster } from "./EventGameRoster";
-import { rosterLocked, verifiedRosterTeam } from "./EventGameRosterState";
+import { currentRosterEligibility, liveRoster } from "./EventGameRoster";
+import {
+  rosterAvailability,
+  rosterLocked,
+  verifiedRosterTeam,
+} from "./EventGameRosterState";
 import { gameRooms } from "./EventGameRoomState";
 import {
   eventTeamOverwrites,
@@ -245,6 +249,55 @@ export function resolveAttendanceContext(
   return contexts[0];
 }
 
+export function manualAttendanceMessages(
+  game: EventGame,
+  a: Awaited<ReturnType<typeof teamAttendance>>,
+  stillAbsent: (id: string) => boolean
+) {
+  const ids = [...new Set(a.missing.map((p) => p.discordUserId))].filter(
+    (id) => /^\d{17,20}$/.test(id) && stillAbsent(id)
+  );
+  const label = presentationText(a.team.name.replace(/\s+/g, " ")).slice(
+    0,
+    200
+  );
+  const unknown =
+    a.unknown.length +
+    a.inaccessible.length +
+    a.row.inconsistent.length +
+    a.missing.filter((p) => !/^\d{17,20}$/.test(p.discordUserId)).length;
+  const heading = `**Game #${game.number} — ${label}**`;
+  const caveat = unknown
+    ? `\n${unknown} locked player(s) could not be verified or notified; ask an organiser.`
+    : "";
+  if (!ids.length)
+    return [
+      {
+        content:
+          heading +
+          "\n" +
+          (unknown
+            ? "No verified missing players."
+            : "No expected players missing from voice.") +
+          caveat,
+        allowedMentions: { parse: [] as [], users: [] as string[] },
+      },
+    ];
+  const messages = [];
+  for (let i = 0; i < ids.length; i += 60) {
+    const users = ids.slice(i, i + 60);
+    messages.push({
+      content:
+        heading +
+        `\nThe following players are missing from <#${a.voice.id}>:\n` +
+        users.map((id) => "<@" + id + ">").join(", ") +
+        (i === 0 ? caveat : ""),
+      allowedMentions: { parse: [] as [], users },
+    });
+  }
+  return messages;
+}
+
 export async function eventMissing(
   interaction: ChatInputCommandInteraction,
   db = prismaClient
@@ -302,34 +355,28 @@ export async function eventMissing(
   }
   if (!rosterLocked(game))
     throw new EventRequestError("Lock the roster with /event-game lock first.");
-  const live = await liveRoster(guild, game, ids, db);
-  const lines = [
-    `**Game #${game.number} — attendance**`,
-    "Manual attendance checks do not ping players.",
-  ];
+  // A manual reminder uses the locked roster, regardless of whether a
+  // starter withdrew a reaction. No live reaction lookup is needed.
+  const eligibility = await currentRosterEligibility(db, game);
+  const attendance: Awaited<ReturnType<typeof teamAttendance>>[] = [];
+  const warnings: string[] = [];
   for (const id of ids) {
     const team = resources.teamFor(game, id);
     try {
+      const eligible = eligibility.find((r) => r.teamId === id);
+      if (!eligible?.canRead) throw unavailable();
       const a = await teamAttendance(
         guild,
         game,
         id,
         resources,
-        live.find((r) => r.teamId === id)
+        rosterAvailability(game, id, eligible.eligible, null)
       );
-      const names = (players: typeof a.missing) =>
-        players
-          .map((p) =>
-            presentationText(p.minecraftUsername.replace(/\s+/g, " "))
-          )
-          .join(", ") || "None";
-      lines.push(
-        `**${presentationText(a.team.name)}** — ${a.present.length}/${a.row.expected.length} present · <#${a.voice.id}>\nMissing: ${names(a.missing)}\nWithdrawn: ${a.row.verified ? names(a.row.withdrawn) : "Unknown"}\nSubstitutes: ${a.row.verified ? names(a.row.substitutes) : "Unknown"}\nInconsistent identities: ${names(a.row.inconsistent)}\nVoice/member evidence unknown: ${names(a.unknown)}\nNot in server or missing team access: ${names(a.inaccessible)}`
-      );
+      attendance.push(a);
     } catch (error) {
       if (!(error instanceof EventRequestError)) throw error;
-      lines.push(`**${presentationText(team.name)}** — ${error.message}`);
+      warnings.push(`**${presentationText(team.name)}** — ${error.message}`);
     }
   }
-  return lines.join("\n\n");
+  return { game, attendance, warnings };
 }
