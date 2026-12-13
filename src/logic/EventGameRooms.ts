@@ -223,7 +223,7 @@ export async function syncEventGameRooms(
         !role ||
         delivery?.roleId !== role.id ||
         parseCheckpoint(team.resourceOperation).pending ||
-        !validRole(ctx, team, role, owned)
+        !validRole(ctx, team, role, owned, teams)
       )
         throw new EventRequestError(
           "A selected team's role is missing or unsafe. Sync event teams before creating rooms."

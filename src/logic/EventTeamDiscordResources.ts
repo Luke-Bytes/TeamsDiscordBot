@@ -153,6 +153,7 @@ export interface GuildResources {
   category: CategoryChannel | null;
   organiser: Role | null;
   gameRoomRoles: Map<string, Set<string>>;
+  gameRoomChannelIds: Set<string>;
 }
 
 export async function loadGuildResources(
@@ -211,6 +212,9 @@ export async function loadGuildResources(
         : null,
     organiser: roles.get(config.roles.organiserRole) || null,
     gameRoomRoles,
+    gameRoomChannelIds: new Set(
+      rooms.flatMap((room) => (room.channelId ? [room.channelId] : []))
+    ),
   };
 }
 

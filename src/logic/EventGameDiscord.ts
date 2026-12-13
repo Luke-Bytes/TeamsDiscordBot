@@ -188,7 +188,7 @@ async function validateChannels(
       !channel ||
       !role ||
       !validOrganiser(ctx, owned) ||
-      !validRole(ctx, team, role, owned) ||
+      !validRole(ctx, team, role, owned, teams) ||
       !validChannel(ctx, "text", channel, owned) ||
       channel.parentId !== ctx.category?.id ||
       !sameOverwrites(

@@ -17,6 +17,7 @@ async function withSyncFixture(run: (f: any) => Promise<void>) {
     eventSignup: db.eventSignup,
     eventGuildState: db.eventGuildState,
     eventTeam: db.eventTeam,
+    standaloneEvent: db.standaloneEvent,
     reconcile: eventService.reconcile,
   };
   const roles = ConfigManager.getConfig().roles;
@@ -67,6 +68,7 @@ async function withSyncFixture(run: (f: any) => Promise<void>) {
     missing: false,
     fail: false,
     onRole: undefined,
+    onFetch: undefined,
     userFetches: 0,
     sameTimestamp: false,
     change: (row: any, data: any) => {
@@ -103,6 +105,15 @@ async function withSyncFixture(run: (f: any) => Promise<void>) {
       }
       return row[key] === value;
     });
+  };
+  db.standaloneEvent = {
+    findFirst: async ({ where }: any) => {
+      const event = events[where.id];
+      return event &&
+        matches(event, { guildId: where.guildId, state: where.state })
+        ? { id: where.id }
+        : null;
+    },
   };
   db.eventSignup = {
     findFirst: async ({ where }: any) => {
@@ -156,6 +167,7 @@ async function withSyncFixture(run: (f: any) => Promise<void>) {
               assert(force, "member fetch must bypass stale membership cache");
               f.fetches.push([guildId, userId]);
               if (f.missing) throw { code: 10007 };
+              await f.onFetch?.(userId);
               const apply = async (operation: string) => {
                 f.operations.push([guildId, userId, operation]);
                 if (f.fail) throw new Error("Discord unavailable");
@@ -189,6 +201,7 @@ async function withSyncFixture(run: (f: any) => Promise<void>) {
     db.eventSignup = originals.eventSignup;
     db.eventGuildState = originals.eventGuildState;
     db.eventTeam = originals.eventTeam;
+    db.standaloneEvent = originals.standaloneEvent;
     eventService.reconcile = originals.reconcile;
     roles.eventParticipantRole = oldRole;
   }
@@ -215,6 +228,51 @@ test("event sync groups historical signups, respects current authority and guild
     f.change(f.rows[2], { roleSyncPending: true });
     await syncEventDiscord(f.client, "guild");
     assertEqual(f.operations[1][2], "remove", "finished event removes role");
+  });
+});
+
+test("participant reconciliation preserves roles and pending work when current authority is missing", async () => {
+  await withSyncFixture(async (f) => {
+    f.current = null;
+    await syncEventDiscord(f.client, "guild");
+    f.current = "next";
+    await syncEventDiscord(f.client, "guild");
+    assertEqual(
+      f.operations.length,
+      0,
+      "no role changes without a current signup"
+    );
+    assertEqual(f.fetches.length, 0, "no member lookup for unknown authority");
+    assert(
+      f.rows.slice(0, 3).every((row: any) => row.roleSyncPending),
+      "pending work survives both missing authority cases"
+    );
+    f.current = "current";
+    await syncEventDiscord(f.client, "guild");
+    assertEqual(f.operations[0][2], "add", "valid authority resumes sync");
+    assert(!f.rows[2].roleSyncPending, "confirmed work acknowledged");
+  });
+});
+
+test("participant cleanup requires fresh positive terminal authority", async () => {
+  await withSyncFixture(async (f) => {
+    f.events.current.state = "FINISHED";
+    f.current = "next";
+    f.onFetch = async () => {
+      f.current = null;
+    };
+    await syncEventDiscord(f.client, "guild");
+    assertEqual(f.operations.length, 0, "lost authority blocks removal");
+    assert(f.rows[2].roleSyncPending, "cleanup remains pending");
+    f.onFetch = undefined;
+    f.current = "next";
+    await syncEventDiscord(f.client, "guild");
+    assertEqual(
+      f.operations[0][2],
+      "remove",
+      "verified historical finish permits cleanup"
+    );
+    assert(!f.rows[2].roleSyncPending, "terminal work acknowledged");
   });
 });
 

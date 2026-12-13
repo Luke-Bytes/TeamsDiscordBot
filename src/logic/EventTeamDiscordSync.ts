@@ -18,6 +18,7 @@ import {
   reservedResource,
   resourceFields,
   resourceName,
+  safeRole,
   sameOverwrites,
   teamResources,
   type CreateTeamResource,
@@ -256,6 +257,7 @@ export class EventTeamDiscordSync {
     team: DiscordTeam,
     resource: TeamResource,
     owned: Map<string, number>,
+    teams: DiscordTeam[],
     failures: EventTeamSyncFailure[]
   ) {
     if (
@@ -278,7 +280,7 @@ export class EventTeamDiscordSync {
     }
     if (resource !== "role") {
       const role = team.discordRoleId && ctx.roles.get(team.discordRoleId);
-      if (!role || !validRole(ctx, team, role, owned)) {
+      if (!role || !validRole(ctx, team, role, owned, teams)) {
         failures.push(
           failure(
             "UNSAFE_ROLE",
@@ -357,20 +359,50 @@ export class EventTeamDiscordSync {
       const id = team[resourceFields[resource]];
       if (!id) continue;
       try {
-        if (!safeOwnership(id, owned))
-          throw new Error("Conflicting or reserved resource ownership.");
-        await this.resourceExists(ctx, resource, id);
+        // Cleanup is an explicit terminal lifecycle operation, not drift repair.
+        // Recheck exact ownership and terminal state before each destructive call.
+        const fresh = await this.state.list(ctx.guild.id);
+        const latest = fresh.find((entry) => entry.id === team.id);
+        if (
+          !latest ||
+          latest[resourceFields[resource]] !== id ||
+          desiredTeam(latest, undefined) !== "cleanup" ||
+          !safeOwnership(id, ownedIds(fresh)) ||
+          !safeOwnership(id, owned)
+        )
+          throw new Error("Cleanup authority or ownership changed.");
         if (resource === "role") {
-          const role = ctx.roles.get(id);
+          const role = (await this.refreshResource(ctx, resource, id))
+            ? ctx.roles.get(id)
+            : undefined;
           if (role) {
+            if (!safeRole(ctx, role))
+              throw new Error("Cannot delete an unsafe owned role.");
+            // Deleting a role removes it from every member and every channel.
+            // Preserve it if it has been repurposed outside its own team rooms.
+            const channels = await ctx.guild.channels.fetch();
             if (
-              role.guild.id !== ctx.guild.id ||
-              role.id === ctx.guild.id ||
-              role.managed ||
-              !ctx.bot.permissions.has(P.ManageRoles) ||
-              ctx.bot.roles.highest.comparePositionTo(role) <= 0
-            )
-              throw new Error("Cannot delete owned role.");
+              [...channels.values()].some(
+                (channel) =>
+                  channel &&
+                  channel.id !== latest.discordTextChannelId &&
+                  channel.id !== latest.discordVoiceChannelId &&
+                  "permissionOverwrites" in channel &&
+                  channel.permissionOverwrites.cache.has(id)
+              )
+            ) {
+              failures.push(
+                failure(
+                  "ROLE_CLEANUP_HELD",
+                  "Team role is still used by another channel. Review its use before removing the role.",
+                  latest,
+                  "role",
+                  undefined,
+                  false
+                )
+              );
+              continue;
+            }
             try {
               await role.delete(`Event team cleanup: ${team.id}`);
             } catch (error) {
@@ -379,7 +411,9 @@ export class EventTeamDiscordSync {
           }
           ctx.roles.delete(id);
         } else {
-          const channel = ctx.channels.get(id);
+          const channel = (await this.refreshResource(ctx, resource, id))
+            ? ctx.channels.get(id)
+            : undefined;
           if (channel) {
             if (!validChannel(ctx, resource, channel, owned))
               throw new Error("Cannot delete non-team channel.");
@@ -410,7 +444,8 @@ export class EventTeamDiscordSync {
     ctx: GuildResources,
     team: DiscordTeam,
     resource: TeamResource,
-    owned: Map<string, number>
+    owned: Map<string, number>,
+    teams: DiscordTeam[]
   ) {
     const id = team[resourceFields[resource]];
     if (!id || !safeOwnership(id, owned))
@@ -419,7 +454,7 @@ export class EventTeamDiscordSync {
     const renamed = previous !== undefined && previous !== team.name;
     if (resource === "role") {
       const role = ctx.roles.get(id);
-      if (!role || !validRole(ctx, team, role, owned))
+      if (!role || !validRole(ctx, team, role, owned, teams))
         throw new Error("Owned role is not safe to assign.");
       if (renamed)
         await role.setName(
@@ -474,6 +509,7 @@ export class EventTeamDiscordSync {
     initial: DiscordTeam,
     currentEventId: string | null | undefined,
     owned: Map<string, number>,
+    teams: DiscordTeam[],
     canCreate: boolean,
     failures: EventTeamSyncFailure[]
   ): Promise<EventTeamResourceReadiness> {
@@ -551,7 +587,14 @@ export class EventTeamDiscordSync {
           )
             continue;
           if (
-            !(await this.createResource(ctx, team, resource, owned, failures))
+            !(await this.createResource(
+              ctx,
+              team,
+              resource,
+              owned,
+              teams,
+              failures
+            ))
           )
             continue;
           await reload();
@@ -571,7 +614,7 @@ export class EventTeamDiscordSync {
         )
           continue;
         try {
-          await this.ensureKnown(ctx, team, resource, owned);
+          await this.ensureKnown(ctx, team, resource, owned, teams);
           if (resource === "role") {
             result.roleReady = true;
             result.roleId = team.discordRoleId!;
@@ -742,6 +785,7 @@ export class EventTeamDiscordSync {
           team,
           current,
           owned,
+          initial,
           live.some((entry) => entry.id === team.id) &&
             !globalFailures.length &&
             !teamIssues.length,

@@ -58,8 +58,19 @@ export async function syncEventTeamMemberships(
     rows.push(row);
     byMember.set(row.discordUserId, rows);
   }
-  // Also catch observed manual role drift without a full guild member fetch.
+  // Membership reconciliation is additive: only queued work and positive
+  // roster evidence may select members. Existing role holders are not a
+  // source of work or revocation authority.
   const current = await state.current(guildId);
+  if (!current && pending.length && roleIds.size) {
+    failures.push(
+      failure(
+        "MEMBERSHIP_AUTHORITY_UNKNOWN",
+        "No current event could be verified. Existing roles and pending work were preserved."
+      )
+    );
+    return pending.length;
+  }
   const expected = current
     ? await db.eventTeamMembership.findMany({
         where: {
@@ -80,27 +91,18 @@ export async function syncEventTeamMemberships(
     : [];
   const expectedByUser = new Map(
     expected
-      .filter(
-        (row) =>
-          !row.team.deletedAt &&
-          row.team.discordRoleId &&
-          ready.has(row.team.discordRoleId)
-      )
+      .filter((row) => !row.team.deletedAt && row.team.discordRoleId)
       .map((row) => [row.signup.discordUserId, row.team.discordRoleId!])
   );
-  for (const roleId of roleIds) {
-    const role = ctx.roles.get(roleId)!;
-    for (const id of role.members.keys()) {
-      if (expectedByUser.get(id) !== roleId && !byMember.has(id))
-        byMember.set(id, []);
-    }
-  }
   for (const [id, roleId] of expectedByUser) {
     const cached = ctx.guild.members.cache.get(id);
     if (
       !byMember.has(id) &&
       (verifyFullRoster ||
-        (cached && !cached.partial && !cached.roles.cache.has(roleId)))
+        (ready.has(roleId) &&
+          cached &&
+          !cached.partial &&
+          !cached.roles.cache.has(roleId)))
     )
       byMember.set(id, []);
   }
@@ -114,6 +116,8 @@ export async function syncEventTeamMemberships(
       // Read authority after capturing versions and after the member fetch.
       const readMembership = async () => {
         const eventId = await state.current(guildId);
+        if (eventId !== current)
+          throw new Error("Current event changed during reconciliation.");
         return eventId
           ? await db.eventTeamMembership.findFirst({
               where: {
@@ -144,19 +148,20 @@ export async function syncEventTeamMemberships(
         ready.has(desiredRole) &&
         roleIds.has(desiredRole);
       if (member) {
-        // Incident containment: a role ID and missing desired membership do
-        // not prove that the bot owns the member's existing assignment.
-        // Suspend all membership revocations until ownership is established.
-        // Keep pending tokens and do not grant a conflicting second team role.
+        // A failed readiness check is not a membership change. In particular,
+        // a correctly assigned role remains correct even if its channels fail.
+        if (membership && !membership.team.deletedAt && !desiredReady)
+          throw new Error("Desired team resources not ready.");
+        // Only report conflicts for members selected by the roster or queue.
+        // Never remove existing roles or grant a conflicting second team role.
         const revocationRequired = [...roleIds].some(
-          (id) =>
-            member.roles.cache.has(id) && (id !== desiredRole || !desiredReady)
+          (id) => member.roles.cache.has(id) && id !== desiredRole
         );
         if (revocationRequired) {
           failures.push(
             failure(
               "MEMBERSHIP_REVOCATION_HELD",
-              "Automatic team role removal is suspended. Review existing access manually.",
+              "Existing team access conflicts with the saved assignment. Review the member's roles manually.",
               undefined,
               undefined,
               undefined,
@@ -177,8 +182,6 @@ export async function syncEventTeamMemberships(
             "Reconcile standalone event team access"
           );
         }
-        if (membership && !membership.team.deletedAt && !desiredReady)
-          throw new Error("Desired team resources not ready.");
       }
       if (rows.length)
         await db.eventSignup.updateMany({

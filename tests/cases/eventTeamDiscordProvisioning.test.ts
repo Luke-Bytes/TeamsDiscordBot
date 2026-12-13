@@ -74,6 +74,7 @@ function databaseFixture(guildId: string) {
     signups,
     memberships,
     failRecord: false,
+    currentEventId: event.id,
     confirm: () => {
       event.teamsConfirmedAt = new Date();
       event.draft = event.draft ? { status: "COMPLETED" } : null;
@@ -141,7 +142,9 @@ function databaseFixture(guildId: string) {
     },
     eventGuildState: {
       findUnique: async ({ where }: any) =>
-        where.guildId === guildId ? { currentEventId: event.id } : null,
+        where.guildId === guildId
+          ? { currentEventId: fixture.currentEventId }
+          : null,
     },
     eventGame: { findMany: async () => [] },
     eventTeam: {
@@ -775,25 +778,125 @@ test("event team reconciliation preserves manual roles and restored roles across
     );
     const roleId = d.teams[0].discordRoleId;
     f.addMember("manual", [roleId, "unrelated"]);
+    for (let i = 0; i < 100; i++) f.addMember("manual-" + i, [roleId]);
+    Object.defineProperty(f.roleMap.get(roleId), "members", {
+      get: () => {
+        throw new Error("Reconciliation must not enumerate role holders");
+      },
+    });
     d.event.teamsConfirmedAt = null;
     const before = f.operations.length;
     for (let pass = 0; pass < 2; pass++) {
-      const result = await sync.sync(f.client, f.guildId, "event");
+      const result = await sync.sync(f.client, f.guildId, "event", true);
       assert(
-        !result.complete &&
-          result.failures.some(
-            (issue) => issue.code === "MEMBERSHIP_REVOCATION_HELD"
-          ),
-        "incomplete authority must report held revocations"
+        result.complete &&
+          !result.databaseConfirmed &&
+          result.failures.length === 0,
+        "unconfirmed roster is not a reason to revoke roles"
       );
       assert(hasRole(f, "manual", roleId), "manual role preserved");
       assert(hasRole(f, "a", roleId), "existing assigned role preserved");
     }
+    d.confirm();
+    const savedMemberships = d.memberships.splice(0);
+    d.signups.forEach((signup: { teamRoleSyncToken: string | null }) => {
+      signup.teamRoleSyncToken = null;
+    });
+    const empty = await sync.sync(f.client, f.guildId, "event", true);
+    assert(empty.complete, "an empty confirmed roster never sweeps roles");
+    d.memberships.push(...savedMemberships);
+    d.confirm();
+    d.currentEventId = null;
+    const unknown = await sync.sync(f.client, f.guildId);
+    assert(
+      !unknown.complete &&
+        unknown.failures.some(
+          (issue) => issue.code === "MEMBERSHIP_AUTHORITY_UNKNOWN"
+        ) &&
+        !!d.signups[0].teamRoleSyncToken,
+      "missing authority preserves pending work"
+    );
+    d.currentEventId = "event";
+    f.roleMap.get(roleId).permissions.add(P.Administrator);
+    const blocked = await sync.sync(f.client, f.guildId, "event", true);
+    assert(
+      !blocked.complete &&
+        blocked.failures.some((issue) => issue.code === "MEMBERSHIP_PENDING") &&
+        !blocked.failures.some(
+          (issue) => issue.code === "MEMBERSHIP_REVOCATION_HELD"
+        ),
+      "failed readiness is not classified as a role conflict"
+    );
     assert(
       !f.operations
         .slice(before)
         .some((change: string) => change.startsWith("remove:")),
       "no member-role deletion across retries"
+    );
+    for (let i = 0; i < 100; i++)
+      assert(hasRole(f, "manual-" + i, roleId), "manual holder preserved");
+  });
+});
+
+test("manual allied text and voice channels permit safe roster restoration without being adopted", async () => {
+  await withFixture(async (f, d, sync) => {
+    d.confirm();
+    assert(
+      (await sync.sync(f.client, f.guildId, "event")).complete,
+      "initial provisioning"
+    );
+    const [alpha, beta] = d.teams;
+    const roles = [alpha.discordRoleId, beta.discordRoleId];
+    const grants = roles.map((id) => ({
+      id,
+      type: OverwriteType.Role,
+      allow: P.ViewChannel | P.SendMessages | P.Connect | P.Speak,
+      deny: 0n,
+    }));
+    const text = f.addChannel(
+      "manual-allied-text",
+      ChannelType.GuildText,
+      null,
+      "alpha-beta",
+      grants
+    );
+    const voice = f.addChannel(
+      "manual-allied-voice",
+      ChannelType.GuildVoice,
+      null,
+      "alpha + beta",
+      grants
+    );
+    f.memberMap.get("a").roles.cache.delete(roles[0]);
+    f.memberMap.get("b").roles.cache.delete(roles[1]);
+    const before = f.operations.length;
+    assert(
+      (await sync.sync(f.client, f.guildId, "event", true)).complete,
+      "ordinary shared channel grants do not block restoration"
+    );
+    assert(hasRole(f, "a", roles[0]), "first team restored");
+    assert(hasRole(f, "b", roles[1]), "second team restored");
+    assertEqual(
+      f.operations.slice(before).sort().join(","),
+      [`add:a:${roles[0]}`, `add:b:${roles[1]}`].sort().join(","),
+      "only missing member roles changed"
+    );
+    assertEqual(
+      text.permissionOverwrites.cache.size,
+      2,
+      "manual text preserved"
+    );
+    assertEqual(
+      voice.permissionOverwrites.cache.size,
+      2,
+      "manual voice preserved"
+    );
+    voice.permissionOverwrites.cache.get(roles[0]).allow.add(P.ManageChannels);
+    f.memberMap.get("a").roles.cache.delete(roles[0]);
+    const unsafe = await sync.sync(f.client, f.guildId, "event", true);
+    assert(
+      !unsafe.complete && !hasRole(f, "a", roles[0]),
+      "privileged shared-channel grant remains blocked"
     );
   });
 });
@@ -860,6 +963,40 @@ test("event team membership token changed during Discord request remains pending
         d.signups[0].teamRoleSyncToken === "new-withdrawal",
       "next pass holds revocation and preserves the newer token"
     );
+  });
+});
+
+test("terminal cleanup preserves roles still used by other channels or carrying elevated permissions", async () => {
+  await withFixture(async (f, d, sync) => {
+    d.confirm();
+    await sync.sync(f.client, f.guildId, "event");
+    const [alpha, beta] = d.teams;
+    const roleId = alpha.discordRoleId;
+    const elevated = f.roleMap.get(beta.discordRoleId);
+    elevated.permissions.add(P.Administrator);
+    const shared = f.addChannel(
+      "manual-room",
+      ChannelType.GuildText,
+      null,
+      "manual-room",
+      [{ id: roleId, type: OverwriteType.Role, allow: P.ViewChannel, deny: 0n }]
+    );
+    d.finish();
+    const held = await sync.sync(f.client, f.guildId, "event");
+    assert(
+      !held.complete &&
+        held.failures.some((issue) => issue.code === "ROLE_CLEANUP_HELD"),
+      "explicit finish still holds a repurposed role"
+    );
+    assert(hasRole(f, "a", roleId), "shared role and member access preserved");
+    assert(hasRole(f, "b", elevated.id), "elevated role preserved");
+    assert(f.channelMap.has(shared.id), "manual room preserved");
+    shared.permissionOverwrites.cache.delete(roleId);
+    elevated.permissions.remove(P.Administrator);
+    const settled = await sync.sync(f.client, f.guildId, "event");
+    assert(settled.complete, "safe explicit cleanup can resume");
+    assert(!f.roleMap.has(roleId), "owned role removed after review");
+    assert(!f.roleMap.has(elevated.id), "safe owned role removed");
   });
 });
 

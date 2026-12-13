@@ -263,7 +263,8 @@ test("event game side rooms are private, persisted, retryable and cleaned up wit
         ctx,
         rows[0] as any,
         discord.roleMap.get("role-id0"),
-        ownedIds(rows as any)
+        ownedIds(rows as any),
+        rows as any
       ),
       "Verified room access does not break team role preflight"
     );

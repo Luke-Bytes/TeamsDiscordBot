@@ -389,10 +389,21 @@ test("four-team command and captain workflow persists picks provisions Discord t
     const signup = signups.find((s) => s.id === member.signupId)!;
     const cache = f.memberMap.get(signup.discordUserId).roles.cache;
     check(
+      cache.has(source.discordRoleId) &&
+        !cache.has(dest.discordRoleId) &&
+        cache.has("unrelated") &&
+        !!(await db.eventSignup.findUniqueOrThrow({ where: { id: signup.id } }))
+          .teamRoleSyncToken,
+      "Transfer saves membership but holds conflicting access without revocation"
+    );
+    // The organiser removes the previous role outside additive reconciliation.
+    cache.delete(source.discordRoleId);
+    await command("team", "sync");
+    check(
       !cache.has(source.discordRoleId) &&
         cache.has(dest.discordRoleId) &&
         cache.has("unrelated"),
-      "Transfer reconciles role access safely"
+      "Explicit sync restores the new assignment after manual revocation"
     );
     await command(null, "roster");
     await command(null, "view");

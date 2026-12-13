@@ -53,6 +53,7 @@ export async function syncEventDiscord(client: Client, guildId?: string) {
           discordUserId: true,
           updatedAt: true,
           roleSyncToken: true,
+          event: { select: { state: true } },
         },
       });
       const byMember = new Map<string, typeof pending>();
@@ -66,30 +67,76 @@ export async function syncEventDiscord(client: Client, guildId?: string) {
         const guild = await client.guilds.fetch(id);
         for (const [userId, rows] of byMember) {
           try {
-            // Read authority after capturing pending versions, and again for
-            // each distinct member. Never use a historical signup's status.
-            const state = await prismaClient.eventGuildState.findUnique({
-              where: { guildId: id },
-              select: { currentEventId: true },
-            });
-            const confirmed = state?.currentEventId
-              ? await prismaClient.eventSignup.findUnique({
-                  where: {
-                    eventId_discordUserId: {
-                      eventId: state.currentEventId,
-                      discordUserId: userId,
-                    },
-                  },
-                  select: {
-                    status: true,
-                    event: { select: { guildId: true, state: true } },
-                  },
-                })
-              : null;
-            const desired =
-              confirmed?.status === "CONFIRMED" &&
-              confirmed.event.guildId === id &&
-              confirmed.event.state !== "FINISHED";
+            // Resolve positive authority, not the complement of the roster.
+            // A historical finish is a separate, explicit cleanup basis.
+            const readAuthority = async () => {
+              const state = await prismaClient.eventGuildState.findUnique({
+                where: { guildId: id },
+                select: { currentEventId: true },
+              });
+              const eventId = state?.currentEventId;
+              if (!eventId) throw new Error("Current event unavailable.");
+              const signup = await prismaClient.eventSignup.findUnique({
+                where: {
+                  eventId_discordUserId: { eventId, discordUserId: userId },
+                },
+                select: {
+                  status: true,
+                  event: { select: { guildId: true, state: true } },
+                },
+              });
+              if (signup) {
+                if (
+                  signup.event.guildId !== id ||
+                  !["OPEN", "CLOSED", "FINISHED"].includes(
+                    signup.event.state
+                  ) ||
+                  !["CONFIRMED", "RESERVE", "WITHDRAWN"].includes(signup.status)
+                )
+                  throw new Error("Invalid participant role authority.");
+                return {
+                  eventId,
+                  desired:
+                    signup.status === "CONFIRMED" &&
+                    signup.event.state !== "FINISHED",
+                  basis: signup.event.state + ":" + signup.status,
+                };
+              }
+              // A replacement event can have no signup for a former member.
+              // Require a real current event and an exact queued terminal row;
+              // an empty or inconsistent roster alone cannot authorize removal.
+              if (rows.some((row) => row.event.state !== "FINISHED"))
+                throw new Error("Current signup unavailable.");
+              const current = await prismaClient.standaloneEvent.findFirst({
+                where: {
+                  id: eventId,
+                  guildId: id,
+                  state: { in: ["OPEN", "CLOSED", "FINISHED"] },
+                },
+                select: { id: true },
+              });
+              const finished = await prismaClient.eventSignup.findFirst({
+                where: {
+                  discordUserId: userId,
+                  event: { guildId: id, state: "FINISHED" },
+                  roleSyncPending: true,
+                  OR: rows.map(({ id, updatedAt, roleSyncToken }) => ({
+                    id,
+                    ...pendingVersion(roleSyncToken, updatedAt),
+                  })),
+                },
+                orderBy: { id: "asc" },
+                select: { id: true },
+              });
+              if (!current || !finished)
+                throw new Error("Historical cleanup authority unavailable.");
+              return {
+                eventId,
+                desired: false,
+                basis: "finished:" + finished.id,
+              };
+            };
+            const authority = await readAuthority();
             const member = await guild.members
               .fetch({ user: userId, force: true })
               .catch((error: unknown) => {
@@ -98,8 +145,17 @@ export async function syncEventDiscord(client: Client, guildId?: string) {
               });
             if (member) {
               // Do not infer success from a potentially stale role cache.
-              if (desired) await member.roles.add(roleId);
-              else await member.roles.remove(roleId);
+              if (authority.desired) await member.roles.add(roleId);
+              else {
+                const latest = await readAuthority();
+                if (
+                  latest.desired ||
+                  latest.eventId !== authority.eventId ||
+                  latest.basis !== authority.basis
+                )
+                  throw new Error("Participant role authority changed.");
+                await member.roles.remove(roleId);
+              }
             }
             // Unknown Member is safe to acknowledge: joining again queues
             // restoration. A concurrent change queues a newer version which
