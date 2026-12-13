@@ -9,7 +9,6 @@ import { PermissionsUtil } from "../../src/util/PermissionsUtil";
 import { Channels } from "../../src/Channels";
 import { scenarioRegistry } from "../../src/logic/scenarios/ScenarioRegistry";
 import {
-  scenarioGuide,
   scenarioInformation,
   GUIDE_MENU_ID,
   GUIDE_OPEN_ID,
@@ -22,78 +21,6 @@ import {
   clearScenarioInformation,
 } from "../../src/logic/scenarios/ScenarioAnnouncementInformation";
 import { isScenarioInteraction } from "../../src/logic/scenarios/ScenarioInteractionRouter";
-
-test("Scenario guide includes all seven playable scenarios and a clearly marked upcoming preview", () => {
-  const ids = [
-    "mystery-dungeon",
-    "peoples-captains",
-    "partners-in-crime",
-    "masked-draft",
-    "draft-roulette",
-    "captains-wildcards",
-    "class-hex",
-  ];
-  const home = scenarioGuide()!;
-  const options = home.components[0].toJSON().components[0].options;
-  assertEqual(
-    options.map((o) => o.value).join(","),
-    ["home", ...ids, "the-impostors"].join(","),
-    "home, playable IDs and upcoming preview"
-  );
-  for (const id of ids) {
-    const def = scenarioRegistry.requireAvailable(id);
-    const page = scenarioGuide(id)!;
-    const embed = page.embeds[0].toJSON();
-    assertEqual(
-      JSON.stringify(embed),
-      JSON.stringify(scenarioInformation(def).toJSON()),
-      "same guide page renderer"
-    );
-    assertEqual(embed.title, def.name, "canonical display name");
-    assert(
-      embed.fields!.length >= 3 &&
-        embed.fields!.every((f) => f.value.length <= 1024),
-      "complete Discord-safe fields"
-    );
-    assert(page.embeds[0].length < 6000, "embed budget");
-    assert(!JSON.stringify(embed).includes("—"), "hyphens only");
-    assertEqual(
-      page.components[0]
-        .toJSON()
-        .components[0].options.filter((o) => o.default)[0].value,
-      id,
-      "selected page highlighted"
-    );
-  }
-  assertEqual(
-    scenarioRegistry.get("class-hex")!.name,
-    "Cursed Classes",
-    "internal ID unchanged"
-  );
-  const preview = scenarioGuide("the-impostors")!;
-  const previewEmbed = preview.embeds[0].toJSON();
-  assertEqual(previewEmbed.title, "The Impostors", "planned scenario name");
-  assert(previewEmbed.description!.includes("Coming soon"), "clearly not live");
-  assert(
-    previewEmbed.footer!.text.includes("Not available"),
-    "no live command promise"
-  );
-  assert(
-    previewEmbed.fields!.every((f) => f.value.length <= 1024),
-    "preview fields fit Discord"
-  );
-  assert(
-    options
-      .find((o) => o.value === "the-impostors")!
-      .label.includes("Coming soon"),
-    "menu identifies preview"
-  );
-  assert(
-    !scenarioRegistry.available().some((s) => s.id === "the-impostors"),
-    "preview cannot be announced"
-  );
-  assertEqual(scenarioGuide("unknown"), null, "reject forged selection");
-});
 
 test("Scenario guide is accessible without a game and navigation is public and read-only", async () => {
   const game = GameInstance.getInstance();

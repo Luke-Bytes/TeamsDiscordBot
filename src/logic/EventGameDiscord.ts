@@ -35,6 +35,7 @@ import { escapeText } from "../util/Utils";
 import { announcementEmbed } from "../util/AnnouncementEmbed";
 import { prismaClient } from "../database/prismaClient";
 import { gameRooms } from "./EventGameRoomState";
+import { rosterLocked, verifiedRosterTeam } from "./EventGameRosterState";
 
 export const CHECK = "✅";
 const legacyMarker = (g: EventGame, d: EventGameDelivery) =>
@@ -80,7 +81,12 @@ export function gameAnnouncement(
   const registration = {
     OPEN: `React with ${CHECK} to register. Remove your reaction if you can no longer play.`,
     CLOSING: "Registration is closing.",
-    CLOSED: "Registration is closed.",
+    CLOSED:
+      rosterLocked(g) && g.status === "SCHEDULED"
+        ? verifiedRosterTeam(g, d.teamId)
+          ? "**Rosters locked — substitutes open**\nReact with ✅ to volunteer as a substitute. Missing verified starters on selected teams may be reminded about 10 minutes before the game."
+          : "**Roster lock incomplete**\nYour team’s registration could not be verified. Contact an organiser."
+        : "Registration is closed.",
     CANCELLED: "Registration has been cancelled.",
   }[g.availabilityStatus];
   const settings = escapeText(g.settings);

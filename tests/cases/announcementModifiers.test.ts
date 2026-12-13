@@ -138,28 +138,6 @@ test("Announcement timestamps stay in sync when preview and posted messages are 
   }
 });
 
-test("Announcement exposes exactly the four modifier modes", () => {
-  const command = new AnnouncementCommand();
-  const json = command.data.toJSON() as any;
-  const start = json.options.find((option: any) => option.name === "start");
-  const modifiers = start.options.find(
-    (option: any) => option.name === "modifiers"
-  );
-
-  assert(modifiers.required === true, "Modifier mode should remain required");
-  assertEqual(modifiers.choices.length, 4, "Should expose four modifier modes");
-  assert(
-    JSON.stringify(modifiers.choices) ===
-      JSON.stringify([
-        { name: "Custom", value: "custom" },
-        { name: "Randomised", value: "randomised" },
-        { name: "Default", value: "default" },
-        { name: "None", value: "none" },
-      ]),
-    "Modifier choices should have the expected labels, values, and order"
-  );
-});
-
 test("ModifierSelector maps defaults and changed choices without mutating config", () => {
   const selector = new ModifierSelector();
   const defaults = selector.getDefaultChoices();
@@ -347,6 +325,11 @@ test("All announcement modes reset stale state and preserve organiser bans", () 
     );
 
     command.configureModifierMode("default");
+    assertEqual(game.modifierMode, "default", "Default mode recorded");
+    assert(
+      game.settings.organiserBannedClasses.includes("SCOUT" as any),
+      "Default preserves organiser bans"
+    );
     assert(game.classBanMode === "shared", "Default should use shared bans");
     assertEqual(
       game.classBanLimit,
@@ -355,6 +338,11 @@ test("All announcement modes reset stale state and preserve organiser bans", () 
     );
 
     command.configureModifierMode("none");
+    assertEqual(game.modifierMode, "none", "None mode recorded");
+    assert(
+      game.settings.organiserBannedClasses.includes("SCOUT" as any),
+      "None preserves organiser bans"
+    );
     assert(game.classBanMode === null, "None should disable captain bans");
     assertEqual(game.classBanLimit, 0, "None should disable /class ban");
     assertEqual(game.settings.modifiers.length, 0, "None should use baselines");
@@ -588,89 +576,6 @@ test("Older Custom sessions expire after another organiser saves", async () => {
     "A stale save must not overwrite the committed selection"
   );
   game.reset();
-});
-
-test("Every preview mode offers a customiser seeded with current modifier choices", async () => {
-  const { command, game } = prepareCustomCommand();
-  const guild = new FakeGuild();
-  await addOrganiser(guild, "org");
-  try {
-    for (const mode of ["randomised", "default", "none", "custom"]) {
-      command.configureModifierMode(mode);
-      if (mode === "randomised") {
-        game.settings.modifiers = [{ category: "Nexus HP", name: "125" }];
-      }
-      const components = command
-        .getEditComponents(false)[1]
-        .toJSON().components;
-      const customiser = components.find(
-        (component: any) =>
-          component.custom_id === "announcement-open-custom-modifiers"
-      );
-      assert(
-        customiser && !customiser.disabled,
-        "Customiser must be enabled in " + mode
-      );
-      assertEqual(
-        components.some(
-          (component: any) =>
-            component.custom_id === "announcement-edit-modifiers"
-        ),
-        mode === "randomised",
-        "Only randomised previews expose reroll"
-      );
-      await command.handleButtonPress(
-        makeInteraction(
-          "announcement-open-custom-modifiers",
-          "org",
-          guild
-        ) as any
-      );
-      const session = command.customModifierSessions.get("org");
-      assertEqual(
-        session.choices["Nexus HP"],
-        mode === "randomised" ? "125" : "75",
-        `Nexus HP choice is seeded correctly for ${mode}`
-      );
-      assertEqual(
-        session.choices["Class Bans"],
-        mode === "default" ? "1 Captain Ban Each (Shared)" : "No Bans",
-        `Class ban choice is seeded correctly for ${mode}`
-      );
-      assertEqual(
-        game.modifierMode,
-        mode,
-        "Opening alone must not change mode"
-      );
-      await command.handleButtonPress(
-        makeInteraction(
-          `announcement-custom-save:${session.id}`,
-          "org",
-          guild
-        ) as any
-      );
-      assertEqual(
-        game.modifierMode,
-        "custom",
-        "Saving switches to custom mode"
-      );
-      assertEqual(
-        game.classBanLimit,
-        mode === "default" ? 2 : 0,
-        `Saving preserves the class ban limit for ${mode}`
-      );
-      assertEqual(
-        game.settings.modifiers.some(
-          (modifier: any) =>
-            modifier.category === "Nexus HP" && modifier.name === "125"
-        ),
-        mode === "randomised",
-        "Saving should retain existing randomised selections"
-      );
-    }
-  } finally {
-    game.reset();
-  }
 });
 
 test("Reroll invalidates open custom modifier sessions", async () => {

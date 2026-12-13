@@ -6,6 +6,9 @@ import {
 import { Command } from "./CommandInterface.js";
 import { checkMissingPlayersInVC } from "../util/Utils";
 import { PermissionsUtil } from "../util/PermissionsUtil";
+import { eventMissing } from "../logic/EventGameAttendance";
+import { eventRequestMessage } from "../logic/EventRequestError";
+import { summaryEmbeds } from "../util/DiscordPresentation";
 
 export default class MissingCommand implements Command {
   data = new SlashCommandBuilder()
@@ -22,6 +25,9 @@ export default class MissingCommand implements Command {
           { name: "RED", value: "RED" },
           { name: "BLUE", value: "BLUE" }
         )
+    )
+    .addIntegerOption((option) =>
+      option.setName("game").setDescription("Event game number").setMinValue(1)
     );
 
   name = "missing";
@@ -33,11 +39,28 @@ export default class MissingCommand implements Command {
       !PermissionsUtil.isChannel(interaction, "redTeamChat") &&
       !PermissionsUtil.isChannel(interaction, "blueTeamChat")
     ) {
-      await interaction.reply({
-        content:
-          "This command can only be used in the red or blue team channels.",
-        flags: MessageFlags.Ephemeral,
-      });
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+      try {
+        const pages = summaryEmbeds(
+          "Event game attendance",
+          await eventMissing(interaction)
+        );
+        await interaction.editReply({
+          embeds: [pages[0]],
+          allowedMentions: { parse: [] },
+        });
+        for (const embed of pages.slice(1))
+          await interaction.followUp({
+            embeds: [embed],
+            flags: MessageFlags.Ephemeral,
+            allowedMentions: { parse: [] },
+          });
+      } catch (error) {
+        await interaction.editReply({
+          content: eventRequestMessage(error),
+          allowedMentions: { parse: [] },
+        });
+      }
       return;
     }
 

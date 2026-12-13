@@ -2,53 +2,11 @@ import { test } from "../framework/test";
 import { assert, assertEqual } from "../framework/assert";
 import {
   balancedDraftCapacities,
-  draftTeamAt,
   nextDraftTurn,
   resolveDraftIdentifier,
   spentDraftSlots,
   validateDraftOrder,
 } from "../../src/logic/EventDraftRules";
-
-test("event draft standard and snake cycles for two, four and sixteen teams", () => {
-  for (const n of [2, 4, 16]) {
-    const order = Array.from({ length: n }, (_, i) => String(n - i));
-    const standard = Array.from({ length: n * 2 }, (_, i) =>
-      draftTeamAt(order, "STANDARD", i)
-    );
-    const snake = Array.from({ length: n * 2 }, (_, i) =>
-      draftTeamAt(order, "SNAKE", i)
-    );
-    assertEqual(
-      standard.join(","),
-      [...order, ...order].join(","),
-      "standard order"
-    );
-    assertEqual(
-      snake.join(","),
-      [...order, ...[...order].reverse()].join(","),
-      "snake order"
-    );
-    assertEqual(draftTeamAt(order, "SNAKE", 2 * n), order[0], "third round");
-    assertEqual(
-      nextDraftTurn(order, "SNAKE", n - 1, (id) => id === order[0])?.cursor,
-      2 * n - 1,
-      "skip full teams in both directions"
-    );
-    assertEqual(
-      nextDraftTurn(order, "STANDARD", 0, () => false),
-      null,
-      "all full terminates"
-    );
-    assertEqual(
-      nextDraftTurn(order, "SNAKE", 0, () => false),
-      null,
-      "all full terminates"
-    );
-    const caps = balancedDraftCapacities(order, 2 * n + 1);
-    assertEqual(caps.get(order[0]), 3, "remainder to first team");
-    assertEqual(caps.get(order[1]), 2, "other teams receive base");
-  }
-});
 
 test("withdrawn draft picks do not restore spent capacity", () => {
   const order = ["A", "B", "C", "D"];

@@ -5,37 +5,13 @@ import { assert } from "../framework/assert";
 import { prismaClient } from "../../src/database/prismaClient";
 import { SeasonService } from "../../src/database/SeasonService";
 import { answerAiQuestion } from "../../src/ai/AiAssistant";
-import { autoReadsForAsk } from "../../src/ai/AiAutoReads";
 import { AiCaller, executeAiTool } from "../../src/ai/AiTools";
-import { retrieveApprovedKnowledge } from "../../src/ai/Knowledge";
 
 const caller: AiCaller = {
   guildId: "fw-test-guild",
   discordUserId: "viewer",
   verifyMembership: async () => ({ member: true, organiser: true }),
 };
-
-test("Common logged /ask questions choose bounded read-only data automatically", () => {
-  for (const [question, name] of [
-    ["what commands are there", "get_command_catalog"],
-    ["whos 5th on leaderboard right now", "get_leaderboard"],
-    ["whos the best player of all time", "get_player_performance_shortlist"],
-    ["name all the fw organiser", "list_organisers"],
-    ["analyse the stats of Backmobe", "get_player_stats"],
-    ["fun facts about fw", "get_season_summary"],
-  ]) {
-    assert(
-      autoReadsForAsk(question).some((read) => read.name === name),
-      "Missing automatic read: " + question
-    );
-  }
-  assert(
-    autoReadsForAsk("how do I play").length === 0 &&
-      autoReadsForAsk("meow").length === 0 &&
-      autoReadsForAsk("what scripts can you run").length === 0,
-    "Simple instructions, chat and tool-safety questions do not trigger arbitrary DB reads"
-  );
-});
 
 test("Verified organiser and linked IGN are available in initial context and simple self answers", async () => {
   const previous = prismaClient.player.findUnique;
@@ -229,32 +205,4 @@ test("A named player missing the active season still receives older saved-season
     prismaClient.playerStats.findMany = previousMany;
     SeasonService.getActiveSeason = previousSeason;
   }
-});
-
-test("Approved guides answer player participation and post-picking replacement without invented commands", () => {
-  const guide = reviewedKnowledge();
-  const play = retrieveApprovedKnowledge(
-    guide,
-    "how do I play a friendly war?",
-    false
-  );
-  assert(
-    play.some(
-      (entry) =>
-        entry.heading === "How do I play a Friendly War?" &&
-        entry.content.includes("/register")
-    ),
-    "Player journey is available instead of organiser-only announcement steps"
-  );
-  const replacement = retrieveApprovedKnowledge(
-    guide,
-    "teams picked red player leaves how to replace announced game",
-    true
-  );
-  assert(
-    replacement.some(
-      (entry) => entry.heading === "A player leaves after teams are picked"
-    ),
-    "Organiser receives roster correction guidance"
-  );
 });

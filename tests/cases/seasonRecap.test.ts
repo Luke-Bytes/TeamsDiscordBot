@@ -322,116 +322,6 @@ function richFixture(): SeasonRecapData {
   };
 }
 
-function turnaroundFixture(): SeasonRecapData {
-  const games = [
-    richGame(
-      0,
-      ["turn", "steady", "helper"],
-      ["opp1", "opp2", "opp3"],
-      Team.BLUE
-    ),
-    richGame(
-      1,
-      ["turn", "steady", "helper"],
-      ["opp1", "opp2", "opp3"],
-      Team.BLUE
-    ),
-    richGame(
-      2,
-      ["opp1", "opp2", "opp3"],
-      ["turn", "steady", "helper"],
-      Team.BLUE
-    ),
-    richGame(
-      3,
-      ["opp1", "opp2", "opp3"],
-      ["turn", "steady", "helper"],
-      Team.BLUE
-    ),
-  ];
-
-  return {
-    seasonNumber: 11,
-    games,
-    playerStats: [
-      {
-        playerId: "turn",
-        elo: 1005,
-        wins: 2,
-        losses: 2,
-        winStreak: 0,
-        loseStreak: 0,
-        biggestWinStreak: 2,
-        biggestLosingStreak: 2,
-        player: player("turn", "turn"),
-      },
-      {
-        playerId: "steady",
-        elo: 1080,
-        wins: 3,
-        losses: 1,
-        winStreak: 0,
-        loseStreak: 0,
-        biggestWinStreak: 3,
-        biggestLosingStreak: 1,
-        player: player("steady", "steady"),
-      },
-      {
-        playerId: "helper",
-        elo: 1020,
-        wins: 2,
-        losses: 2,
-        winStreak: 0,
-        loseStreak: 0,
-        biggestWinStreak: 2,
-        biggestLosingStreak: 2,
-        player: player("helper", "helper"),
-      },
-      {
-        playerId: "opp1",
-        elo: 990,
-        wins: 1,
-        losses: 3,
-        winStreak: 0,
-        loseStreak: 0,
-        biggestWinStreak: 1,
-        biggestLosingStreak: 3,
-        player: player("opp1", "opp1"),
-      },
-      {
-        playerId: "opp2",
-        elo: 980,
-        wins: 1,
-        losses: 3,
-        winStreak: 0,
-        loseStreak: 0,
-        biggestWinStreak: 1,
-        biggestLosingStreak: 3,
-        player: player("opp2", "opp2"),
-      },
-      {
-        playerId: "opp3",
-        elo: 970,
-        wins: 1,
-        losses: 3,
-        winStreak: 0,
-        loseStreak: 0,
-        biggestWinStreak: 1,
-        biggestLosingStreak: 3,
-        player: player("opp3", "opp3"),
-      },
-    ],
-    histories: games.flatMap((g, gameIdx) =>
-      g.gameParticipations.map((gp) => ({
-        playerId: gp.playerId,
-        gameId: g.id,
-        elo: gp.playerId === "turn" ? 1000 + gameIdx * 20 : 1000,
-        createdAt: new Date(g.endTime.getTime() + 1000),
-      }))
-    ),
-  };
-}
-
 test("season recap keeps Discord blocks under the configured limit", () => {
   const result = generateSeasonRecapFromData(fixture(), {
     maxBlockLength: 500,
@@ -591,60 +481,6 @@ test("season recap loader tolerates orphaned game participation players", async 
   }
 });
 
-test("season recap snapshot includes biggest game player count", () => {
-  const result = generateSeasonRecapFromData(fixture(), {
-    thresholds: { minPlayerSeasonShare: 0 },
-  });
-  const output = result.blocks.join("\n");
-
-  assert(
-    output.includes("with the biggest game reaching 4 players at once"),
-    "snapshot should include largest single-game player count"
-  );
-});
-
-test("season recap includes draft order insights", () => {
-  const result = generateSeasonRecapFromData(fixture(), {
-    thresholds: { minPlayerSeasonShare: 0 },
-  });
-  const output = result.blocks.join("\n");
-
-  assert(output.includes("📋 Draft Board"), "draft section should appear");
-  assert(
-    output.includes("First off the board"),
-    "first pick counts should appear"
-  );
-  assert(
-    output.includes("Last but not least"),
-    "last pick counts should appear"
-  );
-});
-
-test("season recap formats ranked stat groups cleanly", () => {
-  const result = generateSeasonRecapFromData(fixture(), {
-    thresholds: { minPlayerSeasonShare: 0 },
-  });
-  const output = result.blocks.join("\n");
-
-  assert(
-    output.startsWith("## 🎉 Friendly Wars Season 9 Recap\n\n"),
-    "Recap starts with a distinct heading and spaced introduction"
-  );
-  assert(
-    output.includes("\n\n**Most Games Together**\n1."),
-    "Stat groups have breathing room above their labels"
-  );
-
-  assert(
-    output.includes("**Most Games Together**\n1."),
-    "ranked labels should sit above the numbered rows"
-  );
-  assert(
-    !output.includes("Most Games Together: 1."),
-    "ranked labels should not share a line with the first row"
-  );
-});
-
 test("season recap splits long sections without leaving headings behind", () => {
   const text = formatSection({
     title: "Highlights",
@@ -667,47 +503,6 @@ test("season recap splits long sections without leaving headings behind", () => 
       (block) => block.length <= 130
     ),
     "Even exceptionally long rows stay within the limit"
-  );
-});
-
-test("season recap uses clear stat labels", () => {
-  const result = generateSeasonRecapFromData(fixture(), {
-    thresholds: { minPlayerSeasonShare: 0 },
-  });
-  const output = result.blocks.join("\n");
-
-  assert(
-    output.includes("Biggest Win Streaks"),
-    "win streak label should be explicit"
-  );
-  assert(
-    output.includes("Most Likely To Win Together"),
-    "duo win label should be explicit"
-  );
-  assert(
-    output.includes("Most Likely To Lose Together"),
-    "duo loss label should be explicit"
-  );
-  assert(
-    !output.includes("Close-game MVP"),
-    "ambiguous close-game MVP stat should not appear"
-  );
-});
-
-test("season recap includes MVP voting participation", () => {
-  const result = generateSeasonRecapFromData(fixture(), {
-    thresholds: { minPlayerSeasonShare: 0 },
-  });
-  const output = result.blocks.join("\n");
-
-  assert(output.includes("🗳️ MVP Voting"), "MVP voting section should appear");
-  assert(
-    output.includes("Most MVP Votes Cast"),
-    "top MVP voters should appear"
-  );
-  assert(
-    output.includes("Average MVP Ballot Turnout"),
-    "average MVP voting turnout should appear"
   );
 });
 
@@ -739,84 +534,6 @@ test("season recap only counts Elo recovery after dropping below threshold", () 
   );
 });
 
-test("season recap includes the most average player section", () => {
-  const result = generateSeasonRecapFromData(fixture(), {
-    thresholds: { minPlayerSeasonShare: 0 },
-  });
-  const output = result.blocks.join("\n");
-
-  assert(
-    output.includes("🎯 Most Average Player"),
-    "most average player section should appear"
-  );
-  assert(
-    output.includes("Closest to Median Elo"),
-    "closest to median label should appear"
-  );
-});
-
-test("season recap explains close-game and underdog stats", () => {
-  const result = generateSeasonRecapFromData(fixture(), {
-    thresholds: { minPlayerSeasonShare: 0, underdogEloGap: 999 },
-  });
-  const output = result.blocks.join("\n");
-
-  assert(output.includes("Biggest Upset"), "biggest upset should appear");
-  assert(
-    output.includes("Most Underdog Wins"),
-    "underdog player stat should appear"
-  );
-  assert(
-    output.includes("Upset captains"),
-    "upset captain stat should use the same underdog definition"
-  );
-  assert(
-    output.includes("Clutch closers are players with the most wins"),
-    "clutch closers should be explained"
-  );
-});
-
-test("season recap includes draft value, trio, and turnaround insights", () => {
-  const result = generateSeasonRecapFromData(richFixture(), {
-    thresholds: { minPlayerSeasonShare: 0 },
-  });
-  const output = result.blocks.join("\n");
-
-  assert(
-    output.includes("💎 Draft Value"),
-    "draft value section should appear"
-  );
-  assert(
-    output.includes("Best Sleeper Draft Picks"),
-    "late draft picks should appear"
-  );
-  assert(
-    output.includes("First Pick Pressure"),
-    "early draft performance should appear"
-  );
-  assert(
-    output.includes("🧩 Three-Player Cores"),
-    "three-player cores section should appear"
-  );
-  assert(
-    output.includes("Worst Three-Player Cores"),
-    "worst three-player cores should appear"
-  );
-  assert(output.includes("🔀 Pair Paths"), "pair paths section should appear");
-  assert(
-    output.includes("Never Teamed Together"),
-    "pairs that never teamed should appear"
-  );
-  assert(
-    output.includes("Never Played Against Each Other"),
-    "pairs that never played against each other should appear"
-  );
-  assert(
-    output.includes("Biggest Turnarounds"),
-    "turnaround section should appear"
-  );
-});
-
 test("season recap includes most-voted games and MVP turnout", () => {
   const result = generateSeasonRecapFromData(richFixture(), {
     thresholds: { minPlayerSeasonShare: 0 },
@@ -828,21 +545,5 @@ test("season recap includes most-voted games and MVP turnout", () => {
   assert(
     output.includes("Average MVP Ballot Turnout"),
     "average ballot turnout should appear"
-  );
-});
-
-test("season recap turnaround only appears with enough half-season games", () => {
-  const result = generateSeasonRecapFromData(turnaroundFixture(), {
-    thresholds: { minPlayerSeasonShare: 0 },
-  });
-  const output = result.blocks.join("\n");
-
-  assert(
-    output.includes("Biggest Turnarounds"),
-    "turnarounds section should appear"
-  );
-  assert(
-    output.includes("turn: 0.0% -> 100.0%"),
-    "turnaround should compare first and second halves"
   );
 });

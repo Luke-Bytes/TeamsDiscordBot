@@ -128,12 +128,15 @@ export function gameSummary(g: EventGame): string {
 }
 export function registeredGameReport(
   g: EventGame,
-  rows: EventGameAvailability[]
+  rows: EventGameAvailability[],
+  locked = false
 ) {
   // Keep headings on one line so report sections can be paged intact.
   const labelText = (value: string) => safe(value.replace(/\s+/g, " "));
   const heading =
-    "**Registered Players — Game #" +
+    (locked
+      ? "**Effective Locked Roster — Game #"
+      : "**Registered Players — Game #") +
     g.number +
     (g.title ? " — " + labelText(g.title) : "") +
     "**";
@@ -147,9 +150,19 @@ export function registeredGameReport(
   const total = uniquePlayers(verified.flatMap((r) => r.available)).length;
   const lines = [
     heading,
-    "Total registered: " + (unknown ? "at least " : "") + total,
+    (locked ? "Total locked: " : "Total registered: ") +
+      (unknown ? "at least " : "") +
+      total,
     ...(g.availabilityStatus === "CLOSED"
-      ? ["Registration closed — saved list."]
+      ? [
+          locked
+            ? g.status === "SCHEDULED"
+              ? unknown
+                ? "Rosters locked with incomplete information — substitutes open for verified teams only."
+                : "Rosters locked — substitutes open."
+              : "Saved effective locked roster."
+            : "Registration closed — saved list.",
+        ]
       : []),
     ...(g.availabilityStatus === "CLOSING"
       ? ["Registration finalisation in progress."]

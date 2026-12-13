@@ -10,12 +10,11 @@ import {
   createChatInputInteraction,
 } from "../framework/mocks";
 
-test("No modifiers defaults to shared: all bans appear under Shared", async () => {
+test("Shared mode includes organiser and both captain bans in one summary", async () => {
   const cmd = new ClassbanCommand();
   const game = CurrentGameManager.getCurrentGame();
   game.reset();
   game.announced = true;
-  // Simulate announcement with modifiers=no default -> shared mode
   (game as any).classBanMode = "shared";
   game.setClassBanLimit(2);
   // organiser shared ban

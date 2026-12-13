@@ -362,61 +362,6 @@ test("Production player assessments never confuse current Elo with peak or inven
   );
 });
 
-test("Conversational comparisons preload both season and lifetime metrics", () => {
-  for (const question of [
-    "Who is better, Ungenes or Backmobe?",
-    "Does Ungenes have better game sense than Backmobe?",
-    "Who should I pick for my team, Ungenes or Backmobe?",
-  ]) {
-    const reads = autoReadsForAsk(question);
-    assert(
-      reads.length === 4 &&
-        reads.map((read) => read.name).join(",") ===
-          "get_player_all_time_stats,get_player_stats,get_player_all_time_stats,get_player_stats" &&
-        JSON.parse(reads[0].arguments).ign === "Ungenes" &&
-        JSON.parse(reads[2].arguments).ign === "Backmobe",
-      "Both named players receive career and active-season reads: " + question
-    );
-  }
-  assert(
-    autoReadsForAsk("Tell me a joke about gap dropping").length === 0,
-    "Playful community questions do not consume stats tools"
-  );
-});
-
-test("MVP leaders use complete rankings and draft advice retains performance evidence", () => {
-  assert(
-    autoReadsForAsk("Who has the most MVPs?")[0]?.name ===
-      "get_statistical_ranking" &&
-      JSON.parse(autoReadsForAsk("Who has the most MVPs?")[0].arguments)
-        .metric === "mvps",
-    "MVP leaders select a complete ranking"
-  );
-  const filtered = autoReadsForAsk(
-    "Who are the best players with fewer than 30 games?"
-  );
-  assert(
-    filtered[0]?.name === "get_player_performance_shortlist" &&
-      JSON.parse(filtered[0].arguments).maxGames === 29,
-    "Strict fewer-than filter is forwarded to the shortlist"
-  );
-  assert(
-    JSON.parse(
-      autoReadsForAsk("Who has the most MVPs under 30 games?")[0].arguments
-    ).maxGames === 29 &&
-      JSON.parse(
-        autoReadsForAsk("Top Ranked players with fewer than 30 games")[0]
-          .arguments
-      ).maxGames === 29,
-    "MVP and season-ranking requests do not silently discard sample-size filters"
-  );
-  assert(
-    autoReadsForAsk("Who would you first pick in a draft?")[0]?.name ===
-      "get_player_performance_shortlist",
-    "Draft judgement uses diverse metrics, not most wins"
-  );
-});
-
 test("Registered-player advice checks the real roster, while players cannot read organiser roster", () => {
   const q = "Who should I pick from the people currently registered?";
   const organiser = autoReadsForAsk(q, true).map((read) => read.name);

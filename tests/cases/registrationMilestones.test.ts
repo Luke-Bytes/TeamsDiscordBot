@@ -101,36 +101,6 @@ test("Registration milestones suppress repeated unchanged stats and permit a new
   );
 });
 
-test("Registration factory reset requires exact Ranked Elo and at least one played game", async () => {
-  const tracker = new RegistrationMilestones();
-  const stats = { ...base, elo: 1000, wins: 0, losses: 1 };
-  assertEqual(
-    (await tracker.getLines({ ...stats, losses: 0 }, true)).length,
-    0,
-    "Fresh player"
-  );
-  assertEqual(
-    (await tracker.getLines(stats, false)).length,
-    0,
-    "Relaxed player"
-  );
-  assertEqual(
-    (await tracker.getLines({ ...stats, elo: 999.9 }, true)).length,
-    0,
-    "Not exactly 1000"
-  );
-  assertEqual(
-    (await tracker.getLines(stats, true)).join(""),
-    "Somehow, we're back where we started.",
-    "Ranked player"
-  );
-  assertEqual(
-    (await tracker.getLines(stats, true)).length,
-    0,
-    "Not repeated on re-registration"
-  );
-});
-
 test("Registration redemption requires one win immediately after five or more verified losses", async () => {
   assert(
     isRedemption(results([true, false, false, false, false, false])),

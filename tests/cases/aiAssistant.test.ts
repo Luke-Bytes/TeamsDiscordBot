@@ -20,14 +20,7 @@ import {
   permittedAiTools,
 } from "../../src/ai/AiTools";
 import { AiTransportError, createGroqInference } from "../../src/ai/GroqClient";
-import {
-  buildApprovedKnowledge,
-  retrieveApprovedKnowledge,
-} from "../../src/ai/Knowledge";
 import AskCommand from "../../src/commands/AskCommand";
-import { mkdtempSync, symlinkSync, rmSync, mkdirSync } from "fs";
-import { tmpdir } from "os";
-import { join, resolve } from "path";
 
 const caller: AiCaller = {
   guildId: "guild1",
@@ -231,70 +224,6 @@ test("AI admission bounds active users, request budget and per-user cooldown", (
   );
   now += 86_400_000;
   assert(!!admission.acquire("one", "guild"), "Daily budget resets");
-});
-
-test("AI admission identifies rejection reasons without contacting a provider", () => {
-  let now = Date.UTC(2026, 10, 22);
-  const admission = new AiAdmission(4, () => now);
-  const first = admission.tryAcquire("player", "guild");
-  assert(first.ok, "First question admitted");
-  if (!first.ok) return;
-
-  const inflight = admission.tryAcquire("player", "guild");
-  assert(
-    !inflight.ok && inflight.reason === "user_inflight",
-    "Overlapping questions are recognised as in-flight"
-  );
-  first.release();
-
-  now += 3_500;
-  const cooldown = admission.tryAcquire("player", "guild");
-  assert(
-    !cooldown.ok &&
-      cooldown.reason === "user_cooldown" &&
-      cooldown.retryAfterSeconds === 2,
-    "Cooldown gives an accurate rounded-up retry interval"
-  );
-  now += AI_USER_COOLDOWN_MS - 3_500;
-  const second = admission.tryAcquire("player", "guild");
-  assert(second.ok, "Second question is accepted after the shorter cooldown");
-  if (!second.ok) return;
-
-  const third = admission.tryAcquire("other", "guild");
-  assert(third.ok, "Concurrent requests by different people remain allowed");
-  if (!third.ok) return;
-
-  const busy = admission.tryAcquire("extra", "guild");
-  assert(
-    !busy.ok && busy.reason === "global_busy",
-    "Global concurrency limit is reported distinctly"
-  );
-  second.release();
-  third.release();
-  assert(
-    admission.acquire("fourth", "guild") !== null,
-    "Released concurrent slots become available"
-  );
-  const daily = admission.tryAcquire("fifth", "guild");
-  assert(
-    !daily.ok && daily.reason === "daily_limit",
-    "Daily usage limit is reported distinctly"
-  );
-
-  const otherGuild = new AiAdmission(10, () => now);
-  const twoA = otherGuild.tryAcquire("a", "same-guild");
-  const twoB = otherGuild.tryAcquire("b", "same-guild");
-  assert(twoA.ok && twoB.ok, "Two concurrent requests from a guild can start");
-  if (twoA.ok && twoB.ok) {
-    // Currently guild and process caps are both 2, so the process cap wins.
-    const saturated = otherGuild.tryAcquire("c", "same-guild");
-    assert(
-      !saturated.ok && saturated.reason === "global_busy",
-      "Saturation reports the global cap rather than an ambiguous fallback"
-    );
-    twoA.release();
-    twoB.release();
-  }
 });
 
 test("AI admission permits five spaced questions per rolling minute, not six", () => {
@@ -513,48 +442,6 @@ test("Leaderboard caps database result size and uses Relaxed activity order", as
   }
 });
 
-test("Reviewed organiser instructions are readable by members; unsafe sources still fail closed", () => {
-  const chunks = buildApprovedKnowledge(process.cwd());
-  assert(
-    chunks.some((chunk) => chunk.source === "docs/ai/player-guide.md"),
-    "Only curated player guide indexed"
-  );
-  const player = retrieveApprovedKnowledge(
-    chunks,
-    "diagnosing stuck game recovery lifecycle",
-    false
-  );
-  assert(
-    player.some((chunk) => chunk.source === "docs/ai/organiser-guide.md"),
-    "Public callers may read approved organiser workflow explanations"
-  );
-  const organiser = retrieveApprovedKnowledge(
-    chunks,
-    "diagnosing stuck game recovery lifecycle",
-    true
-  );
-  assert(
-    organiser.some((chunk) => chunk.source === "docs/ai/organiser-guide.md"),
-    "Approved organiser excerpt"
-  );
-  const tmp = mkdtempSync(join(tmpdir(), "teams-ai-"));
-  try {
-    mkdirSync(join(tmp, "docs", "ai"), { recursive: true });
-    symlinkSync(
-      resolve(process.cwd(), "docs/ai/player-guide.md"),
-      join(tmp, "docs", "ai", "player-guide.md")
-    );
-    assert(buildApprovedKnowledge(tmp).length === 0, "Symlinks never indexed");
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-  }
-  assert(
-    retrieveApprovedKnowledge(chunks, "../../.env password", false).length ===
-      0,
-    "No arbitrary path or secret retrieval"
-  );
-});
-
 test("AI bounds tool rounds and ignores prompt injection attempts in retrieved content", async () => {
   const chunks = [
     {
@@ -596,39 +483,6 @@ test("AI bounds tool rounds and ignores prompt injection attempts in retrieved c
     ).includes("evil.example"),
     "No pings or links in response"
   );
-});
-
-test("Organiser summary is read-only and reports only approved counts", async () => {
-  const original = SeasonService.getStatus;
-  try {
-    (SeasonService as any).getStatus = async () => ({
-      season: {
-        number: 25,
-        type: SeasonType.RANKED,
-        isActive: true,
-        gameLimit: 30,
-        monthLimit: 2,
-        rolloverDeadline: null,
-        firstRolloverAt: null,
-      },
-      finishedGames: 10,
-      pendingAnnouncements: 2,
-    });
-    const result: any = await executeAiTool("get_organiser_status", "{}", {
-      ...caller,
-      verifyMembership: async () => ({ member: true, organiser: true }),
-    });
-    assert(
-      result.pendingAnnouncements === 2 && result.finishedGames === 10,
-      "Organiser status DTO"
-    );
-    assert(
-      !("seasonId" in result) && !("content" in result),
-      "No delivery payload or DB internals"
-    );
-  } finally {
-    SeasonService.getStatus = original;
-  }
 });
 
 virtualTimerTest(

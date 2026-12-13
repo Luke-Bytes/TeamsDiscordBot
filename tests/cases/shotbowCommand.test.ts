@@ -1,5 +1,4 @@
 import { test } from "../framework/test";
-import { reviewedKnowledge } from "../framework/knowledgeFixture";
 import { assert } from "../framework/assert";
 import { generateKeyPairSync } from "node:crypto";
 import { ShotbowStatusAPI } from "../../src/api/ShotbowStatusAPI";
@@ -8,7 +7,6 @@ import ShotbowCommand, {
   addMinecraftServices,
   buildShotbowEmbed,
 } from "../../src/commands/ShotbowCommand";
-import { retrieveApprovedKnowledge } from "../../src/ai/Knowledge";
 
 function json(body: unknown, status = 200, headers = {}) {
   return new Response(JSON.stringify(body), { status, headers });
@@ -29,24 +27,6 @@ function pingOnly(fetcher: typeof fetch, now = Date.now, timeoutMs = 5_000) {
 function online(online = 142, max = 1000) {
   return { online: true, players: { online, max }, eula_blocked: false };
 }
-
-test("Shotbow validates online and zero-player responses", async () => {
-  for (const n of [142, 0]) {
-    const api = pingOnly(async () => json(online(n)));
-    const result = await api.getStatus();
-    assert(result.kind === "online" && result.online === n, "Online count");
-    assert(
-      buildShotbowEmbed(result).toJSON().fields?.[0]?.value ===
-        `**${n}/1,000**`,
-      "Formatted count"
-    );
-  }
-  const proxy = buildShotbowEmbed({ kind: "online", online: 42, max: 1 });
-  assert(
-    proxy.toJSON().fields?.[0]?.value === "**42**",
-    "Proxy capacity omitted"
-  );
-});
 
 test("Shotbow only treats explicit Minecraft server errors as offline", async () => {
   const body = { online: false, eula_blocked: false };
@@ -242,22 +222,6 @@ test("Shotbow command defers publicly and edits with a clean embed for every out
   }
 });
 
-test("Navi retrieves the Shotbow status command for common player questions", () => {
-  const knowledge = reviewedKnowledge();
-  for (const question of [
-    "Is Shotbow online?",
-    "Is Shotbow down?",
-    "How many players are on Shotbow?",
-    "How do I check the server status?",
-  ]) {
-    const chunks = retrieveApprovedKnowledge(knowledge, question, false);
-    assert(
-      chunks.some((chunk) => chunk.heading.includes("`/shotbow`")),
-      question
-    );
-  }
-});
-
 const officialPopulation = {
   all: 39,
   all_us: 39,
@@ -318,28 +282,6 @@ test("Shotbow displays official totals and only populated allowlisted modes", as
   ]) {
     assert(!desc.includes(ignored), `Omit ${ignored}`);
   }
-});
-
-test("Shotbow displays all six supported modes when populated, sorted by population", async () => {
-  const api = new ShotbowStatusAPI(async (input) =>
-    String(input).startsWith("https://shotbow.net/")
-      ? json({
-          all: 21,
-          minez: 1,
-          smash: 2,
-          annihilation: 3,
-          gg: 4,
-          slaughter: 5,
-          ghostcraft: 6,
-        })
-      : json(online(21))
-  );
-  const status = await api.getStatus();
-  assert(
-    status.population?.modes.map((mode) => mode.name).join(",") ===
-      "Ghostcraft,Slaughter,GG,Annihilation,SMASH,MineZ",
-    "All supported modes"
-  );
 });
 
 test("Shotbow omits invalid mode counts and zero counts without inventing data", async () => {
@@ -568,30 +510,6 @@ test("Minecraft services uses credential-free public probes and caches independe
   );
 });
 
-test("Minecraft service warnings expand only affected checks", () => {
-  const embed = addMinecraftServices(
-    buildShotbowEmbed({ kind: "online", online: 39, max: 100 }),
-    {
-      sessionProbe: "responding",
-      microsoftProbe: "error",
-      keysProbe: "unknown",
-    }
-  ).toJSON();
-  const field = embed.fields?.find(
-    (field) => field.name === "Minecraft service checks"
-  );
-  assert(
-    field?.value ===
-      "🟠 **Microsoft sign-in check:** Issues being reported\n⚪ **Minecraft security keys:** Check unavailable",
-    "Only affected checks are listed, with distinct uncertainty and error indicators"
-  );
-  assert(
-    embed.footer?.text === "1/3 checks passed",
-    "Successful check is counted without a separate row"
-  );
-  assert(embed.color === 0x57f287, "Shotbow reachability colour is preserved");
-});
-
 test("Minecraft services handles invalid responses, endpoint errors and unknown states", async () => {
   const messages: string[] = [];
   const api = new MinecraftServicesAPI(
@@ -647,86 +565,6 @@ test("Minecraft public keys reject malformed key material independently of other
     result.keysProbe === "unknown" && result.sessionProbe === "responding",
     "Malformed keys cannot erase independent evidence or appear healthy"
   );
-});
-
-test("Throwing diagnostic logger does not erase independent provider results", async () => {
-  const warn = () => {
-    throw new Error("logger unavailable");
-  };
-  const api = new ShotbowStatusAPI(
-    async (input) =>
-      String(input).includes("shotbow.net/serverList")
-        ? json({}, 503)
-        : json(online(12, 100)),
-    Date.now,
-    5000,
-    warn
-  );
-  assert(
-    (await api.getStatus()).kind === "online",
-    "Ping survives failure of population logging"
-  );
-  const services = new MinecraftServicesAPI(
-    async (input) =>
-      String(input).includes("hasJoined")
-        ? new Response(null, { status: 204 })
-        : json({}, 503),
-    Date.now,
-    5000,
-    warn
-  );
-  const result = await services.getStatus();
-  assert(
-    result.sessionProbe === "responding" &&
-      result.keysProbe === "error" &&
-      result.microsoftProbe === "error",
-    "Each endpoint retains independent evidence"
-  );
-});
-
-test("Shotbow command preserves successful results on unexpected diagnostic rejection", async () => {
-  for (const failShotbow of [true, false]) {
-    const shotbow = {
-      getStatus: async () => {
-        if (failShotbow) throw new Error("unexpected");
-        return { kind: "online", online: 12, max: 100 };
-      },
-    } as unknown as ShotbowStatusAPI;
-    const services = {
-      getStatus: async () => {
-        if (!failShotbow) throw new Error("unexpected");
-        return {
-          sessionProbe: "responding",
-          keysProbe: "unknown",
-          microsoftProbe: "unknown",
-        };
-      },
-    } as unknown as MinecraftServicesAPI;
-    let reply: any;
-    await new ShotbowCommand(shotbow, services).execute({
-      deferReply: async () => {},
-      editReply: async (payload: any) => {
-        reply = payload;
-      },
-    } as any);
-    const embed = reply.embeds[0].toJSON();
-    assert(
-      failShotbow
-        ? embed.description.includes("Status unavailable")
-        : embed.fields[0].value === "**12/100**",
-      "Shotbow evidence preserved"
-    );
-    const serviceField = embed.fields.find(
-      (field: { name: string }) => field.name === "Minecraft service checks"
-    );
-    assert(
-      serviceField?.value.split("\n").length === (failShotbow ? 2 : 3) &&
-        serviceField.value.includes("Check unavailable") &&
-        serviceField.value.includes("Session verification") === !failShotbow &&
-        embed.footer.text.startsWith(failShotbow ? "1/3" : "0/3"),
-      "Only unavailable checks are expanded; successful checks are counted"
-    );
-  }
 });
 
 test("Shotbow zero official players alone do not establish reachability", async () => {

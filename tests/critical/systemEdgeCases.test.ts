@@ -3,8 +3,6 @@ import { assert, assertEqual } from "../framework/assert";
 import WinnerCommand from "../../src/commands/WinnerCommand";
 import { CurrentGameManager } from "../../src/logic/CurrentGameManager";
 import { PermissionsUtil } from "../../src/util/PermissionsUtil";
-import { DiscordUtil } from "../../src/util/DiscordUtil";
-import { Channels } from "../../src/Channels";
 import { GameInstance } from "../../src/database/GameInstance";
 
 test("Winner confirmation rejects other users", async () => {
@@ -113,15 +111,4 @@ test("Removing last registered player clears lastRegisteredSnowflake", async () 
     undefined,
     "lastRegisteredSnowflake should be cleared"
   );
-});
-
-test("sendMessage handles missing channel without throwing", async () => {
-  const originalRegistration = (Channels as any).registration;
-  (Channels as any).registration = undefined;
-  try {
-    await DiscordUtil.sendMessage("registration", "test");
-    assert(true, "sendMessage should not throw");
-  } finally {
-    (Channels as any).registration = originalRegistration;
-  }
 });

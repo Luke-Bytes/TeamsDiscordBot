@@ -19,21 +19,32 @@ function writeTitles(
   TitleStore.setOverride(titles);
 }
 
-test("/titles lists titles and defaults reason to ???", async () => {
+test("/titles lists configured titles and defaults missing reasons", async () => {
   writeTitles([
     { id: "CHAMPION", label: "Champion", reason: "Come first in a season." },
     { id: "THE_SUC", label: "The Suc" },
   ]);
 
-  const cmd = new TitlesCommand();
-  const i = createChatInputInteraction("U1") as any;
-  await cmd.execute(i);
-  const reply = i.replies.find((r: any) => r.type === "reply");
-  const embed = reply?.payload?.embeds?.[0];
-  const fields = embed?.fields ?? embed?.data?.fields ?? [];
-  assert(fields.length === 2, "Lists two titles");
-  const noReason = fields.find((f: any) => f.name === "The Suc");
-  assert(noReason?.value === "???", "Defaults reason to ???");
+  try {
+    const cmd = new TitlesCommand();
+    const i = createChatInputInteraction("U1") as any;
+    await cmd.execute(i);
+    const reply = i.replies.find((r: any) => r.type === "reply");
+    const embed = reply?.payload?.embeds?.[0];
+    const fields = embed?.fields ?? embed?.data?.fields ?? [];
+    assert(fields.length === 2, "Lists two configured titles");
+    assert(
+      fields.find((f: any) => f.name === "Champion")?.value ===
+        "Come first in a season.",
+      "Configured reason is displayed"
+    );
+    assert(
+      fields.find((f: any) => f.name === "The Suc")?.value === "???",
+      "Defaults missing reason"
+    );
+  } finally {
+    TitleStore.clearOverride();
+  }
 });
 
 test("/title rejects non-organiser", async () => {
@@ -225,22 +236,6 @@ test("/profilecreate shows unlocked titles in selector", async () => {
   } finally {
     (PrismaUtils as any).findPlayer = origFind;
     (prismaClient as any).profile = origProfile;
-    TitleStore.clearOverride();
-  }
-});
-
-test("/titles uses mocked title list without touching disk", async () => {
-  writeTitles([{ id: "ACE", label: "Ace" }]);
-  try {
-    const cmd = new TitlesCommand();
-    const i = createChatInputInteraction("U9") as any;
-    await cmd.execute(i);
-    const reply = i.replies.find((r: any) => r.type === "reply");
-    const embed = reply?.payload?.embeds?.[0];
-    const fields = embed?.fields ?? embed?.data?.fields ?? [];
-    assert(fields.length === 1, "Uses mocked titles");
-    assert(fields[0].name === "Ace", "Mocked title rendered");
-  } finally {
     TitleStore.clearOverride();
   }
 });

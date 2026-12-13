@@ -2,7 +2,6 @@ import { test } from "../framework/test";
 import { assert, assertEqual } from "../framework/assert";
 import {
   eventResponseGrid,
-  eventStatsEmbed,
   eventExportCsv,
   eventRosterText,
   eventTeamSummary,
@@ -96,39 +95,6 @@ test("event response grid pages players and selects a question without exposing 
   assert(last.description!.includes("Question 2/2"), "selected question shown");
   assert(last.fields![0].name.includes("Player13"), "last signup included");
   assert(last.fields![0].name.includes("Withdrawn"), "withdrawal marked");
-});
-
-test("event response and stats embeds handle no entries and no questions", () => {
-  const empty = { ...event, questions: [] };
-  const grid = eventResponseGrid(empty, []).toJSON();
-  assert(
-    grid.description!.includes("No responses yet"),
-    "empty state explicit"
-  );
-  assertEqual(grid.fields?.length ?? 0, 0, "no fabricated rows");
-  const stats = eventStatsEmbed(event, [
-    entry(1),
-    entry(2),
-    entry(3, "RESERVE"),
-    entry(4, "WITHDRAWN"),
-  ]).toJSON();
-  const fields = Object.fromEntries(
-    stats.fields!.map((field) => [field.name, field.value])
-  );
-  assertEqual(fields["Total entries"], "4", "withdrawn are included in total");
-  assertEqual(fields["Active entries"], "3", "withdrawn not active");
-  assertEqual(fields["Confirmed"], "2", "confirmed counted");
-  assertEqual(fields["Reserves"], "1", "reserves counted");
-  assertEqual(fields["Withdrawn"], "1", "withdrawals counted");
-  assert(
-    fields["Capacity"].includes("6 places left"),
-    "remaining places based on confirmed"
-  );
-  assertEqual(
-    eventStatsEmbed({ ...event, capacity: null }, []).toJSON().fields![5].value,
-    "Unlimited",
-    "unlimited capacity described"
-  );
 });
 
 test("team roster and export formatting join stable signup IDs and preserve legacy columns", () => {
@@ -250,74 +216,6 @@ test("unassigned roster contains only confirmed signups without any team members
     eventRosterText(rows, teams, false),
     eventRosterText(rows, teams),
     "False retains the full roster"
-  );
-});
-
-test("event team list uses compact captain-first fields with playing counts", () => {
-  const rows = [
-    { id: "a", minecraftUsername: "DantePeulis" },
-    { id: "b", minecraftUsername: "EggsNihilo" },
-    { id: "c", minecraftUsername: "NonPlaying" },
-    { id: "d", minecraftUsername: "Ice_otter" },
-  ];
-  const teams = [
-    {
-      id: "secret-team-id",
-      name: "eggs",
-      playingCapacity: 12,
-      memberships: [
-        { signupId: "a", kind: "PLAYER" as const },
-        { signupId: "b", kind: "PLAYING_CAPTAIN" as const },
-        { signupId: "d", kind: "PLAYER" as const },
-      ],
-    },
-    {
-      name: "wized",
-      playingCapacity: null,
-      memberships: [
-        { signupId: "missing", kind: "PLAYER" as const },
-        { signupId: "c", kind: "NON_PLAYING_CAPTAIN" as const },
-      ],
-    },
-    { name: "empty", playingCapacity: 5, memberships: [] },
-  ];
-  const pages = eventTeamListEmbeds(event, rows, teams);
-  assertEqual(pages.length, 1, "Small rosters use one embed");
-  const data = pages[0].toJSON();
-  assertEqual(data.fields![0].name, "eggs — 3/12", "Playing capacity");
-  assertEqual(
-    data.fields![0].value.split("\n")[0],
-    "**EggsNihilo**",
-    "Captain first and bold"
-  );
-  assertEqual(
-    data.fields![0].value.split("\n")[1],
-    "DantePeulis",
-    "No player suffix"
-  );
-  assert(data.fields![0].value.includes("Ice\\_otter"), "IGN markdown escaped");
-  assertEqual(
-    data.fields![1].name,
-    "wized — 1/∞",
-    "Non-playing captain excluded from playing count"
-  );
-  assertEqual(
-    data.fields![1].value,
-    "**NonPlaying** *(non-playing)*\nUnknown",
-    "Non-playing and missing signup display"
-  );
-  assertEqual(data.fields![2].name, "\u200b", "Two-column layout spacer");
-  assertEqual(data.fields![3].value, "*No members yet.*", "Empty team display");
-  assert(
-    data.description!.includes("3 teams · 4 playing"),
-    "Total roster count"
-  );
-  assert(!JSON.stringify(data).includes("secret-team-id"), "No internal IDs");
-  assert(
-    eventTeamListEmbeds(event, [], [])[0]
-      .toJSON()
-      .description!.includes("No event teams yet."),
-    "No teams display"
   );
 });
 

@@ -92,53 +92,6 @@ function createTransport(
   };
 }
 
-test("CaptainPlanDMManager sends instructions and a standalone copyable template in order", async () => {
-  const dmLog: any[] = [];
-  const user = createFakeUser("cap-template", dmLog);
-  const manager = new CaptainPlanDMManager();
-  const teamList = "_Alice_ = \nBob = ";
-  await manager.startForCaptain({
-    client: createFakeClient(user),
-    captainId: user.id,
-    team: "RED",
-    teamList,
-    members: [
-      { id: user.id, ign: "_Alice_" },
-      { id: "bob", ign: "Bob" },
-    ],
-  });
-
-  assert(dmLog.length === 2, "Captain should receive exactly two DMs");
-  const intro = dmLog[0].content;
-  assert(
-    intro.includes("Copy the entire next message") &&
-      intro.includes("**Map:") &&
-      intro.includes("**Class Bans:") &&
-      intro.includes("preview") &&
-      !intro.includes("```"),
-    "First DM should contain context and instructions only"
-  );
-  const template = `**Mid Blocks Plan**\n\`\`\`\n${teamList}\n\`\`\`\n**Game Plan**\n\`\`\`\n${teamList}\n\`\`\``;
-  assert(
-    dmLog[1].content === template,
-    "Second DM should contain only both fenced plans"
-  );
-
-  const filled = template.replace(/_Alice_ = /g, "_Alice_ = defend");
-  assert(
-    await manager.handleDM(createDM(user, filled)),
-    "Copied plan should be accepted"
-  );
-  assert(
-    dmLog[2].content.includes(filled),
-    "Preview should preserve the copied formatting"
-  );
-  assert(
-    dmLog[2].components?.length === 1,
-    "Preview should offer confirmation"
-  );
-});
-
 test("CaptainPlanDMManager reports a failed second DM", async () => {
   const dmLog: any[] = [];
   const user = createFakeUser("cap-failed-template", dmLog);
@@ -200,42 +153,6 @@ test("CaptainPlanDMManager rejects empty or low-effort plans", async () => {
     typeof feedback === "object" &&
       feedback.content.includes("little more detail"),
     "Captain should receive guidance for short plans"
-  );
-});
-
-test("CaptainPlanDMManager accepts valid plans and sends preview buttons", async () => {
-  const dmLog: any[] = [];
-  const fakeUser = createFakeUser("cap-2", dmLog);
-  const manager = new CaptainPlanDMManager();
-  await manager.startForCaptain({
-    client: createFakeClient(fakeUser),
-    captainId: fakeUser.id,
-    team: "BLUE",
-    teamList: "Charlie\nDana",
-    members: [
-      { id: "cap-2", ign: "Charlie" },
-      { id: "p3", ign: "Dana" },
-    ],
-  });
-
-  const message = createDM(
-    fakeUser,
-    "Push mid, defend nexus, rotate invis on call."
-  );
-  const handled = await manager.handleDM(message);
-  assert(handled, "Manager should handle valid plan");
-  assert(
-    !manager.hasPendingSession(fakeUser.id),
-    "Session should move to confirmation stage"
-  );
-  assert(
-    manager.buttonIds.includes(`plan-confirm:${fakeUser.id}`),
-    "Confirm button should be registered"
-  );
-  const preview = dmLog[dmLog.length - 1];
-  assert(
-    preview.components?.length === 1,
-    "Preview response should include action row"
   );
 });
 

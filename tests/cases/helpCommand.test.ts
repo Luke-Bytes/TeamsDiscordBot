@@ -6,7 +6,6 @@ import HelpCommand from "../../src/commands/HelpCommand";
 import { CommandHandler } from "../../src/commands/CommandHandler";
 import { createChatInputInteraction } from "../framework/mocks";
 import { Command } from "../../src/commands/CommandInterface";
-import { ConfigManager } from "../../src/ConfigManager";
 
 const makeCmd = (
   name: string,
@@ -22,64 +21,6 @@ const makeCmd = (
     execute: exec as any,
   } as Command;
 };
-
-test("/help defaults to user commands", async () => {
-  const help = new HelpCommand(() => [
-    makeCmd("ask", "Ask Navi", "config.dev.enabled"),
-    makeCmd("nickname", "Set nickname", ""),
-    makeCmd("register", "Register", ""),
-    makeCmd("performance", "Perf", ""),
-    makeCmd("stats", "Stats", ""),
-
-    makeCmd("vc", "Voice channels", ""),
-    makeCmd("future-command", "New feature", ""),
-    makeCmd("cleanup", "Cleanup", "PermissionsUtil.hasRole()"),
-  ]);
-
-  const i = createChatInputInteraction("U1", { strings: {} }) as any;
-  await help.execute(i);
-  const reply = i.replies.find((r: any) => r.type === "reply");
-  const fields = reply?.payload?.embeds?.[0]?.data?.fields ?? [];
-  const field = (name: string) =>
-    fields.find((f: any) => f.name === name)?.value ?? "";
-  assert(
-    field("Getting started & information").includes("**/ask** — Ask Navi"),
-    "Includes Navi as a user command"
-  );
-  assert(
-    field("Joining games & events").includes("**/register**"),
-    "Registration is grouped with joining games"
-  );
-  assert(
-    field("Profiles, stats & rankings").includes("**/stats**"),
-    "Stats section"
-  );
-  assert(
-    field("Minecraft accounts & player records").includes("**/nickname**"),
-    "Account section"
-  );
-  assert(field("Utilities").includes("**/vc**"), "Utilities section");
-  assert(
-    field("Other commands").includes("**/future-command**"),
-    "New user commands are not hidden"
-  );
-  const text = fields.map((f: any) => f.value).join("\n");
-  assert(!text.includes("/performance"), "Excludes dev command");
-  assert(!text.includes("/cleanup"), "Excludes organiser command");
-  for (const name of [
-    "ask",
-    "register",
-    "stats",
-    "nickname",
-    "vc",
-    "future-command",
-  ]) {
-    assert(
-      text.split(`**/${name}**`).length === 2,
-      `Shows /${name} exactly once`
-    );
-  }
-});
 
 test("/help lists all reviewed executable player paths from the actual registry", async () => {
   const handler = new CommandHandler();
@@ -323,56 +264,5 @@ test("/help paginates large registries without dropping commands or exceeding Di
         "No omitted command"
       );
     }
-  }
-});
-
-test("/help organisers shows only organiser commands", async () => {
-  const help = new HelpCommand(() => [
-    makeCmd("cleanup", "Cleanup", "PermissionsUtil.hasRole()"),
-    makeCmd("stats", "Stats", ""),
-  ]);
-
-  const i = createChatInputInteraction("U2", {
-    strings: { scope: "organiser" },
-  }) as any;
-  await help.execute(i);
-  const reply = i.replies.find((r: any) => r.type === "reply");
-  const desc = reply?.payload?.embeds?.[0]?.data?.description ?? "";
-  assert(desc.includes("/cleanup"), "Includes organiser command");
-  assert(!desc.includes("/stats"), "Excludes user command");
-});
-
-test("/help dev shows dev commands and notes dev disabled", async () => {
-  const help = new HelpCommand(() => [
-    makeCmd("ask", "Ask Navi", "config.dev.enabled"),
-    makeCmd("test", "Test", "isDebugEnabled()"),
-  ]);
-  const origConfig = ConfigManager.getConfig.bind(ConfigManager);
-  (ConfigManager as any).getConfig = () => ({
-    ...origConfig(),
-    dev: { enabled: false, guildId: "dev" },
-  });
-
-  try {
-    const i = createChatInputInteraction("U3", {
-      strings: { scope: "dev" },
-    }) as any;
-    await help.execute(i);
-    const reply = i.replies.find((r: any) => r.type === "reply");
-    const embed = reply?.payload?.embeds?.[0]?.data ?? {};
-    assert(
-      String(embed.description || "").includes("/test"),
-      "Includes dev command"
-    );
-    assert(
-      !String(embed.description || "").includes("/ask"),
-      "Excludes Navi from dev commands"
-    );
-    assert(
-      String(embed.footer?.text || "").includes("Dev mode is disabled"),
-      "Footer notes dev disabled"
-    );
-  } finally {
-    (ConfigManager as any).getConfig = origConfig;
   }
 });

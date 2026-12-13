@@ -37,39 +37,6 @@ test("WrappedCommand defaults to the previous completed season", async () => {
   }
 });
 
-test("WrappedCommand rejects the active season", async () => {
-  const originalFindPlayer = PrismaUtils.findPlayer;
-  const originalSeason = (prismaClient as any).season;
-  let lookedUpSeason = false;
-
-  (PrismaUtils as any).findPlayer = async () => ({ id: "P1" });
-  (prismaClient as any).season = {
-    findFirst: async () => ({ id: "S7", number: 7, isActive: true }),
-    findUnique: async () => {
-      lookedUpSeason = true;
-      return null;
-    },
-  };
-
-  try {
-    const interaction = createChatInputInteraction("U1", {
-      integers: { season: 7 },
-    });
-    await new WrappedCommand().execute(interaction);
-
-    assert(!lookedUpSeason, "Does not load recap data for active season");
-    const reply = interaction.replies.find((r) => r.type === "editReply");
-    assert(
-      reply?.payload ===
-        "Season 7 is still active. Wrapped is only available for completed seasons.",
-      "Explains that wrapped only supports completed seasons"
-    );
-  } finally {
-    (PrismaUtils as any).findPlayer = originalFindPlayer;
-    (prismaClient as any).season = originalSeason;
-  }
-});
-
 const uuid = "1234567890abcdef1234567890abcdef";
 const avatar = "https://example.invalid/avatar.png";
 

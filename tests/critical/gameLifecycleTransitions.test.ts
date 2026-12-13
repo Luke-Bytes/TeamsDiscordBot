@@ -178,6 +178,16 @@ test("/game end rejects every non-playable lifecycle state without side effects"
         },
         expected: /at least one player on both/i,
       },
+      ...[false, true].map((starting) => ({
+        prepare: () => {
+          game.announced = true;
+          game.teamsDecidedBy = "RANDOMISED";
+          game.teams.RED.push(player("red"));
+          game.teams.BLUE.push(player("blue"));
+          if (starting) game.tryBeginGameStart();
+        },
+        expected: /has not started/i,
+      })),
       {
         prepare: () => {
           game.announced = true;
@@ -200,6 +210,7 @@ test("/game end rejects every non-playable lifecycle state without side effects"
       const before = JSON.stringify({
         announced: game.announced,
         isFinished: game.isFinished,
+        endTime: game.endTime,
         isRestarting: game.isRestarting,
         teamsDecidedBy: game.teamsDecidedBy,
         red: game.teams.RED.map((p) => p.discordSnowflake),
@@ -217,6 +228,7 @@ test("/game end rejects every non-playable lifecycle state without side effects"
         JSON.stringify({
           announced: game.announced,
           isFinished: game.isFinished,
+          endTime: game.endTime,
           isRestarting: game.isRestarting,
           teamsDecidedBy: game.teamsDecidedBy,
           red: game.teams.RED.map((p) => p.discordSnowflake),

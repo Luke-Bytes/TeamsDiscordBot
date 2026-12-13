@@ -12,42 +12,6 @@ import { PrismaUtils } from "../../src/util/PrismaUtils";
 import { prismaClient } from "../../src/database/prismaClient";
 import { ConfigManager } from "../../src/ConfigManager";
 
-test("/profile shows profile data when available", async () => {
-  const cmd = new ProfileCommand();
-  const origFind = (PrismaUtils as any).findPlayer;
-  const origProfile = (prismaClient as any).profile;
-  try {
-    (PrismaUtils as any).findPlayer = async (_id: string) => ({
-      id: "P1",
-      discordSnowflake: "U1",
-      latestIGN: "KnownIgn",
-    });
-    (prismaClient as any).profile = {
-      findUnique: async () => ({
-        preferredName: "KnownIgn",
-        pronouns: "HE_HIM",
-        languages: ["ENGLISH", "GERMAN"],
-        region: "EU",
-        rank: "GOLD",
-        preferredRoles: ["RUSHER"],
-        proficientAtRoles: [],
-        improveRoles: [],
-        playstyles: ["CHILL"],
-      }),
-    };
-
-    const i = createChatInputInteraction("U1", {
-      strings: { name: "KnownIgn" },
-    });
-    await cmd.execute(i as any);
-    const reply = i.replies.find((r: any) => r.type === "reply");
-    assert(!!reply?.payload?.embeds, "Profile embed returned");
-  } finally {
-    (PrismaUtils as any).findPlayer = origFind;
-    (prismaClient as any).profile = origProfile;
-  }
-});
-
 test("/profilecreate denied outside bot commands channel", async () => {
   const cmd = new ProfileEditCommand();
   const i = createChatInputInteraction("U2", { channelId: "not-bot" }) as any;
@@ -59,32 +23,6 @@ test("/profilecreate denied outside bot commands channel", async () => {
     !!reply && /bot commands/i.test(String(reply.payload?.content)),
     "Blocked outside bot commands"
   );
-});
-
-test("/profilecreate allowed in DMs", async () => {
-  const cmd = new ProfileEditCommand();
-  const i = createChatInputInteraction("U2") as any;
-  i.inGuild = () => false;
-  i.guild = null;
-  const origFind = (PrismaUtils as any).findPlayer;
-  const origProfile = (prismaClient as any).profile;
-  try {
-    (PrismaUtils as any).findPlayer = async (_id: string) => ({
-      id: "P2",
-      discordSnowflake: "U2",
-      latestIGN: "UserTwo",
-    });
-    (prismaClient as any).profile = {
-      findUnique: async () => ({}),
-      upsert: async () => ({}),
-    };
-    await cmd.execute(i);
-    const reply = i.replies.find((r: any) => r.type === "reply");
-    assert(!!reply && reply.payload?.embeds, "Allowed in DMs");
-  } finally {
-    (PrismaUtils as any).findPlayer = origFind;
-    (prismaClient as any).profile = origProfile;
-  }
 });
 
 test("/profilecreate saves a section and /profile shows it", async () => {

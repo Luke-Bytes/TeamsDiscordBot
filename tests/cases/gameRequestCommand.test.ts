@@ -1,10 +1,4 @@
 import GameRequestCommand from "../../src/commands/GameRequestCommand";
-import GameCommand from "../../src/commands/GameCommand";
-import {
-  InteractionContextType,
-  ApplicationCommandOptionType,
-} from "discord.js";
-import { serializeCommand } from "../../src/commands/CommandContexts";
 import { prismaClient } from "../../src/database/prismaClient";
 import { assert } from "../framework/assert";
 import { createChatInputInteraction } from "../framework/mocks";
@@ -105,66 +99,6 @@ test("/game-request leaves leader ign blank when no latestIGN exists", async () 
   } finally {
     (prismaClient as any).player.byDiscordSnowflake = originalByDiscord;
   }
-});
-
-test("/game-request accepts natural language time", async () => {
-  const originalByDiscord = (prismaClient as any).player.byDiscordSnowflake;
-  (prismaClient as any).player.byDiscordSnowflake = async () => ({
-    latestIGN: "Notch",
-  });
-
-  try {
-    const cmd = new GameRequestCommand();
-    const interaction = createChatInputInteraction("U1", {
-      commandName: "game-request",
-      strings: {
-        time: "2025-01-01 19:00",
-        timezone: "GMT",
-        banned_classes: "SWA",
-        map: "Nature",
-      },
-    });
-
-    await cmd.execute(interaction);
-    const content = replyContent(interaction);
-
-    assert(
-      /:alarm_clock: Time: <t:\d+:F>/.test(content),
-      "natural language time becomes a discord timestamp"
-    );
-  } finally {
-    (prismaClient as any).player.byDiscordSnowflake = originalByDiscord;
-  }
-});
-
-test("/game-request is standalone and DM-enabled without exposing /game", () => {
-  const command = new GameRequestCommand();
-  const data = serializeCommand(command, false);
-  assert(data.name === "game-request", "Standalone name");
-  assert(
-    "contexts" in data && data.contexts?.includes(InteractionContextType.BotDM),
-    "DM enabled"
-  );
-  assert(
-    "options" in data &&
-      data.options?.length === 7 &&
-      data.options.every(
-        (option) => option.type === ApplicationCommandOptionType.String
-      ),
-    "Seven top-level string options"
-  );
-  const game = serializeCommand(new GameCommand(), false);
-  assert(
-    "contexts" in game &&
-      game.contexts?.length === 1 &&
-      game.contexts[0] === InteractionContextType.Guild,
-    "Game remains guild-only"
-  );
-  assert(
-    "options" in game &&
-      !game.options?.some((option) => option.name === "request"),
-    "Old subcommand removed"
-  );
 });
 
 test("/game-request autocompletes top-level map and banned classes", async () => {

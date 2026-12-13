@@ -39,6 +39,18 @@ nonzero exit code. Default output omits individual passing-test lines; errors,
 application logs, pass counts, build/execution timings and the ten slowest
 tests (100ms or longer) remain visible. Use `--verbose` for every test name.
 
+## Regression coverage policy
+
+The routine suite protects existing behaviour rather than repeating feature acceptance exercises. Regression describes the purpose of a test, not its level: a focused unit test or a representative mocked end-to-end workflow can both be valuable regressions.
+
+- Keep observable user outcomes, state transitions, permission boundaries, persistence and recovery guarantees, concurrency invariants, and distinct past bug reproductions.
+- Consolidate equivalent cases into one scenario or a small data-driven matrix. Remove unconditional-pass checks, tests that replace the code under test, redundant assertions, and checks of incidental copy or implementation details unless they protect a documented contract.
+- Keep representative cross-component workflows where isolated tests cannot detect integration regressions. Do not duplicate every feature acceptance case at every layer.
+- Use the separate MongoDB integration runner for real database behaviour and the separate temporary/stress suites for extended exploratory scenarios. Mocked regression passes do not establish live Discord system correctness.
+- For lower-risk established features, retain representative outcomes rather than exhaustive acceptance matrices: detailed cosmetic formatting, scoring preferences, individual knowledge-catalog entries, and historical configuration defaults can be checked when the relevant feature changes.
+- Before removing coverage, identify the retained contract check or document the lower-risk acceptance detail being retired. Do not remove a unique safety check simply because the feature has shipped.
+- New permanent regression cases should have a clear failure they detect that the existing suite would miss. Prefer extending an existing workflow or invariant check over creating another test for every option, message, or helper.
+
 ## Adding coverage
 
 `run.ts` is the authoritative ordered full-suite entry. Register each new test

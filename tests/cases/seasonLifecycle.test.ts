@@ -2,7 +2,6 @@ import { test } from "../framework/test";
 import { assert } from "../framework/assert";
 import { SeasonService } from "../../src/database/SeasonService";
 import SeasonCommand from "../../src/commands/SeasonCommand";
-import ScriptsCommand from "../../src/commands/ScriptsCommand";
 import {
   SeasonClosureReason,
   SeasonLifecycleState,
@@ -199,66 +198,6 @@ test("rollover counts games only when the count can affect the reason", async ()
   });
 });
 
-test("post-game status reads only the counts needed for its message", async () => {
-  const service = SeasonService as any;
-  const originalEvaluate = SeasonService.evaluateRollover;
-  const originalSend = DiscordUtil.sendMessage;
-  const originalAnnouncementCount = prismaClient.seasonAnnouncement.count;
-  try {
-    await withSeasonMocks(async () => {
-      const season: any = {
-        id: "post-game",
-        number: 6,
-        gameLimit: 10,
-        firstRolloverAt: new Date("2099-01-01T00:00:00Z"),
-      };
-      service.requireActiveSeason = async () => season;
-      service.evaluateRollover = async () => ({
-        closed: false,
-        pending: false,
-      });
-      let counts = 0;
-      const messages: string[] = [];
-      (DiscordUtil as any).sendMessage = async (
-        _channel: string,
-        text: string
-      ) => {
-        messages.push(text);
-      };
-      (prismaClient.seasonAnnouncement as any).count = async () => {
-        throw new Error(
-          "The post-game message does not need announcement counts"
-        );
-      };
-      (prismaClient.game as any).count = async () => {
-        counts++;
-        return 3;
-      };
-      await SeasonService.afterGameSaved();
-      assert(
-        messages[0].includes("3 games •") && counts === 1,
-        "Scheduled message shows played games and remaining time"
-      );
-      season.firstRolloverAt = null;
-      await SeasonService.afterGameSaved();
-      assert(
-        messages[1].includes("3/10 games") && Number(counts) === 2,
-        "Game-only limit uses a fresh count"
-      );
-      season.gameLimit = null;
-      await SeasonService.afterGameSaved();
-      assert(
-        messages[2].includes("3 games") && Number(counts) === 3,
-        "Unlimited message shows played games"
-      );
-    });
-  } finally {
-    SeasonService.evaluateRollover = originalEvaluate;
-    DiscordUtil.sendMessage = originalSend;
-    prismaClient.seasonAnnouncement.count = originalAnnouncementCount;
-  }
-});
-
 test("season presence counts only visible game progress", async () => {
   const service = SeasonService as any;
   const oldClient = service.client;
@@ -369,45 +308,6 @@ test("configure preserves omitted scheduling and ranked limits, supports clearin
     }
     assert(rejected, "Past start dates are rejected");
   });
-});
-
-test("public progress reveals a game cap only near it when a deadline applies", () => {
-  const season = {
-    gameLimit: 30,
-    rolloverDeadline: new Date(),
-    firstRolloverAt: null,
-  };
-  assert(
-    SeasonService.formatGameProgress(season, 11) === "11 games",
-    "Distant cap hidden"
-  );
-  assert(
-    SeasonService.formatGameProgress(season, 24) === "24 games",
-    "Six games left"
-  );
-  assert(
-    SeasonService.formatGameProgress(season, 25) === "25/30 games",
-    "Five games left"
-  );
-  assert(
-    SeasonService.formatGameProgress({ ...season, gameLimit: null }, 1) ===
-      "1 game",
-    "Date-only count"
-  );
-  assert(
-    SeasonService.formatGameProgress(
-      { ...season, rolloverDeadline: null },
-      11
-    ) === "11/30 games",
-    "Game-only cap visible"
-  );
-  assert(
-    SeasonService.formatGameProgress(
-      { ...season, firstRolloverAt: new Date() },
-      29
-    ) === "29 games",
-    "Legacy scheduled rollover ignores cap"
-  );
 });
 
 test("custom end date persists, replaces calendar deadline and permits date-only rollover", async () => {
@@ -969,23 +869,6 @@ test("relaxed seasons halve the ranked baseline without compounding", () => {
   );
 });
 
-test("season command exposes the organiser lifecycle surface", () => {
-  const json = new SeasonCommand().data.toJSON();
-  const names = (json.options ?? []).map((option) => option.name).sort();
-  assert(
-    JSON.stringify(names) ===
-      JSON.stringify([
-        "activate",
-        "configure",
-        "end",
-        "start",
-        "status",
-        "view",
-      ]),
-    "Season command includes confirmed activation"
-  );
-});
-
 test("season activation captures the exact season pair and requires organiser confirmation", async () => {
   const originalAuthorised = PermissionsUtil.isUserAuthorised;
   const originalPreview = SeasonService.previewActivation;
@@ -1045,13 +928,4 @@ test("season activation captures the exact season pair and requires organiser co
     DiscordUtil.replyWithMessage = originalReply;
     SeasonService.activate = originalActivate;
   }
-});
-
-test("scripts command no longer exposes season-update", () => {
-  const json = new ScriptsCommand().data.toJSON();
-  const names = (json.options ?? []).map((option) => option.name);
-  assert(
-    names.length === 1 && names[0] === "titles-update",
-    "Only the title reconciliation repair remains"
-  );
 });

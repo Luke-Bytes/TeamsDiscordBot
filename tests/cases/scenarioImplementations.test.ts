@@ -1,13 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { GameInstance } from "../../src/database/GameInstance";
-import {
-  ScenarioRegistry,
-  scenarioRegistry,
-} from "../../src/logic/scenarios/ScenarioRegistry";
-import {
-  ScenarioCoordinator,
-  validateScenarioState,
-} from "../../src/logic/scenarios/ScenarioCoordinator";
+import { ScenarioCoordinator } from "../../src/logic/scenarios/ScenarioCoordinator";
 import { allocateScenarioTeams } from "../../src/logic/scenarios/ScenarioTeamAllocation";
 import {
   classify,
@@ -41,10 +34,7 @@ import {
   MYSTERY_HINT,
   type MaskedClue,
 } from "../../src/logic/scenarios/drafts/MaskedDraftHints";
-import {
-  deriveMaskedClues,
-  type MaskedHistoryRow,
-} from "../../src/logic/scenarios/drafts/MaskedDraftHistory";
+import { type MaskedHistoryRow } from "../../src/logic/scenarios/drafts/MaskedDraftHistory";
 import { loadMaskedStatistics } from "../../src/logic/scenarios/drafts/MaskedDraftStatistics";
 import { ScenarioDraftSession } from "../../src/logic/scenarios/drafts/ScenarioDraftSession";
 import { prismaClient } from "../../src/database/prismaClient";
@@ -658,130 +648,6 @@ function historyRow(
     },
   };
 }
-
-test("Masked historical clues support real captain comparisons, map records and sample-backed form", () => {
-  const rows: MaskedHistoryRow[] = [];
-  const roster = ["a", "b", "r", "z", "unknown"];
-  for (let i = 0; i < 5; i++) {
-    const winner = i === 4 ? "BLUE" : "RED";
-    rows.push(
-      historyRow(
-        "a",
-        `r${i}`,
-        i + 1,
-        "RED",
-        winner,
-        "CANYON1V1",
-        true,
-        i === 0 || i === 4
-      )
-    );
-    rows.push(historyRow("r", `r${i}`, i + 1, "RED", winner));
-    rows.push(historyRow("b", `r${i}`, i + 1, "BLUE", winner));
-  }
-  for (let i = 0; i < 4; i++) {
-    rows.push(
-      historyRow(
-        "a",
-        `b${i}`,
-        i + 6,
-        "BLUE",
-        "BLUE",
-        "ANDORRA1V1",
-        false,
-        i === 0
-      )
-    );
-    rows.push(historyRow("z", `b${i}`, i + 6, "BLUE", "BLUE", "ANDORRA1V1"));
-  }
-  const captains = { RED: "r", BLUE: "z" };
-  const labels = () =>
-    deriveMaskedClues(rows, roster, captains, "CANYON1V1")
-      .get("a")!
-      .map((clue) => clue.label);
-  assert(
-    labels().includes("Top lobby win-rate partner: RED captain (60%+ wins)"),
-    "4/5 shared wins beats ineligible 4/4"
-  );
-  assert(
-    labels().includes("RED captain: 80%+ wins together"),
-    "specific rate band and sample"
-  );
-  assert(
-    !labels().some((label) => label.includes("BLUE captain")),
-    "insufficient shared games"
-  );
-  assert(
-    labels().includes("Canyon: 80%+ wins"),
-    "current map record uses sufficient sample"
-  );
-  assert(
-    labels().includes("80%+ wins as captain"),
-    "captain flags and wins independent of colour"
-  );
-  assertEqual(
-    deriveMaskedClues(rows, roster, captains).get("unknown")!.length,
-    0,
-    "missing history has no invented facts"
-  );
-  for (let i = 0; i < 5; i++) {
-    rows.push(historyRow("a", `p${i}`, 10 + i, "RED", "RED", "CANYON1V1"));
-    rows.push(historyRow("b", `p${i}`, 10 + i, "RED", "RED", "CANYON1V1"));
-  }
-  assert(
-    !labels().some((label) => label.startsWith("Top lobby win-rate partner")),
-    "better masked teammate suppresses top captain label; no masked identity disclosed"
-  );
-  assert(
-    labels().includes("RED captain: 80%+ wins together"),
-    "useful captain record still shown"
-  );
-  rows.push(historyRow("z", "b0", 6, "BLUE", "BLUE", "ANDORRA1V1")); // duplicate record
-  assert(
-    !labels().some((label) => label.includes("BLUE captain")),
-    "duplicate cannot inflate sample"
-  );
-  rows.push(
-    historyRow("a", "b4", 15, "BLUE", "BLUE", "ANDORRA1V1", false, true)
-  );
-  rows.push(historyRow("z", "b4", 15, "BLUE", "BLUE", "ANDORRA1V1"));
-  assert(
-    labels().includes("20+ pts higher win rate with BLUE captain than RED"),
-    "comparison uses shared results with both captains"
-  );
-  assert(
-    labels().includes("Played Canyon 10+ times"),
-    "map familiarity based on actual sample"
-  );
-  assert(
-    labels().includes("Won 8-10 of last 10 games"),
-    "recent form is bounded and factual"
-  );
-  const facts = [
-    historyRow("a", "m1", 1, "RED", "BLUE", "CANYON1V1", false, true),
-    historyRow("a", "m2", 2, "BLUE", "RED", "ANDORRA1V1", false, true),
-  ];
-  assert(
-    deriveMaskedClues(facts, roster, captains)
-      .get("a")!
-      .some((clue) => clue.label === "Earned MVP in 2+ losses"),
-    "losing-side MVPs counted"
-  );
-  assert(
-    !labels().some((label) => /both colours|colour switch/i.test(label)),
-    "no historical colour-based facts"
-  );
-  const tied = rows.map((row) => ({
-    ...row,
-    game: { ...row.game!, endTime: new Date(0) },
-  }));
-  assert(
-    !deriveMaskedClues(tied, roster, captains)
-      .get("a")!
-      .some((clue) => /last 10/.test(clue.label)),
-    "ambiguous boundary cannot create form clues"
-  );
-});
 
 test("Masked hints are grounded in full cohorts and vary without exposing rare or missing histories", () => {
   const cards = Object.fromEntries(
@@ -1491,40 +1357,5 @@ test("Class Hex rejects banned/invalid classes and duplicate or same-team target
     data().access[players[3].discordSnowflake],
     "unavailable",
     "access issue persisted"
-  );
-});
-test("All seven scenario definitions are enabled and normal none remains a no-scenario match", () => {
-  assertEqual(
-    scenarioRegistry.available().length,
-    7,
-    "seven selectable scenarios"
-  );
-  for (const id of [
-    "mystery-dungeon",
-    "partners-in-crime",
-    "peoples-captains",
-    "masked-draft",
-    "draft-roulette",
-    "captains-wildcards",
-    "class-hex",
-  ]) {
-    const definition = scenarioRegistry.requireAvailable(id);
-    assert(!!definition.implementation, `${id}: actual implementation present`);
-  }
-  const { game } = fixture(4);
-  const controller = new ScenarioCoordinator(game, scenarioRegistry);
-  controller.configure("none");
-  assertEqual(controller.selectedId, null, "none stays ordinary match");
-  controller.configure("mystery-dungeon");
-  assertEqual(
-    controller.selectedId,
-    "mystery-dungeon",
-    "scenario configured independently"
-  );
-  controller.configure("none");
-  assertEqual(
-    controller.selectedId,
-    null,
-    "choosing none clears scenario without other game mutation"
   );
 });

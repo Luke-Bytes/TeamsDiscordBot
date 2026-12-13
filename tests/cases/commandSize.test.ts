@@ -44,6 +44,8 @@ test("all registered commands fit Discord's aggregate size limit in both scopes"
       "recover",
       "resolve-delivery",
       "registered",
+      "lock",
+      "swap",
       "close",
       "cancel-availability",
       "start",
@@ -60,7 +62,7 @@ test("all registered commands fit Discord's aggregate size limit in both scopes"
         "options" in games &&
         JSON.stringify(games.options?.map((o) => o.name)) ===
           JSON.stringify(expected),
-      "All 17 match operations retained"
+      "All 19 match operations retained"
     );
   }
 });

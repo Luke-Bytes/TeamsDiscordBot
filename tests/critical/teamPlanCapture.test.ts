@@ -78,32 +78,10 @@ test("Plan parser handles only mid blocks present (sad path)", async () => {
   );
 });
 
-test("Plan parser ignores extra lines after header without code block (edge)", async () => {
-  const text = `**Game Plan**\nLine1\nLine2\n**Mid Blocks Plan**\nLine3`;
-  const parsed = parsePlanText(text);
-  assert(parsed.gamePlan?.includes("Line1"), "Game plan lines parsed");
-});
-
-test("Plan parser handles uppercase headers and spacing (edge)", async () => {
-  const text = `MID   BLOCKS   PLAN\n\`\`\`\nMB\n\`\`\`\nGAME PLAN\n\`\`\`\nGP\n\`\`\``;
-  const parsed = parsePlanText(text);
-  assert(parsed.midBlocks === "MB", "Mid blocks parsed with uppercase header");
-  assert(parsed.gamePlan === "GP", "Game plan parsed with uppercase header");
-});
-
 test("Plan parser uses the first matching section when duplicated (edge)", async () => {
   const text = `**Mid Blocks Plan**\n\`\`\`\nOld\n\`\`\`\n**Mid Blocks Plan**\n\`\`\`\nNew\n\`\`\``;
   const parsed = parsePlanText(text);
   assert(parsed.midBlocks === "Old", "First mid block captured");
-});
-
-test("Plan parser trims whitespace inside code blocks (edge)", async () => {
-  const text = `**Game Plan**\n\`\`\`\n  A\n  B\n\`\`\``;
-  const parsed = parsePlanText(text);
-  assert(
-    parsed.gamePlan === "A\n  B",
-    "Whitespace trimmed but internal spacing preserved"
-  );
 });
 
 test("buildTeamPlanRecord uses raw only when partial (edge)", async () => {

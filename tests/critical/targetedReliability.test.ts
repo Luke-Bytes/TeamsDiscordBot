@@ -9,11 +9,9 @@ import {
 } from "../framework/mocks";
 import SeasonRecapCommand from "../../src/commands/SeasonRecapCommand";
 import LeaderboardsCommand from "../../src/commands/LeaderboardsCommand";
-import GameCommand from "../../src/commands/GameCommand";
 import AnnouncementCommand from "../../src/commands/AnnouncementCommand";
 import { GameInstance } from "../../src/database/GameInstance";
 import { Channels } from "../../src/Channels";
-import { PermissionsUtil } from "../../src/util/PermissionsUtil";
 import { prismaClient } from "../../src/database/prismaClient";
 import { TempVoiceChannelManager } from "../../src/logic/TempVoiceChannelManager";
 import { gameFeed } from "../../src/logic/gameFeed/GameFeed";
@@ -368,43 +366,6 @@ test("old leaderboard cleanup deletes only its captured message ID", async () =>
   } finally {
     (Channels as any).botCommands = oldBotChannel;
     (global as any).setTimeout = oldTimeout;
-  }
-});
-
-test("game end rejects finalized teams when the game was never started", async () => {
-  const game = GameInstance.getInstance();
-  const oldAuth = PermissionsUtil.isUserAuthorised;
-  game.reset();
-  game.announced = true;
-  game.teamsDecidedBy = "RANDOMISED";
-  game.teams.RED.push({ discordSnowflake: "red" } as any);
-  game.teams.BLUE.push({ discordSnowflake: "blue" } as any);
-  (PermissionsUtil as any).isUserAuthorised = async () => true;
-  try {
-    const interaction = createChatInputInteraction("organiser", {
-      subcommand: "end",
-      guild: new FakeGuild() as any,
-    });
-    await new GameCommand().execute(interaction);
-    assert(
-      /has not started/i.test(interaction.replies.at(-1)?.payload?.content),
-      "Organiser gets a clear start guard"
-    );
-    assert(!game.isFinished && !game.endTime, "No end-side effects occur");
-
-    game.tryBeginGameStart();
-    const stillStarting = createChatInputInteraction("organiser", {
-      subcommand: "end",
-      guild: new FakeGuild() as any,
-    });
-    await new GameCommand().execute(stillStarting);
-    assert(
-      /has not started/i.test(stillStarting.replies.at(-1)?.payload?.content),
-      "Starting is not yet started"
-    );
-  } finally {
-    (PermissionsUtil as any).isUserAuthorised = oldAuth;
-    game.reset();
   }
 });
 

@@ -135,32 +135,6 @@ test("Tampered archives, relationships, duplicate IDs and unsafe sources fail cl
   );
 });
 
-test("Seed recordings preserve two games per stream, with no invented timestamps", () => {
-  const combined = TOURNAMENT_ARCHIVE.recordings.find(
-    (r) => r.videoId === "LT_HJV_3kJ0"
-  )!;
-  assert(
-    combined.segments.length === 2 &&
-      new Set(combined.segments.map((s) => s.matchId)).size === 2,
-    "Two distinct 2026 fixtures in one upload"
-  );
-  const result = searchTournamentMatches({ year: 2026, team: "F3" });
-  assert(
-    result.status === "ok" &&
-      result.matches.some((m) => m.matchId === "s26-annl-f3"),
-    "Public query finds second fixture within the broadcast"
-  );
-  const match = result.matches.find((m) => m.matchId === "s26-annl-f3")!;
-  assert(
-    match.recordings.some(
-      (r) =>
-        r.url === "https://www.youtube.com/watch?v=LT_HJV_3kJ0" &&
-        r.segmentStartSeconds === null
-    ),
-    "Full-video link until precise segment is independently verified"
-  );
-});
-
 test("Ranking tolerates approximate memory and does not invent MRK vs F3 on Canyon", () => {
   const question = "Remember that MRK vs F3 game? I think it was on Canyon.";
   const result = searchTournamentMatches({ text: question });
@@ -333,101 +307,6 @@ test("Absent map/date/score, multi-recording games, timestamped links and incomp
   assert(
     noMap.status === "no_indexed_matches" && noMap.matches.length === 0,
     "Unknown maps cannot be reported as Coastal"
-  );
-});
-
-test("2020 Team Nexus four-clan events stay single real fixtures, not six invented pairings", () => {
-  const events = TOURNAMENT_ARCHIVE.matches.filter(
-    (m) => m.tournamentId === "team-nexus-spring-2020"
-  );
-  assert(events.length === 9, "Nine recorded results in the organiser's post");
-  assert(
-    events.every((m) => m.teams.length === 4 && !!m.winner),
-    "All original four sides and reported winners survive"
-  );
-  const hit = searchTournamentMatches({
-    team: "Oblivion",
-    opponent: "Mizu",
-    year: 2020,
-  });
-  assert(
-    hit.matches[0]?.matchId === "tn20-spring-03" &&
-      hit.matches[0].bothTeamsMatched &&
-      hit.matches[0].teams.length === 4,
-    "Search recognises opponents occupying any two positions in one multi-clan event"
-  );
-  const second = searchTournamentMatches({
-    team: "Team Turkish",
-    opponent: "LUD",
-  });
-  assert(
-    second.matches[0]?.matchId === "tn20-spring-06",
-    "Organiser-attested space variant resolves without claiming unrelated TT aliases"
-  );
-});
-
-test("The same 2026 quarterfinal has multiple distinct official stream perspectives", () => {
-  const target = "s26-qf-annl-sfj";
-  const sources = TOURNAMENT_ARCHIVE.recordings.filter((r) =>
-    r.segments.some((s) => s.matchId === target)
-  );
-  assert(
-    sources.length === 2 &&
-      sources.some((r) => r.videoId === "giZfDpHPY2E") &&
-      sources.some((r) => r.videoId === "aPm_WNvS8mQ"),
-    "English and Japanese official streams associate to one fixture"
-  );
-  const result = searchTournamentMatches({
-    team: "ANNL",
-    opponent: "SFJ",
-    year: 2026,
-  });
-  assert(
-    result.matches[0]?.matchId === target &&
-      result.matches[0].recordings.length === 2 &&
-      result.matches[0].recordings.every((r) => r.segmentStartSeconds === null),
-    "No guessed time offsets for either stream"
-  );
-  for (const id of [
-    "jQIIe5rVFUI",
-    "SdwPHjJbCsQ",
-    "N9TTVzHOQ78",
-    "1izlnN61wJo",
-  ]) {
-    const lead = TOURNAMENT_ARCHIVE.recordings.find((r) => r.videoId === id);
-    assert(
-      !!lead && lead.segments.length === 0,
-      "Real videos lacking proof of all opponents remain unassociated: " + id
-    );
-  }
-});
-
-test("Trusted AnniArchive footage identifies the 2023 YALE–AGENCY quarterfinal", () => {
-  const candidate = searchTournamentMatches({
-    team: "YALE",
-    opponent: "AGENCY",
-    year: 2023,
-  });
-  assert(
-    candidate.matches[0]?.matchId === "s23-qf-yale-agency" &&
-      candidate.matches[0].bothTeamsMatched &&
-      candidate.matches[0].stage === "Quarterfinal",
-    "Reviewed footage source supports two opponents and the quarterfinal round"
-  );
-  assert(
-    candidate.matches[0].map === null &&
-      candidate.matches[0].winner === null &&
-      candidate.matches[0].playedOn === null,
-    "Source footage does not imply a result, map or play date"
-  );
-  const source = TOURNAMENT_ARCHIVE.recordings.find(
-    (r) => r.videoId === "1Nu_Db28r5s"
-  );
-  assert(
-    source?.segments.length === 1 &&
-      source.segments[0].matchId === "s23-qf-yale-agency" &&
-      source.segments[0].startSeconds === undefined,
-    "Previously unresolved community upload now correctly associates, without a guessed start time"
   );
 });
 

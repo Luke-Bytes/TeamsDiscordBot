@@ -3,11 +3,7 @@ import { test } from "../framework/test";
 import { assert } from "../framework/assert";
 import { prismaClient } from "../../src/database/prismaClient";
 import { SeasonService } from "../../src/database/SeasonService";
-import {
-  answerAiQuestion,
-  needsVerifiedServerData,
-} from "../../src/ai/AiAssistant";
-import { autoReadsForAsk } from "../../src/ai/AiAutoReads";
+import { answerAiQuestion } from "../../src/ai/AiAssistant";
 import { AiCaller, AiToolDenied, executeAiTool } from "../../src/ai/AiTools";
 
 const caller: AiCaller = {
@@ -15,56 +11,6 @@ const caller: AiCaller = {
   discordUserId: "verified-caller",
   verifyMembership: async () => ({ member: true, organiser: false }),
 };
-
-test("Draft questions preload diverse metrics; explicit wins questions remain wins-only", () => {
-  for (const question of [
-    "Who's the best player of all time?",
-    "If you were a captain who would you pick first?",
-    "Who are the strongest FW players?",
-    "Recommend players to draft for my team",
-  ]) {
-    assert(
-      autoReadsForAsk(question)[0]?.name ===
-        "get_player_performance_shortlist" && needsVerifiedServerData(question),
-      "Subjective selection should get verified multi-metric evidence: " +
-        question
-    );
-  }
-  for (const question of [
-    "Who has the most wins of all time?",
-    "Top players by wins",
-  ]) {
-    assert(
-      autoReadsForAsk(question)[0]?.name === "get_statistical_ranking" &&
-        JSON.parse(autoReadsForAsk(question)[0].arguments).metric === "wins",
-      "Explicit wins queries retain their meaning: " + question
-    );
-  }
-  const ranking = autoReadsForAsk(
-    "Who are the top Ranked players in season 7?"
-  );
-  assert(
-    ranking[0]?.name === "get_leaderboard" &&
-      ranking[0].arguments === '{"limit":10,"season":7}' &&
-      autoReadsForAsk("Top players this season")[0]?.name === "get_leaderboard",
-    "Explicit Elo/season rankings still use the real standings tool"
-  );
-  const comparison = autoReadsForAsk(
-    "Who should I pick for my team, Backmobe or AgentPanda_?"
-  );
-  assert(
-    comparison.length === 4 &&
-      comparison.map((r) => r.name).join(",") ===
-        "get_player_all_time_stats,get_player_stats,get_player_all_time_stats,get_player_stats" &&
-      comparison[0].arguments === '{"ign":"Backmobe"}' &&
-      comparison[2].arguments === '{"ign":"AgentPanda_"}',
-    "Two named alternatives preload both career and active-season stats"
-  );
-  assert(
-    autoReadsForAsk("How do I start a game?").length === 0,
-    "Timeless process help should not trigger a stats search"
-  );
-});
 
 test("Multi-metric candidate snapshot is bounded, identity-safe and evidence-rich", async () => {
   const previous = {

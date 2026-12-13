@@ -48,14 +48,21 @@ import {
 import { eventTeamService } from "../logic/EventTeamService";
 import { eventGameAnnouncementSummary } from "../logic/EventGameAnnouncementSummary";
 import { summaryEmbeds } from "../util/DiscordPresentation";
+import {
+  liveRoster,
+  resolveRosterGame,
+  swapRosterPlayer,
+} from "../logic/EventGameRoster";
+import { rosterLocked } from "../logic/EventGameRosterState";
+import { lockedRosterReport } from "../logic/EventGameRosterReport";
 
-function gameOption(s: SlashCommandSubcommandBuilder) {
+function gameOption(s: SlashCommandSubcommandBuilder, required = true) {
   return s.addIntegerOption((o) =>
     o
       .setName("game")
       .setDescription("Event game number")
       .setMinValue(1)
-      .setRequired(true)
+      .setRequired(required)
   );
 }
 function typeOption(
@@ -294,6 +301,31 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
         .setName("game")
         .setDescription("Game number (defaults to latest active game)")
         .setMinValue(1)
+    )
+  );
+  sub("lock", "Lock rosters and open substitutes", (s) =>
+    gameOption(s, false).addBooleanOption((o) =>
+      o
+        .setName("accept_unknown")
+        .setDescription("Explicitly accept unverified registrations")
+    )
+  );
+  sub("swap", "Replace a locked player with an available teammate", (s) =>
+    gameOption(
+      s
+        .addStringOption((o) =>
+          o
+            .setName("out")
+            .setDescription("Outgoing IGN or ID")
+            .setRequired(true)
+        )
+        .addStringOption((o) =>
+          o
+            .setName("in")
+            .setDescription("Substitute IGN or ID")
+            .setRequired(true)
+        ),
+      false
     )
   );
   sub("close", "Freeze availability; retries only unverified teams", (s) =>
@@ -603,10 +635,18 @@ export async function executeEventGame(
       requested == null
         ? await eventGameService.current(guildId, id)
         : await eventGameService.get(guildId, id, requested);
+    if (rosterLocked(game))
+      return lockedRosterReport(
+        game,
+        game.status === "SCHEDULED" ? await liveRoster(guild, game) : undefined
+      );
     return registeredGameReport(game, await liveAvailability(guild, game));
   }
-  const number = o.getInteger("game", true);
-  const g = await eventGameService.get(guildId, id, number);
+  const g =
+    action === "lock" || action === "swap"
+      ? await resolveRosterGame(guildId, id, o.getInteger("game"))
+      : await eventGameService.get(guildId, id, o.getInteger("game", true));
+  const number = g.number;
   const teamId = (name: string) =>
     resolveGameTeam(
       name,
@@ -706,12 +746,23 @@ export async function executeEventGame(
           o.getString("reason", true)
         )
       );
+    case "swap":
+      await swapRosterPlayer(
+        guild,
+        g,
+        actor,
+        o.getString("out", true),
+        o.getString("in", true)
+      );
+      return `Game #${number}: roster substitution saved.`;
+    case "lock":
     case "close": {
       const closed = await closeAvailability(
         guild,
         g,
         actor,
-        o.getBoolean("accept_unknown") ?? false
+        o.getBoolean("accept_unknown") ?? false,
+        action === "lock"
       );
       return refresh(
         closed,
@@ -719,8 +770,10 @@ export async function executeEventGame(
           "\n" +
           availabilityReport(closed, closed.availability) +
           (closed.availabilityStatus === "CLOSING"
-            ? "\nRetry close or explicitly accept unknown results."
-            : "")
+            ? "\nRetry locking or explicitly accept unknown results."
+            : rosterLocked(closed) && closed.status === "SCHEDULED"
+              ? "\nRosters locked — substitutes open for verified teams. Use /event-game registered to check current availability."
+              : "")
       );
     }
     case "cancel-availability":

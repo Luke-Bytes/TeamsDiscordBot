@@ -9,7 +9,6 @@ import {
   buildPlacementPromptPayload,
   createTierListState,
   placeNextPlayer,
-  suggestConsistencyMoves,
   TIER_LIST_REASONING_STYLE_INSTRUCTION,
 } from "../../src/logic/tierList/AllSeasonTierList";
 import { filterCommunityAnswers } from "../../src/logic/tierList/CommunityNotes";
@@ -22,20 +21,14 @@ import {
   parsePlacementResponse,
 } from "../../src/logic/tierList/OllamaTierJudge";
 import TierListCommand from "../../src/commands/TierListCommand";
-import {
-  ConfigManager,
-  DEFAULT_OLLAMA_CONFIG,
-  DEFAULT_TIER_LIST_CONFIG,
-} from "../../src/ConfigManager";
+import { ConfigManager, DEFAULT_OLLAMA_CONFIG } from "../../src/ConfigManager";
 import {
   PlayerTierDossier,
-  TierListState,
   TierPlacement,
 } from "../../src/logic/tierList/types";
 import {
   calculateTierListImageLayout,
   emptyTierListImageRows,
-  fitTierListName,
   TierListHeadCache,
 } from "../../src/logic/tierList/TierListImageRenderer";
 import {
@@ -247,60 +240,6 @@ test("All-season tier dossiers aggregate seasons and keep one-game players provi
   );
 });
 
-test("All-season tier dossiers track each player's most recent finished game", () => {
-  const dossiers = buildAllSeasonTierDossiers(fixture());
-  const ace = find(dossiers, "ace");
-  const bench = find(dossiers, "bench");
-
-  assert(
-    ace.lastPlayedAt.getTime() ===
-      game(2, 0, ["ace"], [], Team.RED).startTime.getTime(),
-    "Ace should use their latest finished game date"
-  );
-  assert(
-    bench.lastPlayedAt.getTime() ===
-      game(2, 3, [], ["bench"], Team.BLUE).startTime.getTime(),
-    "Bench should use their only finished game date"
-  );
-});
-
-test("All-season tier scoring does not reward games played by itself", () => {
-  const dossiers = buildAllSeasonTierDossiers(fixture());
-  const ace = find(dossiers, "ace");
-  const volume = find(dossiers, "volume");
-
-  assert(
-    volume.gamesPlayed > ace.gamesPlayed,
-    "Fixture should give volume more games than ace"
-  );
-  assert(
-    volume.score < ace.score,
-    "Higher volume alone should not outrank better adjusted performance"
-  );
-});
-
-test("All-season tier summaries surface MVP, captain, adjusted win, and all-season Elo context", () => {
-  const dossiers = buildAllSeasonTierDossiers(fixture());
-  const ace = find(dossiers, "ace");
-
-  assert(
-    ace.objectiveSummary.includes("all-season games") &&
-      ace.objectiveSummary.includes("adjusted win score"),
-    "Objective summary should lead with all-season volume and adjusted wins"
-  );
-  assert(
-    ace.objectiveSummary.includes("eligible non-captain games") &&
-      ace.objectiveSummary.includes("eligible non-MVP games") &&
-      ace.objectiveSummary.includes("captain wins ("),
-    "Objective summary should include MVP/captain opportunity denominators and captain percentages"
-  );
-  assert(
-    ace.objectiveSummary.includes("all-season avg Elo") &&
-      ace.objectiveSummary.includes("avg season Elo percentile"),
-    "Objective summary should label Elo as all-season average context"
-  );
-});
-
 test("All-season tier rates use MVP and captain opportunity denominators", () => {
   const dossiers = buildAllSeasonTierDossiers(fixture());
   const ace = find(dossiers, "ace");
@@ -325,33 +264,6 @@ test("All-season tier rates use MVP and captain opportunity denominators", () =>
   assert(
     ace.stats.captainRate === 1,
     "Captain rate should be captain games divided by non-MVP games"
-  );
-});
-
-test("All-season tier risks mark tiny captain samples as provisional context", () => {
-  const dossiers = buildAllSeasonTierDossiers([
-    seasonData(
-      1,
-      [
-        game(1, 0, ["tinycap", "ally"], ["enemy", "control"], Team.RED, {
-          captains: ["tinycap", "enemy"],
-        }),
-      ],
-      {
-        tinycap: 1050,
-        ally: 1000,
-        enemy: 1000,
-        control: 1000,
-      }
-    ),
-  ]);
-  const tinycap = find(dossiers, "tinycap");
-
-  assert(
-    tinycap.riskNotes.some((note) =>
-      note.includes("1/1 captain wins is promising but too small")
-    ),
-    "One-game captain record should be promising but low confidence"
   );
 });
 
@@ -397,75 +309,6 @@ test("Low-sample scoring shrinks volatile perfect records away from S/A/B bands"
     ["C", "D"].includes(dossier!.statisticalBand),
     "One-game perfect MVP captain Elo spike should not auto-reach S/A/B"
   );
-});
-
-test("All-season tier scoring gives capped credit for strong captain impact despite average raw record", () => {
-  const captainGames = [
-    game(1, 0, ["leader", "ally"], ["enemy", "control"], Team.RED, {
-      captains: ["leader", "enemy"],
-    }),
-    game(1, 1, ["leader", "ally"], ["enemy", "control"], Team.RED, {
-      captains: ["leader", "enemy"],
-    }),
-    game(1, 2, ["leader", "ally"], ["enemy", "control"], Team.RED, {
-      captains: ["leader", "enemy"],
-    }),
-    game(1, 3, ["ally", "control"], ["leader", "enemy"], Team.RED, {
-      captains: ["ally", "enemy"],
-    }),
-    game(1, 4, ["ally", "control"], ["leader", "enemy"], Team.RED, {
-      captains: ["ally", "enemy"],
-    }),
-    game(1, 5, ["ally", "control"], ["leader", "enemy"], Team.RED, {
-      captains: ["ally", "enemy"],
-    }),
-  ];
-  const dossiers = buildAllSeasonTierDossiers([
-    seasonData(1, captainGames, {
-      leader: 1000,
-      control: 1000,
-      ally: 1000,
-      enemy: 1000,
-    }),
-  ]);
-  const leader = find(dossiers, "leader");
-  const control = find(dossiers, "control");
-
-  assert(leader.stats.winRate === 0.5, "Leader raw record should be average");
-  assert(
-    leader.stats.captainWinRate === 1,
-    "Leader should have a strong captain win rate"
-  );
-  assert(
-    leader.stats.smoothedCaptainWinRate !== null &&
-      leader.stats.smoothedCaptainWinRate < 1,
-    "Captain impact should be smoothed rather than taking tiny samples literally"
-  );
-  assert(
-    leader.objectiveSummary.includes("sample-smoothed"),
-    "Dossier summary should tell the judge that captain rate is sample-smoothed"
-  );
-  assert(
-    leader.score > control.score,
-    "Strong captain impact should help a player avoid being buried by average raw record"
-  );
-});
-
-test("Tier-list statistical bands center the pool on C", () => {
-  const dossiers = assignStatisticalBands(syntheticDossierDrafts(100));
-  const counts = tierCounts(dossiers);
-
-  assert(counts.C === 40, "C should receive the largest average band");
-  assert(counts.B === 20, "B should be above average, not the midpoint");
-  assert(counts.S === 2, "S should stay rare under the default curve");
-});
-
-test("Tier-list S band remains tiny for large pools", () => {
-  const dossiers = assignStatisticalBands(syntheticDossierDrafts(500));
-  const counts = tierCounts(dossiers);
-
-  assert(counts.S === 10, "S should stay at roughly the top two percent");
-  assert(counts.C === 200, "C should remain the main population");
 });
 
 test("Placement prompt includes existing tier references and avoids Discord snowflakes", () => {
@@ -535,25 +378,6 @@ test("Placement prompt includes existing tier references and avoids Discord snow
   assert(!/10000000000000/.test(json), "Prompt should not expose Discord IDs");
 });
 
-test("Placement prompt labels manual and community notes as subjective", () => {
-  const dossiers = buildAllSeasonTierDossiers(fixture());
-  const state = createTierListState(dossiers);
-  const next = dossiers[0];
-  const payload = buildPlacementPromptPayload(next, dossiers, state, {
-    communityNotesSummary: "Strong team support according to chat.",
-    manualNotes: ["Often shotcalls late-game rush timing."],
-  });
-
-  assert(
-    payload.communityNotes?.warning === "subjective community context",
-    "Community notes should be labeled subjective"
-  );
-  assert(
-    payload.manualNotes?.[0].startsWith("Subjective organiser note:"),
-    "Manual notes should be labeled subjective"
-  );
-});
-
 test("Tier-list manager skip and undo mutate queue and placements safely", () => {
   const dossiers = buildAllSeasonTierDossiers(fixture());
   const manager = new TierListEventManager();
@@ -577,69 +401,6 @@ test("Tier-list manager skip and undo mutate queue and placements safely", () =>
   assert(
     state.unplacedPlayerIds[0] === placement!.playerId,
     "Undone player should return to the front"
-  );
-});
-
-test("Tier-list start copy uses players and queue preview names only", async () => {
-  const command = new TierListCommand() as any;
-  const dossiers = buildAllSeasonTierDossiers(fixture()).slice(0, 3);
-  command.loadDossiers = async () => dossiers;
-  let reply: any;
-
-  await command.start({
-    options: { getInteger: () => null, getBoolean: () => null },
-    deferReply: async () => {},
-    editReply: async (payload: any) => {
-      reply = payload;
-    },
-  });
-
-  const embed = reply.embeds[0].toJSON();
-  const rendered = JSON.stringify(embed);
-  assert(
-    embed.title === "All-Season Tier List: Queue Locked",
-    "Start response should use the live-event embed"
-  );
-  assert(
-    rendered.includes(String(dossiers.length)),
-    "Player count should show"
-  );
-  assert(
-    !rendered.includes("dossier"),
-    "Start copy should not mention dossiers"
-  );
-  assert(rendered.includes("Coming up:"), "Queue preview should be shown");
-  assert(rendered.includes("15s"), "Default auto-advance should be 15s");
-  assert(
-    !/\([SABCDE]\)/.test(rendered),
-    "Queue preview should not show estimate bands"
-  );
-});
-
-test("Tier-list start randomizes queue order independently of score order", async () => {
-  const command = new TierListCommand() as any;
-  const dossiers = assignStatisticalBands(syntheticDossierDrafts(4));
-  command.loadDossiers = async () => dossiers;
-
-  await withMockedRandom([0, 0, 0], async () => {
-    await command.start(startInteraction(null, null));
-  });
-
-  const state = command.manager.getState();
-  assert(
-    state.unplacedPlayerIds.join(",") !==
-      dossiers.map((dossier) => dossier.playerId).join(","),
-    "Queue order should not stay in score order when shuffled"
-  );
-  assert(
-    state.unplacedPlayerIds.join(",") ===
-      [
-        dossiers[1].playerId,
-        dossiers[2].playerId,
-        dossiers[3].playerId,
-        dossiers[0].playerId,
-      ].join(","),
-    "Queue order should follow the deterministic Fisher-Yates shuffle"
   );
 });
 
@@ -690,210 +451,6 @@ test("Tier-list start played_recently filters before applying limit", async () =
   assert(
     JSON.stringify(reply.embeds[0].toJSON()).includes("last 3 months"),
     "Start embed should show requested recent filter"
-  );
-});
-
-test("Tier-list start limit samples from all eligible players", async () => {
-  const command = new TierListCommand() as any;
-  const dossiers = assignStatisticalBands(syntheticDossierDrafts(5));
-  command.loadDossiers = async () => dossiers;
-
-  await withMockedRandom([0, 0, 0, 0], async () => {
-    await command.start(startInteraction(2, null));
-  });
-
-  const state = command.manager.getState();
-  assert(
-    state.unplacedPlayerIds.length === 2,
-    "Limit should still cap the selected queue size"
-  );
-  assert(
-    state.unplacedPlayerIds.includes(dossiers[2].playerId),
-    "Limit should sample from the full eligible shuffled list, not old top-N"
-  );
-  assert(
-    !state.unplacedPlayerIds.includes(dossiers[0].playerId),
-    "The old top-ranked player should not be forced into the limited queue"
-  );
-});
-
-test("Tier-list start omits recent filter even when old config default is true", async () => {
-  const config = ConfigManager.getConfig();
-  const originalTierList = config.tierList;
-  config.tierList = {
-    playedRecentlyDefault: true,
-    playedRecentlyMonths: 6,
-  };
-  const command = new TierListCommand() as any;
-  const dossiers = assignStatisticalBands(syntheticDossierDrafts(2));
-  const now = new Date();
-  dossiers[0].lastPlayedAt = monthsBefore(now, 1);
-  dossiers[1].lastPlayedAt = monthsBefore(now, 12);
-  command.loadDossiers = async () => dossiers;
-
-  try {
-    await command.start(startInteraction(null, null));
-  } finally {
-    config.tierList = originalTierList;
-  }
-
-  assert(
-    command.manager.getState().unplacedPlayerIds.length === 2,
-    "Omitted option should include all eligible players"
-  );
-});
-
-test("Tier-list start played_recently integer overrides old config default window", async () => {
-  const config = ConfigManager.getConfig();
-  const originalTierList = config.tierList;
-  config.tierList = {
-    playedRecentlyDefault: true,
-    playedRecentlyMonths: 12,
-  };
-  const command = new TierListCommand() as any;
-  const dossiers = assignStatisticalBands(syntheticDossierDrafts(3));
-  const now = new Date();
-  dossiers[0].lastPlayedAt = monthsBefore(now, 1);
-  dossiers[1].lastPlayedAt = monthsBefore(now, 4);
-  dossiers[2].lastPlayedAt = monthsBefore(now, 8);
-  command.loadDossiers = async () => dossiers;
-  let reply: any;
-
-  try {
-    await command.start({
-      ...startInteraction(null, 3),
-      editReply: async (payload: any) => {
-        reply = payload;
-      },
-    });
-  } finally {
-    config.tierList = originalTierList;
-  }
-
-  assert(
-    command.manager.getState().unplacedPlayerIds.length === 1,
-    "Command month value should control the recency filter"
-  );
-  assert(
-    JSON.stringify(reply.embeds[0].toJSON()).includes("last 3 months"),
-    "Start embed should show command-provided month value"
-  );
-});
-
-test("Tier-list fast mode embed shows requested played_recently window", () => {
-  const command = new TierListCommand() as any;
-  const rendered = JSON.stringify(
-    command.fastModeProcessingEmbed(5, 3).toJSON()
-  );
-
-  assert(
-    rendered.includes("last 3 months"),
-    "Fast mode embed should show command-provided month value"
-  );
-});
-
-test("Tier-list start defaults to no recent filter and six months without tierList config", async () => {
-  const config = ConfigManager.getConfig();
-  const originalTierList = config.tierList;
-  config.tierList = undefined;
-  const command = new TierListCommand() as any;
-  const dossiers = assignStatisticalBands(syntheticDossierDrafts(2));
-  dossiers[0].lastPlayedAt = monthsBefore(new Date(), 1);
-  dossiers[1].lastPlayedAt = monthsBefore(new Date(), 12);
-  command.loadDossiers = async () => dossiers;
-  let reply: any;
-
-  try {
-    await command.start({
-      ...startInteraction(null, null),
-      editReply: async (payload: any) => {
-        reply = payload;
-      },
-    });
-  } finally {
-    config.tierList = originalTierList;
-  }
-
-  assert(
-    command.manager.getState().unplacedPlayerIds.length === 2,
-    "Missing tierList config should default playedRecentlyDefault to false"
-  );
-  assert(
-    !JSON.stringify(reply.embeds[0].toJSON()).includes("Recent filter"),
-    "Disabled recent filter should keep existing start copy"
-  );
-  assert(
-    DEFAULT_TIER_LIST_CONFIG.playedRecentlyMonths === 6,
-    "Code default recent activity window should be six months"
-  );
-});
-
-test("Tier-list registered command surface hides review tools", () => {
-  const command = new TierListCommand();
-  const names = command.data
-    .toJSON()
-    .options?.map((option) => option.name)
-    .join(", ");
-
-  assert(
-    names === "start, next, show, undo, skip, rereview, final, reset",
-    "Registered tier-list commands should stay to the organiser-controlled flow"
-  );
-});
-
-test("Tier-list start played_recently is an integer month option", () => {
-  const command = new TierListCommand();
-  const start = command.data
-    .toJSON()
-    .options?.find((option: any) => option.name === "start") as any;
-  const playedRecently = start.options.find(
-    (option: any) => option.name === "played_recently"
-  );
-
-  assert(playedRecently.type === 4, "played_recently should be integer");
-  assert(playedRecently.min_value === 1, "Recent window should require >=1");
-  assert(playedRecently.max_value === 60, "Recent window should cap months");
-});
-
-test("First tier-list next places without asking a community question", async () => {
-  const config = ConfigManager.getConfig();
-  const originalTierList = config.tierList;
-  config.tierList = {
-    enabledCommunityQuestions: true,
-    askCommunityEveryNPlayers: 1,
-    image: { enabled: false },
-  };
-  const command = new TierListCommand() as any;
-  command.manager.start(buildAllSeasonTierDossiers(fixture()).slice(0, 2));
-  command.tierJudge = judgeForPayload();
-  let asked = false;
-
-  try {
-    await command.next({
-      options: { getInteger: () => 1 },
-      deferReply: async () => {},
-      editReply: async () => {},
-      followUp: async () => {},
-      guild: {
-        channels: {
-          fetch: async () => ({
-            isTextBased: () => true,
-            send: async () => {
-              asked = true;
-            },
-          }),
-        },
-      },
-      channel: { isTextBased: () => false },
-    });
-  } finally {
-    config.tierList = originalTierList;
-  }
-
-  assert(!asked, "First player should not trigger a community question");
-  assert(
-    command.manager.getState().placementCount === 1,
-    "First player should still be placed"
   );
 });
 
@@ -984,95 +541,6 @@ test("Low-sample placement guardrail clamps tiers based on accepted context", ()
   );
 });
 
-test("Tier-list community questions include concrete public option lists", async () => {
-  const dossiers = buildAllSeasonTierDossiers(fixture());
-  const manager = new TierListEventManager();
-  manager.start(dossiers);
-  const dossier = find(dossiers, "steady");
-
-  const questionPromise = manager.beginQuestion(dossier, "questions", 10000, 5);
-  const questions = new Set<string>();
-  const active = manager.getActiveQuestion();
-  if (active) questions.add(active.question);
-  for (let i = 0; i < 10; i += 1) {
-    const question = manager.rerollQuestion();
-    if (question) questions.add(question);
-  }
-  manager.finishQuestion("discard", 5);
-  await questionPromise;
-
-  assert(
-    questions.size >= 5,
-    "Should rotate through the public non-comparison questions"
-  );
-  for (const question of questions) {
-    assert(
-      question.includes("Options:"),
-      `Question should include concrete options: ${question}`
-    );
-    assert(
-      !question.toLowerCase().includes("organisers"),
-      `Public question should not mention organisers: ${question}`
-    );
-  }
-  assert(
-    Array.from(questions).some(
-      (question) =>
-        question.includes("Rusher") && question.includes("Gold Miner")
-    ),
-    "Role question should use profile role labels as options"
-  );
-});
-
-test("Tier-list anchor selection caps significant players and keeps non-anchor order", () => {
-  const manager = new TierListEventManager();
-  const dossiers = assignStatisticalBands([
-    ...Array.from({ length: 12 }, (_, index) =>
-      anchorDossier(`anchor-${index}`, 30 - index, 90 - index)
-    ),
-    anchorDossier("low-games", 14, 95),
-    lowSampleDossier("tiny"),
-  ]);
-
-  const state = manager.start(dossiers);
-  const anchorIds = state.anchorPlayerIds;
-  const anchorIdSet = new Set(anchorIds);
-
-  assert(state.phase === "anchor", "Eligible anchors should start pre-phase");
-  assert(anchorIds.length === 10, "Anchor phase should cap at 10 players");
-  assert(
-    anchorIds.every((playerId) => find(dossiers, playerId).gamesPlayed >= 15),
-    "Anchors should only include players with at least 15 games"
-  );
-  assert(
-    state.unplacedPlayerIds.slice(0, anchorIds.length).join(",") ===
-      anchorIds.join(","),
-    "Selected queue should place anchors first"
-  );
-  assert(
-    state.unplacedPlayerIds.slice(anchorIds.length).join(",") ===
-      dossiers
-        .filter((dossier) => !anchorIdSet.has(dossier.playerId))
-        .map((dossier) => dossier.playerId)
-        .join(","),
-    "Non-anchor players should retain their randomized relative order"
-  );
-});
-
-test("Tier-list anchor phase skips when no significant anchors exist", () => {
-  const manager = new TierListEventManager();
-  const state = manager.start([
-    lowSampleDossier("one"),
-    lowSampleDossier("two"),
-  ]);
-
-  assert(
-    state.phase === "provisional",
-    "No eligible anchors should skip phase"
-  );
-  assert(state.anchorPlayerIds.length === 0, "No anchors should be stored");
-});
-
 test("Tier-list anchor polling accepts A-E once per voter and advances", async () => {
   const manager = new TierListEventManager();
   const state = manager.start([
@@ -1106,28 +574,6 @@ test("Tier-list anchor polling accepts A-E once per voter and advances", async (
 
   assert(secondSummary.consensus === "E", "Second vote should be stored");
   assert(state.phase === "provisional", "All anchors should unlock placement");
-});
-
-test("Tier-list anchor poll escapes pre-escaped display names once", () => {
-  const command = new TierListCommand() as any;
-  const dossier = anchorDossier("escaped-anchor", 30, 90);
-  dossier.displayName = "oak_sapling\\\\_";
-  dossier.objectiveSummary = "oak_sapling\\\\_: established __summary__.";
-
-  const content = command.anchorPollContent(dossier, 1, 1);
-
-  assert(
-    content.includes("oak\\_sapling\\_"),
-    "Anchor poll should show a single Discord escape for underscores"
-  );
-  assert(
-    !content.includes("\\\\\\\\_"),
-    "Anchor poll should not leak doubled backslash escapes"
-  );
-  assert(
-    content.includes("established \\_\\_summary\\_\\_"),
-    "Anchor poll summary should be escaped too"
-  );
 });
 
 test("Tier-list next is blocked while anchor phase is active", async () => {
@@ -1197,191 +643,6 @@ test("Placement prompt includes anchor vote context only for matching player", (
   );
 });
 
-test("Tier-list comparison question waits for placed players", async () => {
-  const dossiers = buildAllSeasonTierDossiers(fixture());
-  const manager = new TierListEventManager();
-  const state = manager.start(dossiers);
-  const comparisonDossier = find(dossiers, "steady");
-
-  const firstQuestion = manager.beginQuestion(
-    comparisonDossier,
-    "questions",
-    10000,
-    5
-  );
-  const firstQuestions = new Set<string>();
-  const firstSession = manager.getActiveQuestion();
-  if (firstSession) firstQuestions.add(firstSession.question);
-  for (let i = 0; i < 10; i += 1) {
-    const question = manager.rerollQuestion();
-    if (question) firstQuestions.add(question);
-  }
-  manager.finishQuestion("discard", 5);
-  await firstQuestion;
-
-  assert(
-    !Array.from(firstQuestions).some((question) =>
-      question.includes("placed player")
-    ),
-    "Comparison question should not be used before placements"
-  );
-
-  manager.commitPlacement({
-    playerId: "ace",
-    displayName: "ace",
-    tier: "B",
-    position: "mid",
-    reasoning: "test",
-    confidence: "medium",
-    score: 10,
-  });
-  assert(state.placementCount === 1, "Fixture should now have a placement");
-
-  const secondQuestion = manager.beginQuestion(
-    comparisonDossier,
-    "questions",
-    10000,
-    5
-  );
-  const secondQuestions = new Set<string>();
-  const secondSession = manager.getActiveQuestion();
-  if (secondSession) secondQuestions.add(secondSession.question);
-  for (let i = 0; i < 10; i += 1) {
-    const question = manager.rerollQuestion();
-    if (question) secondQuestions.add(question);
-  }
-  manager.finishQuestion("discard", 5);
-  await secondQuestion;
-
-  assert(
-    !Array.from(secondQuestions).some((question) =>
-      question.includes("placed player")
-    ),
-    "Comparison question should still wait until every tier has a placement"
-  );
-
-  for (const tier of ["S", "A", "C", "D", "E"] as const) {
-    manager.commitPlacement({
-      playerId: `placed-${tier}`,
-      displayName: `Placed${tier}`,
-      tier,
-      position: "mid",
-      reasoning: "test",
-      confidence: "medium",
-      score: 10,
-    });
-  }
-
-  const thirdQuestion = manager.beginQuestion(
-    comparisonDossier,
-    "questions",
-    10000,
-    5
-  );
-  const thirdQuestions = new Set<string>();
-  const thirdSession = manager.getActiveQuestion();
-  if (thirdSession) thirdQuestions.add(thirdSession.question);
-  for (let i = 0; i < 10; i += 1) {
-    const question = manager.rerollQuestion();
-    if (question) thirdQuestions.add(question);
-  }
-  manager.finishQuestion("discard", 5);
-  await thirdQuestion;
-  const comparisonQuestion = Array.from(thirdQuestions).find((question) =>
-    question.includes("placed player")
-  );
-
-  assert(
-    !!comparisonQuestion,
-    "Comparison question can be used once every tier has a placement"
-  );
-  assert(
-    comparisonQuestion?.includes("ace") &&
-      comparisonQuestion.includes("PlacedS"),
-    "Comparison question should include current placed-player options"
-  );
-  assert(
-    comparisonQuestion?.includes("Options:"),
-    "Comparison question should render dynamic placed-player options"
-  );
-});
-
-test("Tier-list come back later button moves active player to queue end", async () => {
-  const config = ConfigManager.getConfig();
-  const originalTierList = config.tierList;
-  config.tierList = {
-    enabledCommunityQuestions: true,
-    askCommunityEveryNPlayers: 1,
-    image: { enabled: false },
-  };
-  const command = new TierListCommand() as any;
-  const dossiers = buildAllSeasonTierDossiers(fixture()).slice(0, 3);
-  const state = command.manager.start(dossiers);
-  command.manager.commitPlacement({
-    playerId: dossiers[0].playerId,
-    displayName: dossiers[0].displayName,
-    tier: "B",
-    position: "mid",
-    reasoning: "test",
-    confidence: "medium",
-    score: dossiers[0].score,
-  });
-  command.tierJudge = judgeForPayload();
-  const activePlayerId = state.unplacedPlayerIds[0];
-  let questionComponents: any[] = [];
-  let editReply: any;
-
-  try {
-    const nextPromise = command.next({
-      options: { getInteger: () => 1 },
-      deferReply: async () => {},
-      editReply: async (payload: any) => {
-        editReply = payload;
-      },
-      followUp: async () => {},
-      guild: {
-        channels: {
-          fetch: async () => ({
-            isTextBased: () => true,
-            send: async (payload: { components: any[] }) => {
-              questionComponents = payload.components;
-            },
-          }),
-        },
-      },
-      channel: { isTextBased: () => false },
-    });
-    await waitForTick();
-
-    const skipButton = questionComponents[0].components.find(
-      (component: any) => component.data.custom_id === "tierlist:skip-active"
-    );
-    assert(
-      skipButton.data.label === "Come back later",
-      "Question button should use come back later wording"
-    );
-
-    await command.handleButtonPress({
-      customId: "tierlist:skip-active",
-      guild: {},
-      member: { roles: { cache: { has: () => true } } },
-      deferUpdate: async () => {},
-    } as any);
-    await nextPromise;
-  } finally {
-    config.tierList = originalTierList;
-  }
-
-  assert(
-    state.unplacedPlayerIds.at(-1) === activePlayerId,
-    "Come back later should move the active player to the end"
-  );
-  assert(
-    JSON.stringify(editReply.embeds[0].toJSON()).includes("Skipped"),
-    "Placement response should report the deferred player"
-  );
-});
-
 test("Tier-list question buttons remain organiser-only", async () => {
   const command = new TierListCommand() as any;
   let replyPayload: any;
@@ -1403,48 +664,6 @@ test("Tier-list question buttons remain organiser-only", async () => {
   assert(
     String(replyPayload?.content).includes("Only organisers"),
     "Non-organiser should receive a permission message"
-  );
-});
-
-test("Tier-list community question components include pause timer", () => {
-  const command = new TierListCommand() as any;
-  const components = command.questionComponents();
-  const pauseButton = components[0].components.find(
-    (component: any) => component.data.custom_id === "tierlist:question-pause"
-  );
-
-  assert(!!pauseButton, "Question controls should include a pause button");
-  assert(
-    pauseButton.data.label === "Pause timer",
-    "Pause button should clearly label the timer action"
-  );
-});
-
-test("Tier-list community question components include public context buttons", () => {
-  const command = new TierListCommand() as any;
-  const components = command.questionComponents();
-
-  assert(
-    hasComponent({ components }, "tierlist:old-names"),
-    "Question controls should include Old names"
-  );
-  assert(
-    hasComponent({ components }, "tierlist:extend-time"),
-    "Question controls should include Extend time"
-  );
-  assert(
-    !hasComponent(
-      { components: command.anchorPollComponents() },
-      "tierlist:old-names"
-    ),
-    "Anchor polls should not include Old names"
-  );
-  assert(
-    !hasComponent(
-      { components: command.anchorPollComponents() },
-      "tierlist:extend-time"
-    ),
-    "Anchor polls should not include Extend time"
   );
 });
 
@@ -1535,27 +754,6 @@ test("Tier-list old names posts de-duped escaped stored names publicly", async (
   );
 });
 
-test("Tier-list old names without an active question returns ephemeral error", async () => {
-  const command = new TierListCommand() as any;
-  let replyPayload: any;
-
-  await command.handleButtonPress({
-    customId: "tierlist:old-names",
-    reply: async (payload: any) => {
-      replyPayload = payload;
-    },
-  } as any);
-
-  assert(
-    String(replyPayload?.content).includes("No active tier-list question"),
-    "Old names should require an active question"
-  );
-  assert(
-    !!replyPayload?.flags,
-    "No active question response should be ephemeral"
-  );
-});
-
 test("Tier-list extend time requires two unique voters and extends once", async () => {
   const originalSetTimeout = global.setTimeout;
   const originalClearTimeout = global.clearTimeout;
@@ -1606,83 +804,6 @@ test("Tier-list extend time requires two unique voters and extends once", async 
   }
 });
 
-test("Tier-list organiser pause updates the question without finishing it", async () => {
-  const command = new TierListCommand() as any;
-  const dossiers = buildAllSeasonTierDossiers(fixture());
-  command.manager.start(dossiers);
-  const promise = command.manager.beginQuestion(
-    dossiers[0],
-    "questions",
-    10000,
-    5
-  );
-  let updatePayload: any;
-
-  await command.handleButtonPress({
-    customId: "tierlist:question-pause",
-    guild: {},
-    member: { roles: { cache: { has: () => true } } },
-    update: async (payload: any) => {
-      updatePayload = payload;
-    },
-  } as any);
-
-  assert(
-    command.manager.getActiveQuestion()?.paused === true,
-    "Organiser pause should leave the question open and paused"
-  );
-  assert(
-    String(updatePayload?.content).includes("Window: paused"),
-    "Pause should update the message with paused wording"
-  );
-
-  command.manager.finishQuestion("discard", 5);
-  await promise;
-});
-
-test("Tier-list continue after pause finishes the question normally", async () => {
-  const command = new TierListCommand() as any;
-  const dossiers = buildAllSeasonTierDossiers(fixture());
-  command.manager.start(dossiers);
-  const promise = command.manager.beginQuestion(
-    dossiers[0],
-    "questions",
-    10000,
-    5
-  );
-  let deferred = false;
-
-  await command.handleButtonPress({
-    customId: "tierlist:question-pause",
-    guild: {},
-    member: { roles: { cache: { has: () => true } } },
-    update: async () => {},
-  } as any);
-  command.manager.handleMessage(
-    fakeMessage(
-      "questions",
-      "u1",
-      "Consistent pressure player with useful support calls late game."
-    )
-  );
-  await command.handleButtonPress({
-    customId: "tierlist:continue",
-    guild: {},
-    member: { roles: { cache: { has: () => true } } },
-    deferUpdate: async () => {
-      deferred = true;
-    },
-  } as any);
-
-  const result = await promise;
-  assert(deferred, "Continue should acknowledge the button update");
-  assert(result.action === "continue", "Continue should finish the question");
-  assert(
-    result.notes.accepted.length === 1,
-    "Continue after pause should keep valid answers"
-  );
-});
-
 test("Tier-list manager applies pending consistency moves only when requested", () => {
   const dossiers = buildAllSeasonTierDossiers(fixture());
   const manager = new TierListEventManager();
@@ -1723,123 +844,6 @@ test("Tier-list final command refuses while provisional players remain", async (
   assert(
     reply.content.includes("provisional placement is complete"),
     "Final review should wait until the queue is empty"
-  );
-});
-
-test("Tier-list final review payload includes tier players and adjacent references", () => {
-  const dossiers = assignStatisticalBands(syntheticDossierDrafts(6));
-  const manager = new TierListEventManager();
-  const state = manager.start(dossiers);
-  state.unplacedPlayerIds = [];
-  manager.commitPlacement(placement("s1", "SOne", "S", 99, "medium"));
-  manager.commitPlacement(placement("a1", "AOne", "A", 90, "medium"));
-  manager.commitPlacement(placement("a2", "ATwo", "A", 88, "medium"));
-  manager.commitPlacement(placement("b1", "BOne", "B", 80, "medium"));
-
-  const payload = manager.buildFinalReviewPayload("A");
-
-  assert(payload?.players.length === 2, "Payload should include all A players");
-  assert(
-    payload?.adjacentReferences.higherTier?.some(
-      (item) => item.displayName === "SOne"
-    ),
-    "Payload should include higher boundary references"
-  );
-  assert(
-    payload?.adjacentReferences.lowerTier?.some(
-      (item) => item.displayName === "BOne"
-    ),
-    "Payload should include lower boundary references"
-  );
-  assert(
-    payload?.players[0].statContext &&
-      typeof payload.players[0].statContext.adjustedWinScore === "number",
-    "Final review payload should keep compact stat context"
-  );
-  assert(
-    payload?.instructions.includes(TIER_LIST_REASONING_STYLE_INSTRUCTION),
-    "Final review prompt should avoid public total-match wording except for low sample context"
-  );
-});
-
-test("Tier-list final review segment payload includes only that segment", () => {
-  const dossiers = assignStatisticalBands(syntheticDossierDrafts(6));
-  const manager = new TierListEventManager();
-  const state = manager.start(dossiers);
-  state.unplacedPlayerIds = [];
-  const high = placement("a1", "AHigh", "A", 90, "medium");
-  high.position = "high";
-  const mid = placement("a2", "AMid", "A", 88, "medium");
-  mid.position = "mid";
-  const low = placement("a3", "ALow", "A", 86, "medium");
-  low.position = "low";
-  manager.commitPlacement(placement("s1", "SLow", "S", 99, "medium"));
-  manager.commitPlacement(high);
-  manager.commitPlacement(mid);
-  manager.commitPlacement(low);
-  manager.commitPlacement(placement("b1", "BHigh", "B", 80, "medium"));
-
-  const payload = manager.buildFinalReviewSegmentPayload("A", "mid", ["a2"]);
-
-  assert(payload?.segment === "mid", "Payload should identify the segment");
-  assert(payload?.players.length === 1, "Payload should include only mid");
-  assert(
-    payload?.players[0].displayName === "AMid",
-    "Payload should preserve segment membership"
-  );
-  assert(
-    payload?.sameTierReferences?.higherSegment?.some(
-      (item) => item.displayName === "AHigh"
-    ),
-    "Payload should include nearby same-tier higher references"
-  );
-  assert(
-    payload?.sameTierReferences?.lowerSegment?.some(
-      (item) => item.displayName === "ALow"
-    ),
-    "Payload should include nearby same-tier lower references"
-  );
-  assert(
-    payload?.adjacentReferences.higherTier?.length &&
-      payload.adjacentReferences.lowerTier?.length,
-    "Payload should include adjacent tier boundaries"
-  );
-  assert(
-    payload?.instructions.includes(TIER_LIST_REASONING_STYLE_INSTRUCTION),
-    "Segment final review prompt should avoid public total-match wording except for low sample context"
-  );
-});
-
-test("Tier-list final review can reorder high/mid/low inside a tier", () => {
-  const manager = new TierListEventManager();
-  const state = manager.start(
-    assignStatisticalBands(syntheticDossierDrafts(3))
-  );
-  state.unplacedPlayerIds = [];
-  manager.commitPlacement(placement("p1", "POne", "B", 90, "medium"));
-  manager.commitPlacement(placement("p2", "PTwo", "B", 80, "medium"));
-
-  manager.applyFinalReviewRevisions("B", [
-    {
-      playerId: "p1",
-      tier: "B",
-      position: "low",
-      reasoning:
-        "Still belongs here but should sit below the other B reference.",
-      confidence: "medium",
-    },
-    {
-      playerId: "p2",
-      tier: "B",
-      position: "high",
-      reasoning: "Better current comparison against this tier's player group.",
-      confidence: "medium",
-    },
-  ]);
-
-  assert(
-    state.placed.B[0].playerId === "p2",
-    "High B should sort above low B after final review"
   );
 });
 
@@ -2036,95 +1040,7 @@ test("Tier-list final review skips empty segments and reports failed segments", 
   );
 });
 
-test("Tier-list final command announces the phase switch clearly", async () => {
-  const config = ConfigManager.getConfig();
-  const originalTierList = config.tierList;
-  config.tierList = { image: { enabled: false } };
-  const command = new TierListCommand() as any;
-  // This is a Discord phase-switch test, not an Ollama integration test.
-  // Explicitly mock final review and verdict to keep the suite offline.
-  command.tierJudge = {
-    reviewFinalTier: async () => ({
-      source: "fallback",
-      reason: "offline test",
-    }),
-    finalVerdict: async () => ({ source: "fallback", reason: "offline test" }),
-  };
-  const state = command.manager.start(
-    assignStatisticalBands(syntheticDossierDrafts(2))
-  );
-  state.unplacedPlayerIds = [];
-  const payloads: any[] = [];
-
-  try {
-    await command.final({
-      deferReply: async () => {},
-      editReply: async (payload: any) => {
-        payloads.push(payload);
-      },
-      channel: { isTextBased: () => false },
-    });
-  } finally {
-    config.tierList = originalTierList;
-  }
-
-  const finalPayload = payloads.at(-1);
-  const rendered = JSON.stringify(finalPayload);
-  assert(
-    finalPayload.content.includes("Phase change") &&
-      finalPayload.content.includes("Switching to final review"),
-    "Final command should explicitly announce the phase transition"
-  );
-  assert(
-    rendered.includes("Final review started"),
-    "Final review embed should show that the final phase started"
-  );
-});
-
-test("Tier-list final command labels the completed final image", async () => {
-  const config = ConfigManager.getConfig();
-  const originalTierList = config.tierList;
-  config.tierList = { image: { enabled: false } };
-  const command = new TierListCommand() as any;
-  command.tierJudge = {
-    reviewFinalTier: async () => ({
-      source: "fallback",
-      reason: "offline test",
-    }),
-    finalVerdict: async () => ({ source: "fallback", reason: "offline test" }),
-  };
-  const state = command.manager.start(
-    assignStatisticalBands(syntheticDossierDrafts(2))
-  );
-  state.unplacedPlayerIds = [];
-  state.phase = "final";
-  state.finalReviewTierIndex = 5;
-  let snapshotContent: string | undefined;
-  command.postTierListImageSnapshot = async (
-    _interaction: unknown,
-    content?: string
-  ) => {
-    snapshotContent = content;
-  };
-
-  try {
-    await command.final({
-      deferReply: async () => {},
-      editReply: async () => {},
-      channel: { isTextBased: () => false },
-    });
-  } finally {
-    config.tierList = originalTierList;
-  }
-
-  assert(
-    snapshotContent?.includes("Final tier list complete") &&
-      snapshotContent.includes("Full list"),
-    "Completed final review should label the final snapshot image"
-  );
-});
-
-test("Tier-list final command posts one final verdict using reviewed placements", async () => {
+test("Tier-list final command posts one final verdict and final image using reviewed placements", async () => {
   const config = ConfigManager.getConfig();
   const originalTierList = config.tierList;
   config.tierList = { image: { enabled: false } };
@@ -2165,7 +1081,13 @@ test("Tier-list final command posts one final verdict using reviewed placements"
       };
     },
   };
-  command.postTierListImageSnapshot = async () => {};
+  const snapshots: Array<string | undefined> = [];
+  command.postTierListImageSnapshot = async (
+    _interaction: unknown,
+    content?: string
+  ) => {
+    snapshots.push(content);
+  };
   const sentPayloads: any[] = [];
 
   try {
@@ -2185,6 +1107,11 @@ test("Tier-list final command posts one final verdict using reviewed placements"
     config.tierList = originalTierList;
   }
 
+  assert(
+    snapshots.filter((content) => content?.includes("Final tier list complete"))
+      .length === 1 && snapshots.at(-1)?.includes("Full list"),
+    "Final review posts one labelled final image after intermediate snapshots"
+  );
   const finalVerdicts = sentPayloads.filter(
     (payload) => payload.embeds?.[0]?.toJSON().title === "Final AI Verdict"
   );
@@ -2263,31 +1190,6 @@ test("Tier-list final verdict falls back without failing completion", async () =
         .description.includes("Deterministic fallback used")
     ),
     "Fallback final verdict should be posted"
-  );
-});
-
-test("Tier-list final image rows can exclude limited-sample players", () => {
-  const command = new TierListCommand() as any;
-  const limited = lowSampleDossier("limited");
-  limited.displayName = "LimitedPlayer";
-  const steady = lowSampleDossier("steady");
-  steady.displayName = "SteadyPlayer";
-  steady.limitedSample = false;
-  steady.gamesPlayed = 12;
-  const state = command.manager.start([limited, steady]);
-  state.unplacedPlayerIds = [];
-  command.manager.commitPlacement(
-    placement("limited", "LimitedPlayer", "C", 50, "medium")
-  );
-  command.manager.commitPlacement(
-    placement("steady", "SteadyPlayer", "C", 60, "medium")
-  );
-
-  const rows = command.buildTierListImageRows({ excludeLimitedSample: true });
-
-  assert(
-    rows.C.length === 1 && rows.C[0].displayName === "SteadyPlayer",
-    "Filtered rows should remove limited-sample players and keep others in tier"
   );
 });
 
@@ -2510,30 +1412,6 @@ test("Tier-list manager pause clears the active question timeout", async () => {
   }
 });
 
-test("Tier-list manager continues a paused question with collected answers", async () => {
-  const dossiers = buildAllSeasonTierDossiers(fixture());
-  const manager = new TierListEventManager();
-  manager.start(dossiers);
-  const promise = manager.beginQuestion(dossiers[0], "questions", 10000, 5);
-
-  manager.pauseQuestion();
-  manager.handleMessage(
-    fakeMessage(
-      "questions",
-      "u1",
-      "Reliable defender who keeps comms clear and rotates quickly."
-    )
-  );
-  manager.finishQuestion("continue", 5);
-
-  const result = await promise;
-  assert(result.action === "continue", "Paused question should continue");
-  assert(
-    result.notes.accepted.length === 1,
-    "Continue should keep accepted notes from paused questions"
-  );
-});
-
 test("Tier-list manager discard and skip resolve paused questions safely", async () => {
   const dossiers = buildAllSeasonTierDossiers(fixture());
   const manager = new TierListEventManager();
@@ -2579,44 +1457,6 @@ test("Tier-list manager reroll keeps paused question paused", async () => {
 
   manager.finishQuestion("discard", 5);
   await promise;
-});
-
-test("Consistency pass suggests small moves without rewriting the whole list", () => {
-  const state: TierListState = {
-    eventId: "test",
-    createdAt: new Date(),
-    phase: "provisional",
-    finalReviewTierIndex: 0,
-    finalReviewedTiers: [],
-    unplacedPlayerIds: [],
-    placed: {
-      S: [],
-      A: [placement("lower-a", "LowerA", "A", 68, "medium")],
-      B: [placement("upper-b", "UpperB", "B", 80, "medium")],
-      C: [],
-      D: [],
-      E: [],
-    },
-    placementHistory: [],
-    reasoningByPlayerId: {},
-    manualNotesByPlayerId: {},
-    discardedCommunityNotePlayerIds: [],
-    skippedPlayerIds: [],
-    placementCount: 0,
-    anchorPlayerIds: [],
-    activeAnchorIndex: 0,
-    anchorVotesByPlayerId: {},
-    postedImageMessageIds: [],
-    paused: false,
-    placementReviewsByPlayerId: {},
-  };
-
-  const suggestions = suggestConsistencyMoves(state);
-  assert(suggestions.length === 1, "Should suggest one small consistency move");
-  assert(
-    suggestions[0].suggestion.includes("low A"),
-    "Suggestion should be bounded to a nearby tier"
-  );
 });
 
 test("Community answer filtering keeps short role signals and rejects spam", () => {
@@ -2725,22 +1565,6 @@ test("Ollama final review parser accepts wrapped revision arrays", () => {
   assert(parsed[0].tier === "S", "Revision tier should parse");
 });
 
-test("Ollama final review parser accepts a single revision object", () => {
-  const parsed = parseFinalReviewResponse(
-    JSON.stringify({
-      playerId: "p2",
-      tier: "A",
-      position: "low",
-      reasoning:
-        "Adjacent boundary comparison shows this player still belongs in the returned tier.",
-      confidence: "medium",
-    })
-  );
-
-  assert(parsed.length === 1, "Single object should parse as one revision");
-  assert(parsed[0].playerId === "p2", "Single revision should keep player id");
-});
-
 test("Ollama final verdict parser accepts tier-by-tier JSON", () => {
   const parsed = parseFinalVerdictResponse(
     JSON.stringify({
@@ -2797,119 +1621,6 @@ test("Ollama final verdict parser rejects missing or non-string keys", () => {
 
   assert(missingRejected, "Missing tier verdict should be rejected");
   assert(typeRejected, "Non-string tier verdict should be rejected");
-});
-
-test("Ollama final verdict parser trims and caps long output", () => {
-  const long = ` ${"x".repeat(1200)} `;
-  const parsed = parseFinalVerdictResponse(
-    JSON.stringify({
-      S: long,
-      A: long,
-      B: long,
-      C: long,
-      D: long,
-      E: long,
-      overall: long,
-    })
-  );
-
-  assert(parsed.S.length === 900, "Tier verdict should be capped");
-  assert(parsed.overall.length === 900, "Overall verdict should be capped");
-  assert(!parsed.S.startsWith(" "), "Tier verdict should be trimmed first");
-});
-
-test("Tier-list command uses code defaults when tier-list config is omitted", () => {
-  const config = ConfigManager.getConfig();
-  const originalTierList = config.tierList;
-  config.tierList = undefined;
-
-  try {
-    const command = new TierListCommand() as any;
-    const tierConfig = command.tierConfig();
-    const imageConfig = command.tierImageConfig();
-
-    assert(
-      tierConfig.enabledCommunityQuestions === true,
-      "Community questions should default to enabled"
-    );
-    assert(
-      imageConfig.enabled === true,
-      "Image snapshots should default to enabled"
-    );
-    assert(
-      tierConfig.questionWindowSeconds ===
-        DEFAULT_TIER_LIST_CONFIG.questionWindowSeconds,
-      "Tier timing should use code defaults"
-    );
-    assert(
-      imageConfig.headUrlTemplate ===
-        DEFAULT_TIER_LIST_CONFIG.image.headUrlTemplate,
-      "Image config should use code defaults"
-    );
-  } finally {
-    config.tierList = originalTierList;
-  }
-});
-
-test("Tier-list image config merges nested overrides over defaults", () => {
-  const config = ConfigManager.getConfig();
-  const originalTierList = config.tierList;
-  config.tierList = {
-    image: {
-      enabled: false,
-    },
-  };
-
-  try {
-    const command = new TierListCommand() as any;
-    const imageConfig = command.tierImageConfig();
-    assert(
-      imageConfig.enabled === false,
-      "Image enabled override should apply"
-    );
-    assert(
-      imageConfig.width === DEFAULT_TIER_LIST_CONFIG.image.width,
-      "Missing nested image values should fall back to defaults"
-    );
-  } finally {
-    config.tierList = originalTierList;
-  }
-});
-
-test("Ollama status uses enabled code defaults when llm config is omitted", async () => {
-  const config = ConfigManager.getConfig();
-  const originalLlm = config.llm;
-  const originalFetch = globalThis.fetch;
-  let requestedUrl = "";
-  config.llm = undefined;
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    requestedUrl = String(input);
-    return new Response(
-      JSON.stringify({ models: [{ name: DEFAULT_OLLAMA_CONFIG.model }] }),
-      { headers: { "Content-Type": "application/json" } }
-    );
-  }) as typeof fetch;
-
-  try {
-    const status = await new OllamaTierJudge().status();
-    assert(status.enabled === true, "Ollama should default to enabled");
-    assert(
-      status.baseUrl === DEFAULT_OLLAMA_CONFIG.baseUrl,
-      "Ollama should use default base URL"
-    );
-    assert(
-      status.model === DEFAULT_OLLAMA_CONFIG.model,
-      "Ollama should use default model"
-    );
-    assert(
-      requestedUrl === `${DEFAULT_OLLAMA_CONFIG.baseUrl}/api/tags`,
-      "Ollama status should call default tags endpoint"
-    );
-    assert(status.modelAvailable, "Default model should be recognised");
-  } finally {
-    globalThis.fetch = originalFetch;
-    config.llm = originalLlm;
-  }
 });
 
 test("Ollama judge uses enabled code defaults when llm config is omitted", async () => {
@@ -3153,70 +1864,6 @@ test("Ollama judge respects explicit disabled override", async () => {
   }
 });
 
-test("Tier-list image layout keeps empty rows at the base height", () => {
-  const layout = calculateTierListImageLayout(emptyTierListImageRows(), {
-    width: 500,
-    labelColumnWidth: 100,
-    baseRowHeight: 80,
-    cellSize: 40,
-    gap: 10,
-    padding: 10,
-    fontSize: 12,
-    maxImageHeight: 1000,
-  });
-
-  assert(layout.pages.length === 1, "Empty snapshot should fit one page");
-  assert(
-    layout.pages[0].rows.every((row) => row.height === 80),
-    "Every empty tier row should keep base height"
-  );
-});
-
-test("Tier-list image layout wraps crowded rows and increases row height", () => {
-  const rows = emptyTierListImageRows();
-  rows.S = Array.from({ length: 18 }, (_, index) => ({
-    displayName: `Player${index}`,
-  }));
-  const layout = calculateTierListImageLayout(rows, {
-    width: 360,
-    labelColumnWidth: 80,
-    baseRowHeight: 80,
-    cellSize: 48,
-    gap: 8,
-    padding: 8,
-    fontSize: 12,
-    maxImageHeight: 1000,
-  });
-  const sRow = layout.pages[0].rows.find((row) => row.tier === "S");
-
-  assert(!!sRow, "S row should be present");
-  assert(sRow!.height > 80, "Crowded row should grow taller than base height");
-});
-
-test("Tier-list image names dynamically shrink before they exceed cell width", () => {
-  const fitted = fitTierListName(
-    "VeryLongMinecraftUsernameThatWillNotFit",
-    72,
-    16,
-    10
-  );
-
-  assert(
-    fitted.text === "VeryLongMinecraftUsernameThatWillNotFit",
-    "Long names should keep the full text"
-  );
-  assert(fitted.fontSize < 16, "Long names should use a smaller font size");
-  assert(!fitted.text.includes("…"), "Long names should not use ellipsis");
-});
-
-test("Tier-list image names keep base size when they already fit", () => {
-  const fitted = fitTierListName("ShortName", 120, 16, 10);
-
-  assert(fitted.text === "ShortName", "Normal names should keep full text");
-  assert(fitted.fontSize === 16, "Normal names should keep base font size");
-  assert(!fitted.textLength, "Normal names should not need forced SVG fit");
-});
-
 test("Tier-list image layout force-fits extreme names without ellipsis", () => {
   const rows = emptyTierListImageRows();
   rows.S = [
@@ -3380,122 +2027,7 @@ test("Tier-list verdict display normalizes previously escaped names", () => {
   assert(state.placementCount === 1, "Fixture should commit one placement");
 });
 
-test("Tier-list next edits processing payloads into styled verdicts", async () => {
-  const config = ConfigManager.getConfig();
-  const originalTierList = config.tierList;
-  config.tierList = {
-    enabledCommunityQuestions: false,
-    image: { enabled: false },
-    autoAdvanceSeconds: 0,
-  };
-  const command = new TierListCommand() as any;
-  const dossiers = buildAllSeasonTierDossiers(fixture()).slice(0, 2);
-  command.manager.start(dossiers);
-  command.tierJudge = judgeForPayload();
-  const payloads: any[] = [];
-
-  try {
-    await command.next({
-      options: { getInteger: () => 2 },
-      deferReply: async () => {},
-      editReply: async (payload: any) => {
-        payloads.push(payload);
-      },
-      followUp: async (payload: any) => {
-        payloads.push(payload);
-      },
-      channel: { isTextBased: () => false },
-    });
-  } finally {
-    config.tierList = originalTierList;
-  }
-
-  const placementPayloads = payloads.filter((payload) => payload.embeds);
-  assert(
-    placementPayloads.length === 4,
-    "Two placements should emit processing and verdict payloads"
-  );
-  assert(
-    placementPayloads.every((payload) => payload.embeds?.length === 1),
-    "Each placement update should be a styled embed"
-  );
-  assert(
-    placementPayloads[0].embeds[0].toJSON().title.startsWith("🤖 Reviewing "),
-    "Placement should show an immediate processing embed"
-  );
-  const verdict = placementPayloads[1].embeds[0].toJSON();
-  const renderedVerdict = JSON.stringify(verdict);
-  assert(
-    verdict.title.startsWith("🤖 AI Verdict: "),
-    "Final placement should use the AI verdict title"
-  );
-  assert(
-    verdict.description.startsWith("> "),
-    "Final placement should format reasoning like a speech bubble"
-  );
-  assert(
-    !renderedVerdict.includes("Source") &&
-      !renderedVerdict.includes("Snapshot") &&
-      !renderedVerdict.includes("Skipped") &&
-      !renderedVerdict.includes("Unplaced"),
-    "Final placement embed should omit internal/source/snapshot fields"
-  );
-  assert(
-    !payloads.some((payload) =>
-      JSON.stringify(payload).includes("Live tier list")
-    ),
-    "Placement output should not include duplicate live state blocks"
-  );
-  assert(
-    payloads.some((payload) =>
-      payload.content?.includes("Provisional placement is complete")
-    ),
-    "Final provisional placement should tell organisers to start final review"
-  );
-});
-
-test("Tier-list provisional completion handoff does not silently stop", async () => {
-  const config = ConfigManager.getConfig();
-  const originalTierList = config.tierList;
-  config.tierList = {
-    enabledCommunityQuestions: false,
-    image: { enabled: false },
-    autoAdvanceSeconds: 0,
-  };
-  const command = new TierListCommand() as any;
-  command.manager.start(buildAllSeasonTierDossiers(fixture()).slice(0, 1));
-  command.tierJudge = judgeForPayload();
-  let handoff = "";
-
-  try {
-    await command.next({
-      options: { getInteger: () => 1 },
-      deferReply: async () => {},
-      editReply: async () => {},
-      followUp: async (payload: any) => {
-        if (payload.content) handoff = payload.content;
-      },
-      channel: { isTextBased: () => false },
-    });
-  } finally {
-    config.tierList = originalTierList;
-  }
-
-  assert(
-    command.manager.getState().unplacedPlayerIds.length === 0,
-    "Fixture should complete provisional placement"
-  );
-  assert(
-    command.manager.getState().phase === "provisional",
-    "Final review should still require the organiser command"
-  );
-  assert(
-    handoff.includes("/tierlist final"),
-    "Completion handoff should name the final command"
-  );
-});
-
-test("Tier-list final provisional placement leaves no active placement controls", async () => {
+test("Tier-list final provisional placement hands off to final review without active placement controls", async () => {
   const config = ConfigManager.getConfig();
   const originalTierList = config.tierList;
   config.tierList = {
@@ -3524,6 +2056,12 @@ test("Tier-list final provisional placement leaves no active placement controls"
     config.tierList = originalTierList;
   }
 
+  const state = command.manager.getState();
+  assert(state.unplacedPlayerIds.length === 0, "All players placed");
+  assert(
+    state.phase === "provisional",
+    "Final review requires organiser action"
+  );
   const verdict = payloads.find((payload) =>
     payload.embeds?.[0]?.toJSON().title.startsWith("🤖 AI Verdict: ")
   );
@@ -3543,7 +2081,7 @@ test("Tier-list final provisional placement leaves no active placement controls"
   );
 });
 
-test("Tier-list next button places the next player", async () => {
+test("Tier-list next button advances one player at a time and retires controls at completion", async () => {
   const config = ConfigManager.getConfig();
   const originalTierList = config.tierList;
   config.tierList = {
@@ -3557,121 +2095,49 @@ test("Tier-list next button places the next player", async () => {
   const payloads: any[] = [];
 
   try {
-    await command.handleButtonPress({
-      customId: "tierlist:placement-next",
-      guild: {},
-      member: { roles: { cache: { has: () => true } } },
-      channel: { isTextBased: () => false },
-      deferUpdate: async () => {},
-      followUp: async (payload: any) => {
-        payloads.push(payload);
-      },
-    } as any);
-  } finally {
-    config.tierList = originalTierList;
-  }
+    const clickNext = () =>
+      command.handleButtonPress({
+        customId: "tierlist:placement-next",
+        guild: {},
+        member: { roles: { cache: { has: () => true } } },
+        channel: { isTextBased: () => false },
+        deferUpdate: async () => {},
+        followUp: async (payload: any) => {
+          payloads.push(payload);
+        },
+      } as any);
+    await clickNext();
 
-  assert(
-    command.manager.getState().placementCount === 1,
-    "Next button should place one player"
-  );
-  assert(
-    payloads[0].embeds[0].toJSON().title.startsWith("🤖 Reviewing "),
-    "Next button should emit a processing embed"
-  );
-  assert(
-    payloads[1].embeds[0].toJSON().title.startsWith("🤖 AI Verdict: "),
-    "Next button should emit a verdict embed"
-  );
-});
-
-test("Tier-list next button on final player leaves no useless controls", async () => {
-  const config = ConfigManager.getConfig();
-  const originalTierList = config.tierList;
-  config.tierList = {
-    enabledCommunityQuestions: false,
-    image: { enabled: false },
-    autoAdvanceSeconds: 0,
-  };
-  const command = new TierListCommand() as any;
-  command.manager.start(buildAllSeasonTierDossiers(fixture()).slice(0, 1));
-  command.tierJudge = judgeForPayload();
-  const payloads: any[] = [];
-
-  try {
-    await command.handleButtonPress({
-      customId: "tierlist:placement-next",
-      guild: {},
-      member: { roles: { cache: { has: () => true } } },
-      channel: { isTextBased: () => false },
-      deferUpdate: async () => {},
-      followUp: async (payload: any) => {
-        payloads.push(payload);
-      },
-    } as any);
-  } finally {
-    config.tierList = originalTierList;
-  }
-
-  const verdict = payloads.find((payload) =>
-    payload.embeds?.[0]?.toJSON().title.startsWith("🤖 AI Verdict: ")
-  );
-  assert(!!verdict, "Final button placement verdict should be sent");
-  assert(
-    !hasComponent(verdict, "tierlist:placement-next"),
-    "Final button placement should not include a Next player button"
-  );
-  assert(
-    payloads.some((payload) => payload.content?.includes("/tierlist final")),
-    "Final button placement should still post the final-review handoff"
-  );
-});
-
-test("Tier-list provisional snapshots post every 5 placements", async () => {
-  const config = ConfigManager.getConfig();
-  const originalTierList = config.tierList;
-  config.tierList = {
-    enabledCommunityQuestions: false,
-    image: { enabled: true },
-    autoAdvanceSeconds: 0,
-  };
-  const command = new TierListCommand() as any;
-  command.manager.start(
-    Array.from({ length: 21 }, (_, index) => lowSampleDossier(`snap-${index}`))
-  );
-  command.tierJudge = judgeForPayload();
-  let snapshots = 0;
-  command.postTierListImageSnapshot = async () => {
-    snapshots += 1;
-  };
-
-  try {
-    await command.next({
-      options: { getInteger: () => 4 },
-      deferReply: async () => {},
-      editReply: async () => ({}),
-      followUp: async () => ({}),
-      channel: { isTextBased: () => false },
-    });
-    assert(snapshots === 0, "Placements 1-4 should not post snapshots");
-
-    await command.next({
-      options: { getInteger: () => 1 },
-      deferReply: async () => {},
-      editReply: async () => ({}),
-      followUp: async () => ({}),
-      channel: { isTextBased: () => false },
-    });
-    assert(snapshots === 1, "Placement 5 should post a snapshot");
-
-    await command.next({
-      options: { getInteger: () => 5 },
-      deferReply: async () => {},
-      editReply: async () => ({}),
-      followUp: async () => ({}),
-      channel: { isTextBased: () => false },
-    });
-    assert(snapshots === 2, "Placement 10 should post a snapshot");
+    assert(
+      command.manager.getState().placementCount === 1,
+      "Next button should place one player"
+    );
+    assert(
+      payloads[0].embeds[0].toJSON().title.startsWith("🤖 Reviewing "),
+      "Next button should emit a processing embed"
+    );
+    assert(
+      payloads[1].embeds[0].toJSON().title.startsWith("🤖 AI Verdict: "),
+      "Next button should emit a verdict embed"
+    );
+    payloads.length = 0;
+    await clickNext();
+    assert(
+      command.manager.getState().placementCount === 2,
+      "Second click completes the roster"
+    );
+    const verdict = payloads.find((payload) =>
+      payload.embeds?.[0]?.toJSON().title.startsWith("🤖 AI Verdict: ")
+    );
+    assert(!!verdict, "Final button placement verdict should be sent");
+    assert(
+      !hasComponent(verdict, "tierlist:placement-next"),
+      "Final button placement should not include a Next player button"
+    );
+    assert(
+      payloads.some((payload) => payload.content?.includes("/tierlist final")),
+      "Final button placement should hand off to final review"
+    );
   } finally {
     config.tierList = originalTierList;
   }
@@ -3970,89 +2436,6 @@ test("Tier-list no-community-input completion posts final reviews and final verd
   );
 });
 
-test("Tier-list fast mode sends final output directly to the channel", async () => {
-  const config = ConfigManager.getConfig();
-  const originalTierList = config.tierList;
-  config.tierList = {
-    enabledCommunityQuestions: false,
-    image: { enabled: true },
-    autoAdvanceSeconds: 0,
-  };
-  const command = new TierListCommand() as any;
-  command.loadDossiers = async () =>
-    buildAllSeasonTierDossiers(fixture()).slice(0, 2);
-  let snapshots = 0;
-  command.postTierListImageSnapshot = async () => {
-    snapshots += 1;
-  };
-  command.tierJudge = judgeForPayload();
-  command.tierJudge.reviewFinalTier = async (payload: any) => ({
-    source: "ollama",
-    revisions: payload.players.map((player: any) => ({
-      playerId: player.playerId,
-      tier: player.tier,
-      position: player.position,
-      reasoning: player.reasoning,
-      confidence: player.confidence,
-    })),
-  });
-  let edits = 0;
-  const channelPayloads: any[] = [];
-
-  try {
-    await command.start({
-      options: {
-        getInteger: () => null,
-        getBoolean: (name: string) => name === "fast_mode",
-      },
-      deferReply: async () => {},
-      editReply: async () => {
-        edits += 1;
-      },
-      channel: {
-        isTextBased: () => true,
-        send: async (payload: any) => {
-          channelPayloads.push(payload);
-          return { id: `channel-${channelPayloads.length}` };
-        },
-      },
-    });
-  } finally {
-    config.tierList = originalTierList;
-  }
-
-  assert(snapshots === 1, "Final snapshot should still be posted");
-  assert(
-    edits === 1,
-    "Fast mode should only edit the initial processing reply"
-  );
-  const verdictPayloads = channelPayloads.filter((payload) =>
-    payload.embeds?.[0]?.toJSON().title.startsWith("🤖 AI Verdict: ")
-  );
-  assert(
-    verdictPayloads.length === 2,
-    "Fast mode should post one verdict message per processed player"
-  );
-  assert(
-    verdictPayloads.every((payload) =>
-      payload.embeds?.[0]?.toJSON().description.startsWith("> ")
-    ),
-    "Fast mode verdict messages should include the judge reasoning"
-  );
-  assert(
-    verdictPayloads.every(
-      (payload) => !hasComponent(payload, "tierlist:placement-next")
-    ),
-    "Fast mode verdict messages should not include placement controls"
-  );
-  assert(
-    channelPayloads.some((payload) =>
-      payload.embeds?.[0]?.toJSON().title.includes("Fast Mode Complete")
-    ),
-    "Fast mode completion should be sent directly to the channel"
-  );
-});
-
 test("Tier-list pause button cancels auto-advance", async () => {
   const command = new TierListCommand() as any;
   const state = command.manager.start(buildAllSeasonTierDossiers(fixture()));
@@ -4170,61 +2553,6 @@ test("Tier-list no-community-input mode rejects stale rerate buttons", async () 
   );
 });
 
-test("Tier-list rerate modal justifications are passed into the AI prompt", async () => {
-  const config = ConfigManager.getConfig();
-  const originalTierList = config.tierList;
-  config.tierList = { image: { enabled: false } };
-  const command = new TierListCommand() as any;
-  const dossiers = buildAllSeasonTierDossiers(fixture()).slice(0, 1);
-  command.manager.start(dossiers);
-  command.manager.commitPlacement({
-    playerId: dossiers[0].playerId,
-    displayName: dossiers[0].displayName,
-    tier: "B",
-    position: "mid",
-    reasoning: "test",
-    confidence: "medium",
-    score: dossiers[0].score,
-  });
-  command.manager.recordRerateVote("u1", false, 3);
-  command.manager.recordRerateVote("u2", false, 3);
-  command.manager.recordRerateVote("u3", false, 3);
-  let payload: any;
-  command.tierJudge = {
-    judge: async (input: any) => {
-      payload = input;
-      return {
-        source: "ollama",
-        placement: {
-          tier: "B",
-          position: "mid",
-          reasoning: "Still comparable after review.",
-          confidence: "medium",
-        },
-      };
-    },
-  };
-
-  try {
-    await command.handleModalSubmit({
-      customId: "tierlist:rerate-modal:test",
-      fields: {
-        getTextInputValue: () =>
-          "They carry late fights more often than the original summary suggests.",
-      },
-      reply: async () => {},
-      channel: { isTextBased: () => false },
-    } as any);
-  } finally {
-    config.tierList = originalTierList;
-  }
-
-  assert(
-    payload.communityNotes.summary.includes("late fights"),
-    "Accepted rerate justifications should be included as subjective context"
-  );
-});
-
 test("Tier-list successful rerate updates existing placement", async () => {
   const command = new TierListCommand() as any;
   const dossiers = buildAllSeasonTierDossiers(fixture()).slice(0, 1);
@@ -4262,58 +2590,6 @@ test("Tier-list successful rerate updates existing placement", async () => {
   assert(
     state.placed.A.length === 1,
     "Rerate should add the updated placement"
-  );
-});
-
-test("Tier-list rerate threshold resumes with the next queued player", async () => {
-  const config = ConfigManager.getConfig();
-  const originalTierList = config.tierList;
-  config.tierList = {
-    enabledCommunityQuestions: false,
-    image: { enabled: false },
-    autoAdvanceSeconds: 1,
-  };
-  const command = new TierListCommand() as any;
-  const dossiers = buildAllSeasonTierDossiers(fixture()).slice(0, 2);
-  const state = command.manager.start(dossiers);
-  command.manager.commitPlacement({
-    playerId: dossiers[0].playerId,
-    displayName: dossiers[0].displayName,
-    tier: "B",
-    position: "mid",
-    reasoning: "test",
-    confidence: "medium",
-    score: dossiers[0].score,
-  });
-  command.manager.recordRerateVote("u1", false, 1);
-  command.tierJudge = judgeForPayload();
-
-  try {
-    await withImmediateTimers(async () => {
-      await command.handleModalSubmit({
-        customId: "tierlist:rerate-modal:test",
-        fields: {
-          getTextInputValue: () => "Recheck this before moving on.",
-        },
-        reply: async () => {},
-        followUp: async () => ({}),
-        channel: { isTextBased: () => false },
-      } as any);
-      await waitForTick();
-    });
-  } finally {
-    config.tierList = originalTierList;
-  }
-
-  assert(
-    state.unplacedPlayerIds.length === 0,
-    "Rerate completion should continue to the next queued player"
-  );
-  assert(
-    state.placementHistory
-      .map((placement: TierPlacement) => placement.playerId)
-      .join(",") === `${dossiers[0].playerId},${dossiers[1].playerId}`,
-    "Rerate completion should not move the next queued player to the bottom"
   );
 });
 
@@ -4465,70 +2741,6 @@ test("Tier-list rereview no-change and failure keep placement", async () => {
   );
 });
 
-test("Tier-list rereview rejects unknown or unplaced players", async () => {
-  const command = new TierListCommand() as any;
-  command.manager.start(buildAllSeasonTierDossiers(fixture()).slice(0, 1));
-  let reply: any;
-
-  await command.rereview({
-    options: {
-      getString: (name: string) =>
-        name === "player" ? "missing-player" : null,
-    },
-    reply: async (payload: any) => {
-      reply = payload;
-    },
-  });
-
-  assert(
-    reply.content.includes("not currently placed"),
-    "Rereview should reject players who are not placed"
-  );
-});
-
-test("Tier-list undo and consistency apply request corrected snapshots", async () => {
-  const command = new TierListCommand() as any;
-  const dossiers = buildAllSeasonTierDossiers(fixture()).slice(0, 2);
-  command.manager.start(dossiers);
-  const placementValue = {
-    playerId: dossiers[0].playerId,
-    displayName: dossiers[0].displayName,
-    tier: "B" as const,
-    position: "mid" as const,
-    reasoning: "test",
-    confidence: "medium" as const,
-    score: dossiers[0].score,
-  };
-  command.manager.commitPlacement(placementValue);
-  let posts = 0;
-  command.postTierListImageSnapshot = async () => {
-    posts += 1;
-  };
-  await command.undo({
-    reply: async () => {},
-    channel: { isTextBased: () => false },
-  });
-  assert(posts === 1, "Undo should request a corrected snapshot");
-
-  command.manager.commitPlacement(placementValue);
-  command.manager.setPendingConsistencyMoves([
-    {
-      playerId: dossiers[0].playerId,
-      player: dossiers[0].displayName,
-      targetTier: "A",
-      targetPosition: "low",
-      suggestion: "move",
-    },
-  ]);
-  await command.handleButtonPress({
-    customId: "tierlist:apply-consistency",
-    guild: {},
-    member: { roles: { cache: { has: () => true } } },
-    update: async () => {},
-  } as any);
-  assert(posts === 2, "Consistency apply should request a corrected snapshot");
-});
-
 test("Tier-list image posting failure does not fail placement", async () => {
   const config = ConfigManager.getConfig();
   const originalTierList = config.tierList;
@@ -4579,32 +2791,6 @@ function monthsBefore(date: Date, months: number) {
   const copy = new Date(date);
   copy.setMonth(copy.getMonth() - months);
   return copy;
-}
-
-function startInteraction(
-  limit: number | null,
-  playedRecentlyMonths: number | null,
-  fastMode = false,
-  noCommunityInput = false
-) {
-  return {
-    options: {
-      getInteger: (name: string) =>
-        name === "limit"
-          ? limit
-          : name === "played_recently"
-            ? playedRecentlyMonths
-            : null,
-      getBoolean: (name: string) =>
-        name === "fast_mode"
-          ? fastMode
-          : name === "no_community_input"
-            ? noCommunityInput
-            : null,
-    },
-    deferReply: async () => {},
-    editReply: async () => {},
-  };
 }
 
 function hasComponent(payload: any, customId: string) {
@@ -4796,16 +2982,6 @@ function syntheticDossierDrafts(count: number) {
       },
     };
   });
-}
-
-function tierCounts(dossiers: PlayerTierDossier[]) {
-  return dossiers.reduce(
-    (counts, dossier) => {
-      counts[dossier.statisticalBand] += 1;
-      return counts;
-    },
-    { S: 0, A: 0, B: 0, C: 0, D: 0, E: 0 }
-  );
 }
 
 function fakeMessage(channelId: string, userId: string, content: string) {

@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { startEventGameReminders } from "./logic/EventGameReminders";
 import {
   startEventDiscordSync,
   syncReturningEventMember,
@@ -293,6 +294,7 @@ export class TeamsBot {
       );
       MaintenanceLoggingUtil.startLogging();
       startEventDiscordSync(this.client);
+      startEventGameReminders(this.client);
 
       const updatedCount = await PrismaUtils.updatePunishmentsForExpiry();
       if (updatedCount > 0) {

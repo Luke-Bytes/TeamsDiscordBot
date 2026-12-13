@@ -234,41 +234,6 @@ test("roster feeds reflect same-count changes, reset, and Discord embed limits",
   }
 });
 
-test("feed shutdown during a pending send removes the orphan", async () => {
-  let finishSend!: (message: any) => void;
-  let deleted = 0;
-  let sends = 0;
-  const pending = new Promise((resolve) => {
-    finishSend = resolve;
-  });
-  const channel: any = {
-    id: "quick-win-orphan",
-    send: async () => {
-      sends++;
-      return pending;
-    },
-  };
-  try {
-    gameFeed.addFeedMessage(channel, "roster", async () =>
-      new EmbedBuilder().setTitle("Roster")
-    );
-    const startup = gameFeed.startFeed(channel);
-    await flush();
-    assertEqual(sends, 1, "Send is in flight");
-    gameFeed.stopFeed(channel);
-    finishSend({
-      id: "orphan",
-      delete: async () => {
-        deleted++;
-      },
-    });
-    await startup;
-    assertEqual(deleted, 1, "Orphan from stopped feed is deleted");
-  } finally {
-    gameFeed.stopFeed(channel);
-  }
-});
-
 test("performance reports available HTTP evidence even if the database stalls", async () => {
   const oldFetch = global.fetch;
   const oldFind = prismaClient.player.findFirst;

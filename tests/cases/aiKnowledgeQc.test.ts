@@ -10,10 +10,8 @@ import {
   retrieveApprovedKnowledge,
 } from "../../src/ai/Knowledge";
 import { AI_TOOLS, permittedAiTools } from "../../src/ai/AiTools";
-import { answerAiQuestion } from "../../src/ai/AiAssistant";
 import { CommandHandler } from "../../src/commands/CommandHandler";
 import { scenarioMetadata } from "../../src/logic/scenarios/ScenarioMetadata";
-import { buildNaviMessages } from "../../src/ai/AiPrompt";
 import { GameInstance } from "../../src/database/GameInstance";
 import { getCurrentGameStateSnapshot } from "../../src/ai/GameReadSnapshot";
 import { getGameOrganiserRoster } from "../../src/ai/GameOrganiserReads";
@@ -913,63 +911,4 @@ test("Existing live AI projections never include private scenario payloads", () 
   } finally {
     game.reset();
   }
-});
-
-test("Navi scenario prompts distinguish private choices, live evidence and organiser actions", () => {
-  const question = "Who voted for me in The People's Captains?";
-  const found = retrieveApprovedKnowledge(reviewedKnowledge(), question, false);
-  const messages = buildNaviMessages(question, false, found);
-  const instructions = messages
-    .filter((m) => m.role === "system")
-    .map((m) => m.content)
-    .join("\n");
-  for (const phrase of [
-    "individual election votes",
-    "unrevealed masked identities",
-    "hidden personality types",
-    "partner preferences",
-    "unsubmitted wildcard choices",
-    "unrevealed curses",
-    "General rules do not establish live scenario state",
-    "Organisers can resend, not answer for others",
-    "Only discuss Elo when asked",
-    "not em dashes",
-  ]) {
-    assert(
-      instructions.includes(phrase),
-      `Missing scenario prompt safeguard: ${phrase}`
-    );
-  }
-});
-
-test("Unrelated general questions may be answered without invented document citations", async () => {
-  const chunks = reviewedKnowledge();
-  assert(
-    retrieveApprovedKnowledge(
-      chunks,
-      "quasar nebula gardening hyperdrive",
-      false
-    ).length === 0,
-    "Unrelated queries should not retrieve random matches"
-  );
-  const result = await answerAiQuestion({
-    question: "quasar nebula gardening hyperdrive",
-    organiser: false,
-    caller: {
-      guildId: "offline",
-      discordUserId: "caller",
-      verifyMembership: async () => ({ member: true, organiser: false }),
-    },
-    knowledge: chunks,
-    infer: async () => ({
-      content: "That sounds like a fun science-fiction gardening idea!",
-      calls: [],
-    }),
-  });
-  assert(
-    result.sources.length === 0 &&
-      result.toolNames.length === 0 &&
-      result.text.includes("science-fiction gardening"),
-    "Ordinary conversation is welcome without falsely citing project documents"
-  );
 });

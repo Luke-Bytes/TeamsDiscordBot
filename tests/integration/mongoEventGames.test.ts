@@ -19,6 +19,15 @@ import {
   type EventGameDeliveryIO,
 } from "../../src/logic/EventGameDiscord";
 import { gameStatistics, gameCsv } from "../../src/logic/EventGameReports";
+import { liveRoster, swapRosterPlayer } from "../../src/logic/EventGameRoster";
+import {
+  effectiveRoster,
+  rosterLocked,
+} from "../../src/logic/EventGameRosterState";
+import {
+  claimAttendanceReminder,
+  reminderClaimed,
+} from "../../src/logic/EventGameReminders";
 import type { Guild, TextChannel } from "discord.js";
 import type { EventGameDelivery } from "@prisma/client";
 
@@ -85,6 +94,21 @@ eventTeamTest(
       /Select playing sides/
     );
     const closed = await closeAvailability(guild, pending, actor, true);
+    check(!rosterLocked(closed), "Legacy close does not activate reminders");
+    await rejects(
+      closeAvailability(guild, closed, actor, false, true),
+      /incomplete/
+    );
+    const adopted = await closeAvailability(guild, closed, actor, true, true);
+    check(
+      rosterLocked(adopted),
+      "Deliberate lock activates legacy availability"
+    );
+    equal(
+      adopted.availability,
+      closed.availability,
+      "Legacy evidence unchanged"
+    );
     equal(
       closed.availability.length,
       4,
@@ -554,6 +578,7 @@ eventTeamTest(
     );
     const sent = new Map<string, number>(),
       messages = new Map<string, any>();
+    const reactors = new Set([player.discordUserId]);
     let failSeed = true,
       failFetch = true,
       failValidation = true;
@@ -570,12 +595,7 @@ eventTeamTest(
             emoji: { name: "✅", id: null },
             users: {
               fetch: async () =>
-                new Map([
-                  [
-                    player.discordUserId,
-                    { id: player.discordUserId, bot: false },
-                  ],
-                ]),
+                new Map([...reactors].map((id) => [id, { id, bot: false }])),
             },
           }),
         },
@@ -669,7 +689,8 @@ eventTeamTest(
       "Reaction retry completes without new sends"
     );
     equal([...sent.values()], [1, 1, 1], "No resend after recovery");
-    current = await closeAvailability(fakeGuild, current, actor, false);
+    current = await closeAvailability(fakeGuild, current, actor, false, true);
+    check(!rosterLocked(current), "Incomplete lock has no activation");
     equal(
       current.availabilityStatus,
       "CLOSING",
@@ -690,12 +711,142 @@ eventTeamTest(
       data: { status: "WITHDRAWN", minecraftUsername: "Renamed" },
     });
     failFetch = false;
-    current = await closeAvailability(fakeGuild, current, actor, false);
+    current = await closeAvailability(fakeGuild, current, actor, false, true);
     equal(current.availabilityStatus, "CLOSED", "Retry completes snapshot");
+    check(rosterLocked(current), "Verified closing retry activates roster");
     equal(
       current.availability[0].available[0].minecraftUsername,
       "ReactedPlayer",
       "Verified snapshot frozen across retry and withdrawal"
+    );
+    const frozen = current.availability;
+    const substitutes = await Promise.all(
+      [6011, 6012].map(async (n) => {
+        const signup = await db.eventSignup.create({
+          data: {
+            eventId: id,
+            discordUserId: "20000000000000" + n,
+            minecraftUUID: uuid(n),
+            minecraftUsername: "Late" + n,
+            answers: {},
+            acceptedFormRevision: 0,
+            acceptedTermsAt: new Date(),
+            status: "CONFIRMED",
+            queuedAt: new Date(),
+          },
+        });
+        await db.eventTeamMembership.create({
+          data: {
+            eventId: id,
+            teamId: teams[0].id,
+            signupId: signup.id,
+            kind: "PLAYER",
+          },
+        });
+        reactors.add(signup.discordUserId);
+        return signup;
+      })
+    );
+    const repeated = await closeAvailability(
+      fakeGuild,
+      current,
+      actor,
+      false,
+      true
+    );
+    equal(repeated.revision, current.revision, "Repeat lock is idempotent");
+    equal(
+      repeated.availability,
+      frozen,
+      "Late checkmarks do not change frozen evidence"
+    );
+    const live = (await liveRoster(fakeGuild, current, [teams[0].id]))[0];
+    equal(live.inconsistent.length, 1, "Withdrawn signup identity flagged");
+    equal(
+      live.substitutes.length,
+      2,
+      "Late current eligible checkmarks are substitutes"
+    );
+    const swaps = await Promise.allSettled(
+      substitutes.map((s) =>
+        swapRosterPlayer(
+          fakeGuild,
+          current,
+          actor,
+          player.discordUserId,
+          s.discordUserId
+        )
+      )
+    );
+    equal(
+      swaps.filter((r) => r.status === "fulfilled").length,
+      1,
+      "Only one conflicting swap commits"
+    );
+    current = await games.get(gid, id, game.number);
+    equal(
+      current.availability,
+      frozen,
+      "Swap preserves the original frozen snapshot"
+    );
+    equal(current.participants, [], "Swap does not record participation");
+    const roster = effectiveRoster(current);
+    check(
+      roster.length === 1 &&
+        substitutes.some((s) => s.id === roster[0].signupId),
+      "Exactly one replacement"
+    );
+    await rejects(
+      swapRosterPlayer(
+        fakeGuild,
+        current,
+        actor,
+        player.discordUserId,
+        substitutes[0].discordUserId
+      ),
+      /Unknown or ambiguous/
+    );
+    const voiceId = "delivery-team-voice";
+    await db.eventTeam.update({
+      where: { id: teams[0].id },
+      data: { discordVoiceChannelId: voiceId },
+    });
+    const at = () => new Date(current.scheduledAt.getTime() - 5 * 60_000);
+    const claims = await Promise.all(
+      [1, 2].map(() =>
+        claimAttendanceReminder(
+          gid,
+          current,
+          teams[0].id,
+          roster,
+          teams[0].discordTextChannelId!,
+          voiceId,
+          at
+        )
+      )
+    );
+    equal(
+      claims.filter(Boolean).length,
+      1,
+      "Competing reminders acquire one durable claim"
+    );
+    current = await games.get(gid, id, game.number);
+    check(
+      reminderClaimed(current, teams[0].id),
+      "Claim survives a fresh database read"
+    );
+    equal(
+      await claimAttendanceReminder(
+        gid,
+        current,
+        teams[0].id,
+        roster,
+        teams[0].discordTextChannelId!,
+        voiceId,
+        at
+      ),
+      null,
+      "Ambiguous claimed delivery never retries"
     );
     await games.result(gid, id, game.number, actor, { outcome: "VOID" });
     await events.finish(gid, id);

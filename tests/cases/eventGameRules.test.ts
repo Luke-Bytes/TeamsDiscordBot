@@ -1,5 +1,23 @@
 import { test } from "../framework/test";
-import { PermissionFlagsBits as P } from "discord.js";
+import {
+  effectiveRoster,
+  rosterAvailability,
+  rosterLocked,
+} from "../../src/logic/EventGameRosterState";
+import {
+  reminderDue,
+  reminderClaimed,
+  attendanceReminderPayload,
+} from "../../src/logic/EventGameReminders";
+import { lockedRosterReport } from "../../src/logic/EventGameRosterReport";
+import { ChannelType, PermissionFlagsBits as P, type Guild } from "discord.js";
+import {
+  eventMissing,
+  resolveAttendanceContext,
+  teamAttendance,
+  type attendanceResources,
+} from "../../src/logic/EventGameAttendance";
+import type { EventDatabase } from "../../src/logic/EventTransaction";
 import { createEventDiscordFixture } from "../framework/eventTeamDiscordFixture";
 import { syncEventGameRooms } from "../../src/logic/EventGameRooms";
 import { gameRooms } from "../../src/logic/EventGameRoomState";
@@ -124,6 +142,345 @@ function fixture(overrides: Partial<EventGame> = {}): EventGame {
     ...overrides,
   };
 }
+function savedRosterAudit(
+  action: string,
+  actor: string,
+  reason: string | null = null,
+  previous: EventGame["audit"][number]["previous"] = null,
+  next: EventGame["audit"][number]["next"] = null
+): EventGame["audit"][number] {
+  return { action, actor, at: new Date(0), reason, previous, next };
+}
+test("locked rosters preserve original evidence and derive live substitutes and withdrawals", () => {
+  const a = player("1", teams[0].id, sides[0].id);
+  const b = player("2", teams[0].id, sides[0].id);
+  const c = player("3", teams[0].id, sides[0].id);
+  const original = fixture({
+    status: "SCHEDULED",
+    result: null,
+    availability: [
+      { teamId: a.teamId, verified: true, eligible: [a, b, c], available: [a] },
+    ],
+  });
+  assert(!rosterLocked(original), "Legacy close does not activate reminders");
+  const locked = {
+    ...original,
+    audit: [savedRosterAudit("LOCK_ROSTER", "actor")],
+  };
+  const live = rosterAvailability(
+    locked,
+    a.teamId,
+    [a, b, c],
+    new Set([b.discordUserId])
+  );
+  assertEqual(
+    live.expected.map((p) => p.signupId).join(","),
+    a.signupId,
+    "Frozen expected"
+  );
+  assertEqual(
+    live.withdrawn.map((p) => p.signupId).join(","),
+    a.signupId,
+    "Withdrawal"
+  );
+  assertEqual(
+    live.substitutes.map((p) => p.signupId).join(","),
+    b.signupId,
+    "Late substitute"
+  );
+  const unknown = rosterAvailability(locked, a.teamId, [a, b, c], null);
+  assert(
+    !unknown.verified &&
+      !unknown.withdrawn.length &&
+      !unknown.substitutes.length,
+    "Read failures are unknown"
+  );
+  const swapped = {
+    ...locked,
+    audit: [
+      ...locked.audit,
+      savedRosterAudit("SWAP_ROSTER", "actor", null, a, b),
+    ],
+  };
+  assertEqual(
+    effectiveRoster(swapped)
+      .map((p) => p.signupId)
+      .join(","),
+    b.signupId,
+    "Effective swap"
+  );
+  assertEqual(
+    swapped.availability[0].available[0].signupId,
+    a.signupId,
+    "Original snapshot"
+  );
+  assertEqual(swapped.participants.length, 0, "Actual participation unchanged");
+  const reconfirmed = rosterAvailability(
+    swapped,
+    a.teamId,
+    [a, b],
+    new Set([a.discordUserId, b.discordUserId])
+  );
+  assertEqual(
+    reconfirmed.substitutes.map((p) => p.signupId).join(","),
+    a.signupId,
+    "Replaced player can volunteer"
+  );
+  assertEqual(reconfirmed.withdrawn.length, 0, "Reconfirmed");
+  const moved = rosterAvailability(
+    swapped,
+    a.teamId,
+    [a],
+    new Set([b.discordUserId])
+  );
+  assertEqual(
+    moved.inconsistent.map((p) => p.signupId).join(","),
+    b.signupId,
+    "Moved player flagged"
+  );
+  rejects(() =>
+    effectiveRoster({
+      ...swapped,
+      audit: [
+        ...swapped.audit,
+        savedRosterAudit("SWAP_ROSTER", "actor", null, a, c),
+      ],
+    })
+  );
+  const report = lockedRosterReport(swapped, [reconfirmed]);
+  assert(
+    report.includes("Effective Locked Roster") &&
+      report.includes("Available substitutes"),
+    "Separate report sections"
+  );
+});
+
+test("attendance reminder window and persisted claims are conservative", () => {
+  const now = new Date(1_000_000);
+  const g = fixture({
+    status: "SCHEDULED",
+    result: null,
+    scheduledAt: new Date(now.getTime() + 600_000),
+    audit: [savedRosterAudit("LOCK_ROSTER", "actor")],
+  });
+  assert(reminderDue(g, now), "Ten-minute boundary inclusive");
+  assert(!reminderDue(g, new Date(now.getTime() - 1)), "Not early");
+  assert(!reminderDue(g, g.scheduledAt), "Never at start");
+  assert(!reminderDue({ ...g, status: "IN_PROGRESS" }, now), "Never started");
+  assert(!reminderDue({ ...g, status: "CANCELLED" }, now), "Never cancelled");
+  assert(!reminderDue({ ...g, sides: [] }, now), "Requires sides");
+  assert(!reminderDue({ ...g, audit: [] }, now), "Never legacy close");
+  const claimed = {
+    ...g,
+    audit: [
+      ...g.audit,
+      savedRosterAudit(
+        "ATTENDANCE_REMINDER_CLAIM",
+        "bot",
+        null,
+        null,
+        teams[0].id
+      ),
+    ],
+  };
+  assert(reminderClaimed(claimed, teams[0].id), "Claim survives restart");
+  assert(!reminderClaimed(claimed, teams[1].id), "Other team unaffected");
+});
+
+test("event attendance scopes permanent channels, allied side rooms and ambiguous games", async () => {
+  const game = fixture({ status: "SCHEDULED", result: null });
+  const team = {
+    ...teams[0],
+    eventId: game.eventId,
+    discordTextChannelId: "permanent-text",
+  };
+  const permanent = resolveAttendanceContext([game], [team], "permanent-text");
+  assertEqual(permanent.ids.join(","), team.id, "Permanent team only");
+  rejects(() =>
+    resolveAttendanceContext(
+      [game, { ...game, number: 2 }],
+      [team],
+      "permanent-text"
+    )
+  );
+  rejects(() =>
+    resolveAttendanceContext(
+      [game],
+      [{ ...team, eventId: "another-event" }],
+      "permanent-text"
+    )
+  );
+  rejects(() => resolveAttendanceContext([game], [team], "unrelated"));
+  const room = {
+    key: sides[0].id + ":text",
+    token: "token",
+    kind: "text",
+    name: "side",
+    categoryId: "category",
+    roleIds: ["role1", "role2"],
+    organiserId: "organiser",
+    botId: "bot",
+    channelId: "side-text",
+    removed: false,
+  };
+  const withRoom = {
+    ...game,
+    audit: [savedRosterAudit("SIDE_ROOM", "actor", null, null, room)],
+  };
+  const side = resolveAttendanceContext([withRoom], [], "side-text");
+  assertEqual(
+    side.ids.join(","),
+    sides[0].teams.map((t) => t.teamId).join(","),
+    "Allies only"
+  );
+  assert(side.temporary, "Persisted side room selected");
+  rejects(() =>
+    resolveAttendanceContext(
+      [
+        {
+          ...withRoom,
+          audit: [
+            ...withRoom.audit,
+            savedRosterAudit("SIDE_ROOM", "actor", null, null, {
+              ...room,
+              removed: true,
+            }),
+          ],
+        },
+      ],
+      [],
+      "side-text"
+    )
+  );
+  let membershipQuery = false;
+  const db = {
+    eventGame: { findMany: async () => [game] },
+    eventTeam: { findMany: async () => [team] },
+    eventTeamMembership: {
+      findFirst: async () => {
+        membershipQuery = true;
+        return null;
+      },
+    },
+  } as unknown as EventDatabase;
+  const interaction = createChatInputInteraction("outsider", {
+    guild: { id: "guild", available: true } as Guild,
+    channelId: "permanent-text",
+  });
+  let error = "";
+  try {
+    await eventMissing(interaction, db);
+  } catch (e) {
+    error = String(e);
+  }
+  assert(
+    membershipQuery && error.includes("Only current team members"),
+    "Visibility alone never authorises attendance"
+  );
+});
+
+test("event attendance counts only effective eligible starters and pings verified missing players", async () => {
+  const teamId = teams[0].id,
+    sideId = sides[0].id;
+  const [present, missing, withdrawn, moved, unknown, inaccessible, sub] = [
+    1, 2, 3, 4, 5, 6, 7,
+  ].map((i) => player("20000000000000000" + i, teamId, sideId));
+  const game = fixture({
+    status: "SCHEDULED",
+    result: null,
+    availability: [
+      {
+        teamId,
+        verified: true,
+        eligible: [present, missing, withdrawn, moved, unknown, inaccessible],
+        available: [present, missing, withdrawn, moved, unknown, inaccessible],
+      },
+    ],
+    audit: [savedRosterAudit("LOCK_ROSTER", "actor")],
+  });
+  const live = rosterAvailability(
+    game,
+    teamId,
+    [present, missing, withdrawn, unknown, inaccessible, sub],
+    new Set(
+      [present, missing, unknown, inaccessible, sub].map((p) => p.discordUserId)
+    )
+  );
+  const team = { id: teamId, discordRoleId: "team-role" };
+  const voice = { type: ChannelType.GuildVoice, id: "side-voice" };
+  const text = { type: ChannelType.GuildText, id: "team-text" };
+  const resources = {
+    teamFor: () => team,
+    permanent: (_team: unknown, kind: string) =>
+      kind === "text" ? text : { ...voice, id: "permanent-voice" },
+    sideRoom: () => voice,
+  } as unknown as Awaited<ReturnType<typeof attendanceResources>>;
+  const guild = {
+    available: true,
+    client: { isReady: () => true, options: { intents: { has: () => true } } },
+    voiceStates: {
+      cache: new Map([
+        [present.discordUserId, { channelId: voice.id }],
+        [sub.discordUserId, { channelId: voice.id }],
+      ]),
+    },
+    members: {
+      fetch: async ({ user }: { user: string | string[] }) => {
+        if (Array.isArray(user)) return new Map();
+        if (user === unknown.discordUserId)
+          throw new Error("Member retrieval failed");
+        return {
+          id: user,
+          roles: {
+            cache: new Map(
+              user === inaccessible.discordUserId ? [] : [["team-role", {}]]
+            ),
+          },
+        };
+      },
+    },
+  } as unknown as Guild;
+  const a = await teamAttendance(guild, game, teamId, resources, live);
+  assertEqual(a.voice.id, voice.id, "Side voice takes precedence");
+  assertEqual(a.present.length, 1, "Substitute not counted as present");
+  assertEqual(
+    a.missing.map((p) => p.discordUserId).join(","),
+    [missing, withdrawn].map((p) => p.discordUserId).join(","),
+    "Only verified absence"
+  );
+  assertEqual(a.unknown.length, 1, "Unknown membership remains unknown");
+  assertEqual(a.inaccessible.length, 1, "Missing team role flagged");
+  assertEqual(a.row.inconsistent.length, 1, "Moved identity flagged");
+  const payload = attendanceReminderPayload(game, a);
+  assertEqual(
+    payload?.ids.join(","),
+    missing.discordUserId,
+    "Only confirmed missing starter mentioned"
+  );
+  assert(
+    payload?.content.includes("unverified identity") &&
+      payload.content.includes("withdrew"),
+    "Partial attendance evidence is explicit"
+  );
+  assertEqual(
+    attendanceReminderPayload(game, a, () => false),
+    null,
+    "No ping if player joins before send"
+  );
+  const failedRead = await teamAttendance(
+    guild,
+    game,
+    teamId,
+    resources,
+    rosterAvailability(game, teamId, live.eligible, null)
+  );
+  assertEqual(
+    attendanceReminderPayload(game, failedRead),
+    null,
+    "Unknown reactions cannot produce pings"
+  );
+});
+
 test("event game side rooms are private, persisted, retryable and cleaned up without touching team resources", async () => {
   const discord = createEventDiscordFixture("game-room-guild");
   let game = fixture({

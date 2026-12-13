@@ -341,6 +341,10 @@ The order of the classes discussed will roughly follow how game operation flows.
 
 ---
 
+### Standalone event-game rosters
+
+Announce with `/event-game announce`, inspect `/event-game registered`, choose sides and use `/event-game lock` when ready. Late checkmarks become substitute availability; use `/event-game swap out:<IGN> in:<IGN>` for a verified same-team replacement. Locked starters can withdraw without losing their spot until replaced. In event team or temporary side text channels, `/missing game:<number>` checks the locked roster privately. The bot may remind verified missing starters shortly before the game; legacy closes do not activate reminders. See [standalone event games](docs/events.md#schedule-and-check-availability) for safeguards, command options and recovery behaviour.
+
 ### /recover-game (emergency, organiser-only)
 
 Use `/recover-game` only for a normal Friendly War when the bot lost its

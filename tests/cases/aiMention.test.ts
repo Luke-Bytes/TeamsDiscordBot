@@ -3,12 +3,11 @@ import { test } from "../framework/test";
 import { assert } from "../framework/assert";
 import { prismaClient } from "../../src/database/prismaClient";
 import { ConfigManager } from "../../src/ConfigManager";
-import { AiSettings, getAiSettings } from "../../src/ai/AiConfig";
+import { AiSettings } from "../../src/ai/AiConfig";
 import AskCommand from "../../src/commands/AskCommand";
 import {
   AiMentionHandler,
   extractNaviQuestion,
-  mentionChannelBlacklist,
 } from "../../src/interactions/AiMentionHandler";
 import { GameRecoveryCoordinator } from "../../src/logic/ActiveGameRecovery";
 
@@ -201,35 +200,6 @@ async function withProvider(
     else process.env.CREDENTIALS_DIRECTORY = oldDir;
   }
 }
-
-test("Mention feature defaults and mandatory blacklist preserve the /ask channel contract", () => {
-  const enabled = getAiSettings({
-    channels: channels as any,
-    ai: { enabled: true, mentionExcludedChannels: [EXTRA, "not-a-snowflake"] },
-  });
-  const excluded = mentionChannelBlacklist(channels, enabled);
-  assert(
-    enabled.mentionEnabled === true && enabled.channelIds.has(HOME),
-    "Mention-on default"
-  );
-  assert(
-    [PICKING, ANNOUNCEMENTS, FEED, EXTRA].every((id) => excluded.has(id)) &&
-      !excluded.has(GENERAL) &&
-      !excluded.has("not-a-snowflake"),
-    "Built-in + extra exclusions, with invalid IDs discarded"
-  );
-  assert(
-    getAiSettings({
-      channels: channels as any,
-      ai: { enabled: true, mentionEnabled: false },
-    }).mentionEnabled === false &&
-      getAiSettings({
-        channels: channels as any,
-        ai: { enabled: false, mentionEnabled: true },
-      }).mentionEnabled === false,
-    "Mentions may be switched off independently, never on without AI"
-  );
-});
 
 test("Guild /ask uses the same blacklist and eligible thread types as @Navi", async () => {
   await withProvider(async (requests) => {

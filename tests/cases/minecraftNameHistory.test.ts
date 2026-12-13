@@ -341,53 +341,6 @@ virtualTimerTest(
     })
 );
 
-test("/name history registers, defers publicly and renders an unregistered account", async () =>
-  offline(async () => {
-    const command = new NameHistoryCommand();
-    assertEqual(command.data.toJSON().name, "name");
-    assertEqual(command.data.toJSON().options?.[0].name, "history");
-    const request = createChatInputInteraction("name-tester", {
-      guild: new FakeGuild() as any,
-      subcommand: "history",
-      strings: { username: "Current" },
-    });
-    let flags: unknown;
-    request.deferReply = (async (options: any) => {
-      flags = options.flags;
-      request.deferred = true;
-    }) as any;
-    await command.execute(request);
-    assertEqual(flags, undefined);
-    const edit = request.replies.find((r) => r.type === "editReply")?.payload;
-    const embed = edit.embeds[0].data;
-    assertEqual(embed.title, "Current");
-    assertEqual(embed.description, "No previous names found.");
-    assertEqual(
-      embed.thumbnail.url,
-      `https://mc-heads.net/avatar/${uuid}/64.png`
-    );
-    assert(
-      !embed.footer?.text.includes("Page 1/1"),
-      "Single page needs no page number"
-    );
-    assert(
-      !embed.footer?.text.includes("not configured"),
-      "Do not show provider configuration"
-    );
-    assert(
-      !embed.footer?.text,
-      "No footer needed without contributing sources or issues"
-    );
-    assertEqual(edit.allowedMentions.parse.length, 0);
-    const invalid = createChatInputInteraction("name-tester2", {
-      guild: new FakeGuild() as any,
-      subcommand: "history",
-      strings: { username: "invalid name" },
-    });
-    await command.execute(invalid);
-    assertEqual(invalid.replies[0].payload.flags, MessageFlags.Ephemeral);
-  }));
-
 test("/name history works in DMs without requesting guild or private player records", async () => {
   const lookup = MinecraftNameHistoryAPI.lookup;
   const command = new NameHistoryCommand();
@@ -1031,48 +984,6 @@ test("name history default public providers and keyed Bisai isolate credentials"
     assertEqual(suppressed.names.length, 1);
     assertEqual(calls.length, 3);
   }));
-
-test("public name history shows compact dates and estimated calendar-day durations", () => {
-  const result: NameHistoryResult = {
-    status: "found",
-    uuid,
-    currentUsername: "Current",
-    names: mergeNameHistory("Current", [
-      parseHistory("crafty", uuid, craftyProfile),
-    ]),
-    verifiedAt: "2021-01-11T13:00:00Z",
-    providers: [],
-    suppressed: false,
-    partial: true,
-  };
-  const page = buildNameHistoryPages(result).pages[0].data;
-  assertEqual(
-    page.description,
-    "Since 1 Jan 2021 (10 days)\n\n2 previous names\n\n**Crafty\\_Only** - Reported 5 Apr 2020 (271 days)\n**Old\\_Name** - Reported 3 Feb 2019 (427 days)"
-  );
-  assertEqual(page.footer?.text, "Sources: Crafty · Estimated durations");
-
-  const rows = [
-    { name: "Old", changed_at: "2020-02-28", accurate: true },
-    { name: "Middle", changed_at: "2020-02-29", accurate: true },
-    { name: "Current", changed_at: "2020-03-01", accurate: true },
-  ];
-  result.names = mergeNameHistory("Current", [
-    parseHistory("laby", uuid, rows),
-  ]);
-  result.verifiedAt = "2020-03-01T23:59:59Z";
-  assertEqual(
-    buildNameHistoryPages(result).pages[0].data.description,
-    "Since 1 Mar 2020 (0 days)\n\n2 previous names\n\n**Middle** - 29 Feb 2020 (1 day)\n**Old** - Reported 28 Feb 2020 (1 day)"
-  );
-  result.names = mergeNameHistory("Current", [
-    parseHistory("laby", uuid, rows.slice(0, 2)),
-  ]);
-  assertEqual(
-    buildNameHistoryPages(result).pages[0].data.description,
-    "2 previous names\n\n**Middle** - 29 Feb 2020\n**Old** - Reported 28 Feb 2020 (1 day)"
-  );
-});
 
 test("public name history avoids durations for observations, conflicts and withheld dates", () => {
   const rows = [

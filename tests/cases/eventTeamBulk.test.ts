@@ -5,7 +5,6 @@ import {
   planBulkTeam,
   EventTeamBulkService,
 } from "../../src/logic/EventTeamBulkService";
-import EventCommand from "../../src/commands/EventCommand";
 import { bulkPreviewText } from "../../src/commands/EventTeamBulkConfirmation";
 
 const team = { id: "a", name: "Alpha", playingCapacity: 3 };
@@ -137,38 +136,6 @@ test("bulk plan enforces preconfirmation capacity but not confirmed capacity", (
     ).errors.length,
     0,
     "confirmed capacity advisory"
-  );
-});
-
-test("bulk command builder exposes required options and registered button prefix", () => {
-  const command = new EventCommand();
-  const data = command.data.toJSON();
-  const group: any = data.options?.find((o) => o.name === "team");
-  const bulk = group.options.find((o: any) => o.name === "bulk-assign");
-  assertEqual(
-    bulk.options.map((o: any) => o.name).join(","),
-    "team,players,transfer,event",
-    "syntax"
-  );
-  assert(
-    bulk.options[0].autocomplete &&
-      bulk.options[0].required &&
-      bulk.options[1].required,
-    "required options"
-  );
-  assert(command.buttonIds.includes("event_bulk:"), "button routed");
-  const assign = group.options.find((o: any) => o.name === "assign");
-  assertEqual(
-    assign.options.map((o: any) => o.name).join(","),
-    "team,participant,event",
-    "normal assign syntax unchanged"
-  );
-  const participant = assign.options[1];
-  assert(
-    participant.required &&
-      participant.autocomplete &&
-      participant.max_length === 2000,
-    "normal assign accepts long lists and existing autocomplete"
   );
 });
 

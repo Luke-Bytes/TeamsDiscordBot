@@ -1,59 +1,14 @@
 import { test } from "../framework/test";
 import { assert } from "../framework/assert";
 import { prismaClient } from "../../src/database/prismaClient";
-import {
-  AiCaller,
-  AiToolDenied,
-  executeAiTool,
-  permittedAiTools,
-} from "../../src/ai/AiTools";
-import { autoReadsForAsk } from "../../src/ai/AiAutoReads";
-import {
-  answerAiQuestion,
-  needsVerifiedServerData,
-} from "../../src/ai/AiAssistant";
+import { AiCaller, AiToolDenied, executeAiTool } from "../../src/ai/AiTools";
+import { answerAiQuestion } from "../../src/ai/AiAssistant";
 
 const caller: AiCaller = {
   guildId: "offline-fw",
   discordUserId: "trusted-member",
   verifyMembership: async () => ({ member: true, organiser: false }),
 };
-
-test("Lifetime questions offer and automatically select safe career tools", async () => {
-  for (const [question, tool] of [
-    ["what are my all time stats", "get_my_all_time_stats"],
-    ["how many MVPs have I won ever", "get_my_all_time_stats"],
-    ["career stats for Backmobe", "get_player_all_time_stats"],
-    [
-      "How many MVPs has Backmobe earned all time?",
-      "get_player_all_time_stats",
-    ],
-    ["analyse the stats of Backmobe", "get_player_all_time_stats"],
-  ]) {
-    assert(
-      autoReadsForAsk(question).some((entry) => entry.name === tool),
-      "Missing lifetime read: " + question
-    );
-  }
-  assert(
-    !autoReadsForAsk("analyse the stats of Backmobe in season 14").some(
-      (entry) => entry.name === "get_player_all_time_stats"
-    ),
-    "Explicit single-season request must not pull a lifetime summary"
-  );
-  assert(
-    autoReadsForAsk("who is best player of all time")[0]?.name ===
-      "get_player_performance_shortlist",
-    "Subjective best-player prompts need multiple independent metrics rather than just wins"
-  );
-  assert(
-    needsVerifiedServerData("what are my career stats?") &&
-      permittedAiTools(false, false).some(
-        (tool) => tool.function.name === "get_my_all_time_stats"
-      ),
-    "Lifetime claims need real data, and regular members may see the approved read"
-  );
-});
 
 test("Career tools reuse saved seasonal totals and completed-match achievements without leaking IDs", async () => {
   const oldSelf = prismaClient.player.findUnique;

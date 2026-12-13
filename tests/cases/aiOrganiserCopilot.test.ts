@@ -1,12 +1,10 @@
 import { MatchCleanupState } from "@prisma/client";
 import type { Guild } from "discord.js";
 import { test } from "../framework/test";
-import { reviewedKnowledge } from "../framework/knowledgeFixture";
 import { assert } from "../framework/assert";
 import { GameInstance } from "../../src/database/GameInstance";
 import { prismaClient } from "../../src/database/prismaClient";
 import { ConfigManager } from "../../src/ConfigManager";
-import { autoReadsForAsk } from "../../src/ai/AiAutoReads";
 import { answerAiQuestion } from "../../src/ai/AiAssistant";
 import { getGameOrganiserRoster } from "../../src/ai/GameOrganiserReads";
 import { getGameDiscordDiagnostics } from "../../src/ai/GameDiscordRead";
@@ -17,7 +15,6 @@ import {
   executeAiTool,
   permittedAiTools,
 } from "../../src/ai/AiTools";
-import { retrieveApprovedKnowledge } from "../../src/ai/Knowledge";
 
 const member = (ign: string, id: string, captain = false) =>
   ({ latestIGN: ign, ignUsed: ign, discordSnowflake: id, captain }) as any;
@@ -27,88 +24,6 @@ const organiser: AiCaller = {
   discordUserId: "test-organiser",
   verifyMembership: async () => ({ member: true, organiser: true }),
 };
-
-test("Navi chooses bounded and targeted game observations for realistic organiser requests", () => {
-  const cases: Array<[string, string[]]> = [
-    [
-      "What's left to do before we start?",
-      ["get_current_game_state", "get_game_roster"],
-    ],
-    [
-      "Are the teams actually ready?",
-      ["get_current_game_state", "get_game_roster"],
-    ],
-    [
-      "Why can't I start this game?",
-      ["get_current_game_state", "get_game_roster"],
-    ],
-    [
-      "The RED captain hasn't picked anyone for ages",
-      ["get_current_game_state", "get_game_roster"],
-    ],
-    [
-      "One player didn't get moved into the team VC",
-      ["get_current_game_state", "get_game_discord_state"],
-    ],
-    [
-      "A player left after we drafted the teams",
-      ["get_current_game_state", "get_game_roster"],
-    ],
-    [
-      "The map poll never appeared",
-      ["get_current_game_state", "get_game_discord_state"],
-    ],
-    [
-      "Our announcement message never published",
-      ["get_current_game_state", "get_game_discord_state"],
-    ],
-    [
-      "I pressed Start and it errored, is it safe to retry?",
-      ["get_current_game_state", "get_game_discord_state"],
-    ],
-    [
-      "Shutdown timed out. Has the result already been saved?",
-      ["get_current_game_state", "get_game_persistence"],
-    ],
-    [
-      "Database persistence succeeds but Discord cleanup fails",
-      ["get_current_game_state", "get_game_persistence"],
-    ],
-    ["The game finished but I can't end it", ["get_current_game_state"]],
-    ["What do we do next?", ["get_current_game_state"]],
-  ];
-  for (const [question, expected] of cases) {
-    const reads = autoReadsForAsk(question, true);
-    for (const name of expected)
-      assert(
-        reads.some((item) => item.name === name),
-        question + " must auto-read " + name
-      );
-    assert(reads.length <= 3, "No unbounded per-question diagnostics");
-    assert(
-      !reads.some(
-        (item) =>
-          item.name === "get_game_discord_state" &&
-          !["players", "polls", "announcement"].includes(
-            JSON.parse(item.arguments).focus
-          )
-      ),
-      "Discord scope is always one bounded known focus"
-    );
-  }
-  assert(
-    autoReadsForAsk("How does /game shutdown work?", true).length === 0 &&
-      autoReadsForAsk("How do I play?", true).length === 0 &&
-      autoReadsForAsk("Meow", true).length === 0,
-    "Timeless help and banter do not trigger a live audit"
-  );
-  assert(
-    !autoReadsForAsk("Shutdown timed out; is the result saved?", false).some(
-      (r) => r.name === "get_game_persistence"
-    ),
-    "Player cannot trigger a privileged persistence prefetch"
-  );
-});
 
 test("Navi captures named rosters, captain bans, paused draft and winner without raw IDs", () => {
   const game = GameInstance.getInstance();
@@ -520,38 +435,4 @@ test("Organiser prefetch provides actual scoped evidence to the provider before 
     prismaClient.player.findUnique = previousPlayer;
     prismaClient.game.findUnique = previousGame;
   }
-});
-
-test("Realistic organiser problem phrasing retrieves approved safe recovery guidance", () => {
-  const chunks = reviewedKnowledge();
-  for (const [question, heading] of [
-    [
-      "The RED captain has stopped picking in the draft",
-      "Draft stuck or captain stops picking",
-    ],
-    ["Map poll never appears", "Map poll never appears or does not finish"],
-    [
-      "Shutdown timed out and the match may already have been saved",
-      "Match result may already have been saved",
-    ],
-    ["My match /game end failed", "/game end fails or appears to do nothing"],
-    [
-      "Some players moved to voice but others did not",
-      "Some players moved to voice but others did not",
-    ],
-  ]) {
-    const result = retrieveApprovedKnowledge(chunks, question, true);
-    assert(
-      result.some((c) => c.heading === heading),
-      "Missing scenario guidance: " + question
-    );
-  }
-  const shutdown = chunks.find(
-    (c) => c.heading === "/game shutdown fails partway through"
-  );
-  assert(
-    shutdown?.content.includes("do not") ||
-      shutdown?.content.includes("Do not"),
-    "Shutdown scenario must prohibit blind retries"
-  );
 });

@@ -7,8 +7,13 @@ import { eligiblePlayers } from "./EventGameRules";
 import { reactionUsers } from "./EventGameDiscord";
 import type { EventTransaction } from "./EventTransaction";
 import { EventRequestError } from "./EventRequestError";
+import {
+  rosterLocked,
+  rosterLockAction,
+  verifiedRosterTeam,
+} from "./EventGameRosterState";
 
-async function eligibility(
+export async function eligibility(
   db: Pick<EventTransaction, "eventSignup" | "eventTeamMembership">,
   g: EventGame
 ): Promise<EventGameAvailability[]> {
@@ -59,7 +64,8 @@ export async function closeAvailability(
   guild: Guild,
   g: EventGame,
   actor: string,
-  acceptUnknown: boolean
+  acceptUnknown: boolean,
+  activateRoster = false
 ) {
   const token = randomUUID();
   const closing = await eventGameService.mutate(
@@ -67,7 +73,33 @@ export async function closeAvailability(
     g.eventId,
     g.number,
     async (tx, current) => {
-      if (current.availabilityStatus === "CLOSED") return current;
+      if (activateRoster && current.status !== "SCHEDULED")
+        throw new EventRequestError("Only scheduled games can lock rosters.");
+      if (current.availabilityStatus === "CLOSED") {
+        if (!activateRoster || rosterLocked(current)) return current;
+        if (
+          !current.deliveries.every((d) =>
+            verifiedRosterTeam(current, d.teamId)
+          ) &&
+          !acceptUnknown
+        )
+          throw new EventRequestError(
+            "Saved availability is incomplete; explicitly accept unknown results."
+          );
+        return tx.eventGame.update({
+          where: { id: current.id },
+          data: {
+            audit: {
+              push: audit(
+                rosterLockAction,
+                actor,
+                acceptUnknown ? "Accepted unknown saved registrations" : null
+              ),
+            },
+            revision: { increment: 1 },
+          },
+        });
+      }
       if (current.availabilityStatus === "CANCELLED")
         throw new EventRequestError("Availability was cancelled.");
       if (current.deliveries.some((d) => d.status === "SENDING"))
@@ -113,6 +145,8 @@ export async function closeAvailability(
         throw new EventRequestError(
           "Availability finalisation changed; view the game again."
         );
+      if (activateRoster && current.status !== "SCHEDULED")
+        throw new EventRequestError("Game is no longer scheduled.");
       const complete = rows.every((r) => r.verified) || acceptUnknown;
       return tx.eventGame.update({
         where: { id: g.id },
@@ -125,11 +159,14 @@ export async function closeAvailability(
                 availabilityClosedBy: actor,
                 availabilityToken: null,
                 audit: {
-                  push: audit(
-                    "CLOSE_AVAILABILITY",
-                    actor,
-                    acceptUnknown ? "Accepted unknown reactions" : null
-                  ),
+                  push: [
+                    audit(
+                      "CLOSE_AVAILABILITY",
+                      actor,
+                      acceptUnknown ? "Accepted unknown reactions" : null
+                    ),
+                    ...(activateRoster ? [audit(rosterLockAction, actor)] : []),
+                  ],
                 },
               }
             : {}),
