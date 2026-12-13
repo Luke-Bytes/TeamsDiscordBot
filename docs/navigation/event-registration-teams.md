@@ -44,7 +44,7 @@ Discord sync flow: commit desired DB state → `EventTeamDiscordSync.sync` → p
 
 - `src/logic/EventTeamDiscordPreflight.ts`: `evaluateEventTeamPreflight`, `validRole`, `validChannel`, `validOrganiser`.
 - `src/logic/EventTeamDiscordResources.ts`: `loadGuildResources`, `eventTeamOverwrites`, `createTeamResource`, `findOperationEvidence`, `reservedResource`, `definitiveCreateFailure`; never adopt arbitrary same-name resources.
-- `src/logic/EventTeamDiscordState.ts`: `desiredTeam`, `begin`, `record`, `clearIntent`, `clearResource`; `src/logic/EventTeamDiscordMembership.ts`: `syncEventTeamMemberships`.
+- `src/logic/EventTeamDiscordState.ts`: `desiredTeam`, `begin`, `record`, `clearIntent`, `clearResource`; `src/logic/EventTeamDiscordMembership.ts`: `syncEventTeamMemberships`; `src/logic/EventTeamDiscordRosterVerification.ts`: `verifyEventTeamRoster` independently checks full confirmed roster role coverage after explicit sync.
 - `EventDiscordSync.syncEventDiscord` reconciles admissions and pending roles; `startEventDiscordSync` runs from `src/TeamsBot.ts`, which also calls `syncReturningEventMember` on member return. Tokens prevent stale acknowledgements. Do not resurrect legacy promotion DM fields as a worker.
 
 ## Drafting and restart ownership

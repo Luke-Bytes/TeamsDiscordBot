@@ -21,6 +21,7 @@ import {
 } from "../logic/EventTeamDiscordSync";
 import { eventTeamListEmbeds } from "./EventPresentation";
 import { refreshEventDraft } from "./EventDraftPresentation";
+import { presentationText } from "../util/DiscordPresentation";
 
 export function registerEventTeamCommands(data: SlashCommandBuilder) {
   data.addSubcommandGroup((group) => {
@@ -178,16 +179,47 @@ export async function eventTeamAutocomplete(
   }
 }
 
-export function teamSyncText(result: EventTeamSyncResult): string {
-  if (result.complete) return "Team roles and channels are up to date.";
-  return [
-    "Team changes are saved, but some Discord updates are still pending. Use /event team sync.",
-    ...result.failures.map((f) => `${f.code}: ${f.message}`),
-    ...result.uncertainOperations.map(
-      (f) => `Team ${f.teamId}: ${f.resource} — operation token ${f.token}`
-    ),
-    `Pending memberships: ${result.pendingMemberships ?? "unknown"}`,
-  ].join("\n");
+export function teamSyncText(
+  result: EventTeamSyncResult,
+  requireRosterVerification = false
+): string {
+  const report = result.rosterVerification;
+  const lines = result.complete
+    ? [
+        requireRosterVerification && !report
+          ? "Team resource sync completed. No confirmed active roster was verified."
+          : report?.expected
+            ? "Team roles and channels are up to date."
+            : "Team resource and pending membership sync completed.",
+      ]
+    : [
+        "Team changes are saved, but some Discord updates are still pending. Use /event team sync.",
+        ...result.failures.map((f) => `${f.code}: ${f.message}`),
+        ...result.uncertainOperations.map(
+          (f) => `Team ${f.teamId}: ${f.resource} — operation token ${f.token}`
+        ),
+        `Pending memberships: ${result.pendingMemberships ?? "unknown"}`,
+      ];
+  if (report) {
+    lines.push(
+      "",
+      `**Roles verified after sync: ${report.verified}/${report.expected} saved assignments**`,
+      ...report.teams.map(
+        (team) =>
+          `• ${presentationText(team.teamName)}: ${team.verified}/${team.expected}` +
+          (team.missing ? ` · ${team.missing} missing` : "") +
+          (team.absent ? ` · ${team.absent} not in server` : "") +
+          (team.unknown ? ` · ${team.unknown} unverified` : "")
+      ),
+      `Missing: ${report.missing} · Not in server: ${report.absent} · Unverified: ${report.unknown}`,
+      ...(report.expected === 0
+        ? ["No saved confirmed assignments to verify."]
+        : [])
+    );
+  } else if (requireRosterVerification && !result.complete) {
+    lines.push("Full roster verification did not complete.");
+  }
+  return lines.join("\n");
 }
 
 export async function requireTeamPreflight(
@@ -264,7 +296,7 @@ export async function executeEventTeam(
         )
       );
     }
-    return teamSyncText(await syncEventTeams(i.client, guild, id, true));
+    return teamSyncText(await syncEventTeams(i.client, guild, id, true), true);
   }
   if (action === "confirm") {
     const view = await eventDraftService.getDraft(guild, id);

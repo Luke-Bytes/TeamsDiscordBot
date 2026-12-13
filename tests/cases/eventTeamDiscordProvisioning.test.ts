@@ -6,6 +6,7 @@ import {
 } from "discord.js";
 import { ConfigManager } from "../../src/ConfigManager";
 import { EventTeamDiscordSync } from "../../src/logic/EventTeamDiscordSync";
+import { teamSyncText } from "../../src/commands/EventTeamCommands";
 import {
   eventTeamOverwrites,
   parseCheckpoint,
@@ -921,7 +922,19 @@ test("explicit event team sync restores missing roles even for uncached members"
       !hasRole(f, "a", alpha.discordRoleId),
       "uncached drift not observed"
     );
-    await sync.sync(f.client, f.guildId, "event", true);
+    const restored = await sync.sync(f.client, f.guildId, "event", true);
+    assert(restored.complete, "full roster verified after restoration");
+    assertEqual(restored.rosterVerification?.verified, 3, "all three verified");
+    assertEqual(
+      restored.rosterVerification?.expected,
+      3,
+      "only saved assignments counted"
+    );
+    const reportText = teamSyncText(restored, true);
+    assert(
+      reportText.includes("Alpha: 1/1") && reportText.includes("Beta: 2/2"),
+      "command reports each team's coverage"
+    );
     assert(hasRole(f, "a", alpha.discordRoleId), "uncached captain restored");
     assert(hasRole(f, "b", beta.discordRoleId), "uncached captain restored");
     assert(hasRole(f, "manual", alpha.discordRoleId), "manual role preserved");
@@ -937,6 +950,83 @@ test("explicit event team sync restores missing roles even for uncached members"
       f.operations.length,
       after,
       "repeated restoration is idempotent"
+    );
+  });
+});
+
+test("explicit sync verifies Discord readback rather than trusting role-add acknowledgement", async () => {
+  await withFixture(async (f, d, sync) => {
+    d.confirm();
+    await sync.sync(f.client, f.guildId, "event");
+    const roleId = d.teams[0].discordRoleId;
+    const a = f.memberMap.get("a");
+    a.roles.cache.delete(roleId);
+    const originalAdd = a.roles.add;
+    a.roles.add = async () => {};
+    const result = await sync.sync(f.client, f.guildId, "event", true);
+    assert(!result.complete, "acknowledged but missing role is not success");
+    assertEqual(result.rosterVerification?.expected, 3, "saved roster counted");
+    assertEqual(
+      result.rosterVerification?.verified,
+      2,
+      "only observed roles counted"
+    );
+    assertEqual(result.rosterVerification?.missing, 1, "missing role reported");
+    assert(
+      teamSyncText(result, true).includes("2/3 saved assignments"),
+      "command reports verified coverage"
+    );
+    assert(
+      !teamSyncText(result, true).includes(
+        "Team roles and channels are up to date."
+      ),
+      "partial verification cannot claim success"
+    );
+    a.roles.add = originalAdd;
+    f.missingMembers.add("b");
+    const absent = await sync.sync(f.client, f.guildId, "event", true);
+    assert(!absent.complete, "departed member not counted as verified");
+    assertEqual(
+      absent.rosterVerification?.absent,
+      1,
+      "confirmed absent member counted"
+    );
+    f.missingMembers.delete("b");
+    const originalFetch = f.guild.members.fetch;
+    let fetches = 0;
+    f.guild.members.fetch = async (options: { user: string | string[] }) => {
+      if (++fetches >= 2) throw new Error("Discord unavailable");
+      return originalFetch(options);
+    };
+    const unknown = await sync.sync(f.client, f.guildId, "event", true);
+    assert(!unknown.complete, "failed readback cannot claim success");
+    assertEqual(
+      unknown.rosterVerification?.unknown,
+      3,
+      "unverified members counted"
+    );
+    f.guild.members.fetch = originalFetch;
+    fetches = 0;
+    f.guild.members.fetch = async (options: { user: string | string[] }) => {
+      if (++fetches === 2) d.event.revision++;
+      return originalFetch(options);
+    };
+    const changed = await sync.sync(f.client, f.guildId, "event", true);
+    assert(!changed.complete, "changed roster revision prevents success");
+    assert(!changed.rosterVerification, "unstable snapshot is not published");
+    assert(
+      changed.failures.some(
+        (issue) => issue.code === "ROSTER_VERIFICATION_FAILED"
+      ),
+      "retry requested when authority changes"
+    );
+    f.guild.members.fetch = originalFetch;
+    const final = await sync.sync(f.client, f.guildId, "event", true);
+    assert(final.complete, "all verified after retry");
+    assertEqual(final.rosterVerification?.verified, 3, "all roles read back");
+    assert(
+      teamSyncText(final, true).includes("3/3 saved assignments"),
+      "success reports actual role coverage"
     );
   });
 });

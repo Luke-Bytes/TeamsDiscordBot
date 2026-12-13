@@ -46,6 +46,10 @@ import {
   type EventTeamSyncFailure,
 } from "./EventTeamDiscordPreflight";
 import { syncEventTeamMemberships } from "./EventTeamDiscordMembership";
+import {
+  verifyEventTeamRoster,
+  type EventTeamRosterVerification,
+} from "./EventTeamDiscordRosterVerification";
 
 export type {
   EventTeamSyncFailure,
@@ -69,6 +73,7 @@ export interface EventTeamSyncResult {
   complete: boolean;
   teams: EventTeamResourceReadiness[];
   pendingMemberships: number | null;
+  rosterVerification?: EventTeamRosterVerification;
   failures: EventTeamSyncFailure[];
   uncertainOperations: EventTeamSyncFailure[];
 }
@@ -885,6 +890,34 @@ export class EventTeamDiscordSync {
             "Event team resources are not yet fully reconciled; retry."
           )
         );
+      if (verifyFullRoster && targetId) {
+        try {
+          result.rosterVerification = await verifyEventTeamRoster(
+            this.db,
+            this.state,
+            ctx.guild,
+            targetId
+          );
+          if (
+            result.rosterVerification &&
+            result.rosterVerification.verified !==
+              result.rosterVerification.expected
+          )
+            result.failures.push(
+              failure(
+                "ROSTER_INCOMPLETE",
+                "Not every saved team assignment was verified in Discord."
+              )
+            );
+        } catch {
+          result.failures.push(
+            failure(
+              "ROSTER_VERIFICATION_FAILED",
+              "Could not verify a stable roster after synchronization. Retry."
+            )
+          );
+        }
+      }
       result.complete =
         resourcesReady &&
         !result.failures.length &&
