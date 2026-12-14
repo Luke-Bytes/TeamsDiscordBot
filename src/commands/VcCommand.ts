@@ -259,10 +259,12 @@ export default class VcCommand implements Command {
       private: interaction.options.getBoolean("private") ?? false,
     });
 
-    if (!result.ok && result.reason === "missing_category") {
+    if (!result.ok && result.reason !== "exists") {
       await this.reply(
         interaction,
-        "Temporary voice channels are not configured yet."
+        result.reason === "missing_category"
+          ? "Temporary voice channels are not configured yet."
+          : "Your room creation could not be verified. Contact an organiser to review it before creating another room."
       );
       return;
     }

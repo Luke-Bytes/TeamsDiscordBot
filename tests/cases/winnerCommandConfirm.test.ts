@@ -3,7 +3,11 @@ import { assert } from "../framework/assert";
 import WinnerCommand from "../../src/commands/WinnerCommand";
 import { CurrentGameManager } from "../../src/logic/CurrentGameManager";
 import { PermissionsUtil } from "../../src/util/PermissionsUtil";
-import { createChatInputInteraction } from "../framework/mocks";
+import {
+  createChatInputInteraction,
+  FakeGuild,
+  FakeGuildMember,
+} from "../framework/mocks";
 
 test("WinnerCommand /winner set replies with confirmation embed", async () => {
   const cmd = new WinnerCommand();
@@ -99,9 +103,19 @@ test("WinnerCommand confirmation button sets winner", async () => {
     strings: { team: "RED" },
   }) as any;
 
+  const guild = new FakeGuild();
+  guild.addMember(
+    new FakeGuildMember("u7", [PermissionsUtil.config.roles.organiserRole])
+  );
+  interaction.guild = guild;
+  interaction.guildId = guild.id;
+  interaction.channelId = "results";
   const updates: any[] = [];
   const buttonInteraction: any = {
     customId: "winner_confirm_yes",
+    guild,
+    guildId: guild.id,
+    channelId: "results",
     message: { id: "msg-1" },
     user: { id: "u7" },
     update: async (payload: any) => {
@@ -112,6 +126,7 @@ test("WinnerCommand confirmation button sets winner", async () => {
 
   try {
     await cmd.execute(interaction as any);
+    assert(!setCalled, "Preview must not mutate winner");
     await cmd.handleButtonPress!(buttonInteraction as any);
     assert(setCalled, "Should set winner on confirm");
     assert(setTeam === "RED", "Should set RED as winner");

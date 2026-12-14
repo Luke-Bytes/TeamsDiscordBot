@@ -2,6 +2,7 @@ import { Message, MessageType, TextChannel } from "discord.js";
 import { isEventDraftMessage } from "../EventPickingOwnership";
 import { isEventGameMessage } from "../EventGameMessageIdentity";
 import { gameFeed } from "./GameFeed";
+import { CurrentGameManager } from "../CurrentGameManager";
 import { addRegisteredPlayersFeed } from "./RegisteredGameFeed";
 import { addTeamsGameFeed } from "./TeamsGameFeed";
 
@@ -45,8 +46,18 @@ export async function resumeRecoveredGameFeed(
   channel: TextChannel,
   ids: RecoveredFeedIds
 ): Promise<void> {
+  const game = CurrentGameManager.getCurrentGame();
+  const token = game.getLifecycleToken();
   gameFeed.stopFeed(channel);
-  await addRegisteredPlayersFeed(channel, ids.registration);
-  await addTeamsGameFeed(channel, ids.teams);
+  // Register both builders in the same synchronous turn. Neither must adopt
+  // a replacement match while the other remains bound to the recovered one.
+  await Promise.all([
+    addRegisteredPlayersFeed(channel, ids.registration),
+    addTeamsGameFeed(channel, ids.teams),
+  ]);
+  if (game.getLifecycleToken() !== token)
+    throw new Error("Recovered game changed before feed startup.");
   await gameFeed.startFeed(channel);
+  if (game.getLifecycleToken() !== token)
+    throw new Error("Recovered game changed during feed startup.");
 }

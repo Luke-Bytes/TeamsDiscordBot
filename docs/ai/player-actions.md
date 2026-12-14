@@ -8,7 +8,7 @@ Registration fails if there is no announcement, you are already on the roster, y
 ## Can I register with a different Minecraft account or correct my IGN?
 
 `/register ingamename:<name>` verifies the Minecraft account; it **does not let you replace an already linked account with a different one**. `/unregister` only leaves the current game and does not unlink your Minecraft account. A changed username on the same account can still resolve to the linked identity.
-If verification is temporarily unavailable, retry later with the same account. If the wrong account is linked or you need an account correction, **contact an organiser to request an identity review**; provide the currently linked and intended Minecraft usernames. Do not try to bypass the link with a different Discord account.
+The same linked Player identity applies to normal Friendly Wars, standalone event applications and event games. If verification is temporarily unavailable, retry later with the same account. If the wrong account is linked or you need an account correction, **contact an organiser to request an identity review**; provide the currently linked and intended Minecraft usernames. Do not try to bypass the link with a different Discord account.
 
 ## How do I leave a game? `/unregister`
 
@@ -25,10 +25,14 @@ These are different views: registered players can still be unassigned, so an IGN
 If you are registered for the announced game and it has not started, use `/captainnominate` with no options. It sends a nomination for an organiser to consider; **it does not appoint you captain**. You cannot nominate again if you already have an active nomination. In The People's Captains scenario, everyone registered when voting opens is eligible without nominating.
 The command rejects unregistered players and nominations after the game starts. An organiser must select captains; captain changes are not available while team picking is in progress.
 
+## How do I prepare a captain's team plan? `/plan make`
+
+When you are the current captain, use Game Status & Actions from `/registered` or the current game feed for eligible captain controls. Prepare a team plan in your own team chat; the direct shortcut is `/plan make bunker:<player> gold:<player> farmer:<player>`. Use the available confirmation controls and `/missing` in team chat to check your team's voice attendance. A captain role alone is not enough if the current roster or game stage has changed.
+
 ## How do captains ban classes? `/class ban` and `/class bans`
 
 A team captain with the captain role can use `/class ban class:<full class name>` when class bans are enabled for the announced game. Spell out the class (for example, `scout`, not `sco`). Depending on game rules, a ban may affect both teams or a particular team.
-A ban can fail when no bans are allowed, your allowance is used, your team's ban window closed, the class is unknown, or the class is already banned or protected by game rules. `/class bans` is for **viewing**, not placing bans: it may hide the names until both captains have used their bans, or show that bans take effect at a later phase. Ask an organiser when the window is closed.
+A ban can fail when no bans are allowed, your allowance is used, your team's ban window closed, the class is unknown, or the class is already banned or protected by game rules. `/class bans` is for **viewing**, not placing bans: it may hide the names until both captains have used their bans, or show that bans take effect at a later phase. Delayed summaries omit names when host delivery succeeds; the current fallback may publish the full list when the host cannot be contacted. Do not assume unconditional secrecy. Ask an organiser when the window is closed.
 
 ## How do I vote for MVP? `/mvp vote`
 

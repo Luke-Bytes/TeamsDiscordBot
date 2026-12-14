@@ -13,7 +13,7 @@ import { Channels } from "../../src/Channels";
 import { DiscordUtil } from "../../src/util/DiscordUtil";
 import { withImmediateTimers } from "../framework/timers";
 import { GuildMemberRoleManager } from "discord.js";
-import PlanCommand from "../../src/commands/PlanCommand";
+import PlanCommand, { PLAN_OPEN_ROUTE } from "../../src/commands/PlanCommand";
 import { openNormalGamePanel } from "../../src/commands/NormalGamePanel";
 import { NORMAL_GAME_PANEL_ROUTE } from "../../src/logic/gameFeed/NormalGameFeedControls";
 import { DraftTeamPickingSession } from "../../src/logic/teams/DraftTeamPickingSession";
@@ -563,6 +563,53 @@ test("Captain plan controls are owner, message, roster and match bound", async (
     await captain.roles.add(captainRole);
     const foreignSlash = await prepare(ids[1]);
     assert(!foreignSlash.controls, "Non-captain cannot prepare");
+    const openSelection = createControlInteraction(
+      "button",
+      PLAN_OPEN_ROUTE + game.getLifecycleToken(),
+      ids[0],
+      { guild, member: captain, channelId }
+    );
+    await cmd.handleButtonPress(openSelection);
+    let selection = openSelection.replies.at(-1)?.payload;
+    for (let index = 0; index < 3; index++) {
+      const menu = selection.components[0].toJSON().components[0];
+      const choose = createControlInteraction(
+        "string-select",
+        menu.custom_id,
+        ids[0],
+        { guild, member: captain, channelId, values: [ids[index]] }
+      );
+      choose.editReply = async (payload: any) => {
+        choose.replies.push({ type: "editReply", payload });
+        return { id: "selected-plan" };
+      };
+      await cmd.handleSelectMenu(choose);
+      selection = choose.replies.at(-1)?.payload;
+      if (index === 0) {
+        const replay = createControlInteraction(
+          "string-select",
+          menu.custom_id,
+          ids[0],
+          { guild, member: captain, channelId, values: [ids[index]] }
+        );
+        await cmd.handleSelectMenu(replay);
+        assert(replay.replies[0].type === "reply", "Selection is single-use");
+      }
+    }
+    assert(
+      selection.components[0]
+        .toJSON()
+        .components[0].custom_id.includes("confirm"),
+      "Selector reaches authoritative preview"
+    );
+    const selectedConfirmation = await click(
+      selection.components[0].toJSON().components[0].custom_id,
+      "selected-plan"
+    );
+    assert(
+      selectedConfirmation[0].payload.content === "Plan confirmed!",
+      "Selected plan confirms through same operation"
+    );
     const original = await prepare();
     const confirm = original.controls[0].custom_id;
     assert(

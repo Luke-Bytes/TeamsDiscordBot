@@ -403,6 +403,43 @@ test("recovered game feeds edit existing messages and keep updating until stoppe
   }
 });
 
+test("Recovered feed setup cannot attach old publication IDs to a replacement match", async () => {
+  const game = GameInstance.getInstance();
+  game.reset();
+  let writes = 0;
+  const channel = {
+    id: "recovery-race",
+    send: async () => {
+      writes++;
+      return { id: "new" };
+    },
+    messages: {
+      edit: async () => {
+        writes++;
+      },
+    },
+  } as unknown as TextChannel;
+  try {
+    const pending = resumeRecoveredGameFeed(channel, {
+      registration: "old-registration",
+      teams: "old-teams",
+    });
+    game.reset();
+    game.announced = true;
+    let rejected = false;
+    try {
+      await pending;
+    } catch {
+      rejected = true;
+    }
+    assert(rejected, "Changed lifecycle prevents recovered feed setup");
+    assert(writes === 0, "No old publication edited or recreated");
+  } finally {
+    gameFeed.stopFeed(channel);
+    game.reset();
+  }
+});
+
 test("discord recovery rejects unknown banned classes and malformed modifiers", () => {
   assertEqual(parseBans("none").length, 0);
   assertEqual(parseModifiers("none").length, 0);

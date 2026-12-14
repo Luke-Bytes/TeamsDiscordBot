@@ -50,6 +50,16 @@ import {
 import { clearScenarioInformation } from "../logic/scenarios/ScenarioAnnouncementInformation";
 import { deliverScenarioAction } from "../logic/scenarios/ScenarioPromptDelivery";
 import { Channels } from "../Channels";
+import { mvpVotingRow } from "./MVPCommand";
+import {
+  consumeFinalisation,
+  finalisationPrompt,
+  GAME_END_ROUTE,
+  GAME_FINALISE_ROUTE,
+  GAME_FINALISE_CONFIRM_ROUTE,
+  GAME_RESULT_NAMESPACE,
+  gameResultRow,
+} from "./NormalGameResultControls";
 
 export const GAME_START_BUTTON_ID = "game-start-confirm";
 
@@ -198,8 +208,12 @@ export default class GameCommand implements Command {
     this.captainPlanDMManager = captainPlanDMManager;
   }
 
+  interactionNamespace = GAME_RESULT_NAMESPACE;
   get buttonIds(): string[] {
     return [
+      GAME_END_ROUTE,
+      GAME_FINALISE_ROUTE,
+      GAME_FINALISE_CONFIRM_ROUTE,
       GUIDE_OPEN_ID,
       GAME_START_BUTTON_ID,
       ...this.captainPlanDMManager.buttonIds,
@@ -368,10 +382,21 @@ export default class GameCommand implements Command {
         });
         return;
       }
+      const assertOrganiserCurrent = async () => {
+        if (
+          !PermissionsUtil.hasRole(
+            (await fetchGuildMember(interaction.guild!, interaction.user.id)) ??
+              undefined,
+            "organiserRole"
+          )
+        )
+          throw new Error("Your organiser permission is no longer available.");
+        assertCurrent();
+      };
       if (subCommand === "pool") {
         try {
           const configure = async () => {
-            assertCurrent();
+            await assertOrganiserCurrent();
             return configureHexPool(
               game,
               interaction.options.getString("classes", true),
@@ -410,7 +435,7 @@ export default class GameCommand implements Command {
         await interaction.deferReply({ flags: MessageFlags.Ephemeral });
         try {
           const cancel = async () => {
-            assertCurrent();
+            await assertOrganiserCurrent();
             if (game.getGameStartStatus() !== "idle" || game.isFinished)
               throw new Error(
                 "Scenario cancellation is only available before match start."
@@ -452,7 +477,7 @@ export default class GameCommand implements Command {
       if (subCommand === "resume") {
         try {
           const resume = async () => {
-            assertCurrent();
+            await assertOrganiserCurrent();
             return game.scenarios.resumeAfterReview(
               interaction.guild ?? undefined
             );
@@ -486,7 +511,8 @@ export default class GameCommand implements Command {
           await interaction.editReply(
             await game.scenarios.startNextManualTrigger(
               interaction.options.getString("stage") ?? undefined,
-              interaction.guild!
+              interaction.guild!,
+              interaction.user.id
             )
           );
         } catch (error) {
@@ -541,268 +567,295 @@ export default class GameCommand implements Command {
         }
         break;
 
-      case "end": {
-        if (!gameInstance.announced) {
-          await interaction.reply({
-            content:
-              "No game has been announced. Confirm an announcement before ending a game.",
-          });
-          return;
-        }
-        if (gameInstance.endWorkflowStatus === "running") {
-          await interaction.reply("Game end is already in progress.");
-          return;
-        }
-        const hasScenarioRuntime = gameInstance.scenarios.hasRuntime;
-        const retryOrdinaryEnd =
-          gameInstance.endWorkflowStatus === "failed" &&
-          (!hasScenarioRuntime ||
-            !gameInstance.scenarios.runtimeShutdownBlock());
-        if (gameInstance.endWorkflowStatus === "failed" && !retryOrdinaryEnd) {
-          await interaction.reply(
-            "Game end is incomplete. Resolve scenario cleanup first, then retry /game end."
-          );
-          return;
-        }
-        if (gameInstance.isFinished && !retryOrdinaryEnd) {
-          await interaction.reply({
-            content:
-              "This game has already ended. Use `/game shutdown` to complete post-game cleanup.",
-          });
-          return;
-        }
-        if (gameInstance.isRestarting) {
-          await interaction.reply({
-            content: "A game shutdown is already in progress.",
-          });
-          return;
-        }
-        if (!gameInstance.hasFinalizedPlayableTeams()) {
-          await interaction.reply({
-            content:
-              "The game cannot be ended until team picking is finalized with at least one player on both RED and BLUE.",
-          });
-          return;
-        }
-        if (gameInstance.getGameStartStatus() !== "started") {
-          await interaction.reply({
-            content:
-              "This game has not started yet. Start the game before using `/game end`, or cancel the announcement if appropriate.",
-          });
-          return;
-        }
-
-        const token = gameInstance.getLifecycleToken();
-        const startedAt = performance.now();
-        const assertCurrent = () => {
-          if (token !== gameInstance.getLifecycleToken())
-            throw new Error("The game changed during the end workflow.");
-        };
-        gameInstance.endWorkflowStatus = "running";
-        const finishOrdinaryEnd = async () => {
-          assertCurrent();
-          await movePlayersToTeamPickingAfterGameEnd(
-            guild,
-            startedAt,
-            assertCurrent,
-            token
-          );
-          assertCurrent();
-          const movementEndedAt = performance.now();
-
-          await captureTeamPlansFromChannels(
-            guild,
-            gameInstance,
-            assertCurrent
-          );
-          assertCurrent();
-
-          const config = ConfigManager.getConfig();
-          const blueTeamRoleId = config.roles.blueTeamRole;
-          const redTeamRoleId = config.roles.redTeamRole;
-
-          if (Object.keys(gameInstance.mvpVotes.RED).length === 0) {
-            await DiscordUtil.sendMessage(
-              "redTeamChat",
-              `The game has now ended, voting for the team MVP is now open! Type \`/MVP Vote [MCID]\` to pick for <@&${redTeamRoleId}>!`
-            );
-          }
-
-          assertCurrent();
-          if (Object.keys(gameInstance.mvpVotes.BLUE).length === 0) {
-            await DiscordUtil.sendMessage(
-              "blueTeamChat",
-              `The game has now ended, voting for the team MVP is now open! Type \`/MVP Vote [MCID]\` to pick for <@&${blueTeamRoleId}>!`
-            );
-          }
-
-          assertCurrent();
-          gameInstance.calculateMeanEloAndExpectedScore();
-          console.info(
-            `event=game.end game=${token} outcome=succeeded post_voice_ms=${Math.round(performance.now() - movementEndedAt)} duration_ms=${Math.round(performance.now() - startedAt)}`
-          );
-        };
-        try {
-          if (hasScenarioRuntime && !retryOrdinaryEnd) {
-            await interaction.deferReply();
-            const end = async () => {
-              assertCurrent();
-              if (
-                gameInstance.isFinished ||
-                gameInstance.getGameStartStatus() !== "started"
-              )
-                throw new Error("That game has changed or already ended.");
-              gameInstance.endTime ??= new Date();
-              gameInstance.isFinished = true;
-              // The scenario owns its delayed continuation and reconciliation gate.
-              await gameInstance.scenarios.endRuntime(async () => {
-                await finishOrdinaryEnd();
-                // If initial scenario processing failed but an organiser later
-                // stopped it and the continuation succeeded, allow reconciliation.
-                if (
-                  token === gameInstance.getLifecycleToken() &&
-                  gameInstance.endWorkflowStatus === "failed"
-                )
-                  gameInstance.endWorkflowStatus = "idle";
-              });
-            };
-            if (TeamCommand.instance)
-              await TeamCommand.instance.runRosterOperation(end);
-            else await end();
-          } else {
-            gameInstance.endTime ??= new Date();
-            gameInstance.isFinished = true;
-            await interaction.reply(
-              "Moving players back to team picking and starting MVP votes.."
-            );
-            await finishOrdinaryEnd();
-          }
-        } catch (error) {
-          if (
-            token === gameInstance.getLifecycleToken() &&
-            gameInstance.isFinished
-          ) {
-            gameInstance.endWorkflowStatus = "failed";
-          }
-          console.error(
-            `event=game.end game=${token} outcome=failed error_type=${error instanceof Error ? error.name : "unknown"}`
-          );
-          await DiscordUtil.reply(
-            interaction,
-            token !== gameInstance.getLifecycleToken()
-              ? "That game has changed. No further end operations were submitted."
-              : hasScenarioRuntime
-                ? "Unable to finish the scenario end workflow. Inspect scenario status and retry /game end after reconciliation."
-                : "Game end is incomplete. Inspect the failure and retry /game end before shutdown.",
-            true
-          );
-          return;
-        } finally {
-          if (
-            token === gameInstance.getLifecycleToken() &&
-            gameInstance.endWorkflowStatus === "running"
-          )
-            gameInstance.endWorkflowStatus = "idle";
-        }
-        if (
-          hasScenarioRuntime &&
-          !retryOrdinaryEnd &&
-          token === gameInstance.getLifecycleToken()
-        )
-          await interaction.editReply(
-            "Match ended. Check the game feed for scenario discussion or cleanup."
-          );
+      case "end":
+        await this.endGame(interaction, guild, gameInstance);
         break;
-      }
 
-      case "shutdown": {
-        if (gameInstance.endWorkflowStatus !== "idle") {
-          await interaction.reply(
-            gameInstance.endWorkflowStatus === "running"
-              ? "Game end is still in progress. Wait for it to complete before shutdown."
-              : "Game end is incomplete. An organiser must inspect the failed workflow before shutdown."
-          );
-          return;
-        }
-        if (!gameInstance.gameWinner) {
-          await interaction.reply({
-            content: "Please set a winner via /winner before ending the game.",
-          });
-          return;
-        }
-        if (!gameInstance.isFinished) {
-          await interaction.reply({
-            content:
-              "The game should be finished first in order to wait for mvp votes, /game end",
-          });
-          return;
-        }
-        if (gameInstance.isRestarting) {
-          await interaction.reply({
-            content: "A game shutdown is already in progress!",
-          });
-          return;
-        }
-        const runtimeBlock = gameInstance.scenarios.runtimeShutdownBlock();
-        if (runtimeBlock) {
-          await interaction.reply({
-            content: runtimeBlock,
-            flags: MessageFlags.Ephemeral,
-          });
-          return;
-        }
-        const shutdownToken = gameInstance.getLifecycleToken();
-        const shutdownMatchId = gameInstance.gameId ?? shutdownToken;
-        gameInstance.isRestarting = true;
-        try {
-          await interaction.reply(
-            gameInstance.noElo ||
-              gameInstance.organiserNoElo ||
-              gameInstance.isRelaxedSeason
-              ? "Game ended! No Elo changes this game."
-              : "Game ended! Calculating Elo and cleaning up channels."
-          );
-        } catch (error) {
-          // No cleanup was submitted; an acknowledgement failure is retryable.
-          if (gameInstance.getLifecycleToken() === shutdownToken)
-            gameInstance.isRestarting = false;
-          throw error;
-        }
-        try {
-          // Keep persistence and cleanup isolated from late roster changes.
-          // Queued commands can verify the game lifecycle after cleanup completes.
-          const shutdown = async () => {
-            if (gameInstance.getLifecycleToken() !== shutdownToken) {
-              console.warn(
-                `event=match.cleanup game=${shutdownMatchId} outcome=skipped reason=lifecycle_changed`
-              );
-              return;
-            }
-            await cleanUpAfterGame(guild);
-          };
-          if (TeamCommand.instance) {
-            await TeamCommand.instance.runRosterOperation(shutdown);
-          } else {
-            await shutdown();
-          }
-        } catch (error) {
-          console.error(
-            `event=match.cleanup game=${shutdownMatchId} outcome=failed stage=save-or-cleanup error_type=${error instanceof Error ? error.name : "unknown"}`
-          );
-          // Block new announcements in this process as well as on restart
-          // (where persisted PENDING cleanup is discovered at startup).
-          MatchRecoveryGate.block(
-            `Match ${shutdownMatchId} shutdown is unresolved`
-          );
-          await interaction.editReply({
-            content: `⚠️ Shutdown incomplete for match ${shutdownMatchId}. Do not restart or start another game automatically. An organiser must inspect persistence and Discord cleanup before recovery.`,
-          });
-        }
+      case "shutdown":
+        await this.shutdownGame(interaction, guild, gameInstance);
         break;
-      }
 
       default:
         await interaction.reply("Invalid subcommand.");
+    }
+  }
+
+  private async endGame(
+    interaction: ChatInputCommandInteraction | ButtonInteraction,
+    guild: Guild,
+    gameInstance: GameInstance
+  ) {
+    const reply = (
+      payload: string | { content: string; flags?: MessageFlags.Ephemeral }
+    ) =>
+      interaction.deferred || interaction.replied
+        ? interaction.editReply(
+            typeof payload === "string" ? payload : { content: payload.content }
+          )
+        : interaction.reply(payload);
+    if (!gameInstance.announced) {
+      await reply({
+        content:
+          "No game has been announced. Confirm an announcement before ending a game.",
+      });
+      return;
+    }
+    if (gameInstance.endWorkflowStatus === "running") {
+      await reply("Game end is already in progress.");
+      return;
+    }
+    const hasScenarioRuntime = gameInstance.scenarios.hasRuntime;
+    const retryOrdinaryEnd =
+      gameInstance.endWorkflowStatus === "failed" &&
+      (!hasScenarioRuntime || !gameInstance.scenarios.runtimeShutdownBlock());
+    if (gameInstance.endWorkflowStatus === "failed" && !retryOrdinaryEnd) {
+      await reply(
+        "Game end is incomplete. Resolve scenario cleanup first, then retry /game end."
+      );
+      return;
+    }
+    if (gameInstance.isFinished && !retryOrdinaryEnd) {
+      await reply({
+        content:
+          "This game has already ended. Use `/game shutdown` to complete post-game cleanup.",
+      });
+      return;
+    }
+    if (gameInstance.isRestarting) {
+      await reply({
+        content: "A game shutdown is already in progress.",
+      });
+      return;
+    }
+    if (!gameInstance.hasFinalizedPlayableTeams()) {
+      await reply({
+        content:
+          "The game cannot be ended until team picking is finalized with at least one player on both RED and BLUE.",
+      });
+      return;
+    }
+    if (gameInstance.getGameStartStatus() !== "started") {
+      await reply({
+        content:
+          "This game has not started yet. Start the game before using `/game end`, or cancel the announcement if appropriate.",
+      });
+      return;
+    }
+
+    const token = gameInstance.getLifecycleToken();
+    const startedAt = performance.now();
+    const assertCurrent = () => {
+      if (token !== gameInstance.getLifecycleToken())
+        throw new Error("The game changed during the end workflow.");
+    };
+    gameInstance.endWorkflowStatus = "running";
+    const finishOrdinaryEnd = async () => {
+      assertCurrent();
+      await movePlayersToTeamPickingAfterGameEnd(
+        guild,
+        startedAt,
+        assertCurrent,
+        token
+      );
+      assertCurrent();
+      const movementEndedAt = performance.now();
+
+      await captureTeamPlansFromChannels(guild, gameInstance, assertCurrent);
+      assertCurrent();
+
+      const config = ConfigManager.getConfig();
+      const blueTeamRoleId = config.roles.blueTeamRole;
+      const redTeamRoleId = config.roles.redTeamRole;
+
+      if (Object.keys(gameInstance.mvpVotes.RED).length === 0) {
+        await DiscordUtil.sendMessage("redTeamChat", {
+          content: `The game has now ended, voting for the team MVP is now open! Use the ballot below or \`/mvp vote\`, <@&${redTeamRoleId}>.`,
+          components: [mvpVotingRow(gameInstance)],
+          allowedMentions: { parse: [], roles: [redTeamRoleId] },
+        });
+      }
+
+      assertCurrent();
+      if (Object.keys(gameInstance.mvpVotes.BLUE).length === 0) {
+        await DiscordUtil.sendMessage("blueTeamChat", {
+          content: `The game has now ended, voting for the team MVP is now open! Use the ballot below or \`/mvp vote\`, <@&${blueTeamRoleId}>.`,
+          components: [mvpVotingRow(gameInstance)],
+          allowedMentions: { parse: [], roles: [blueTeamRoleId] },
+        });
+      }
+
+      assertCurrent();
+      gameInstance.calculateMeanEloAndExpectedScore();
+      console.info(
+        `event=game.end game=${token} outcome=succeeded post_voice_ms=${Math.round(performance.now() - movementEndedAt)} duration_ms=${Math.round(performance.now() - startedAt)}`
+      );
+    };
+    try {
+      if (hasScenarioRuntime && !retryOrdinaryEnd) {
+        if (!interaction.deferred) await interaction.deferReply();
+        const end = async () => {
+          assertCurrent();
+          if (
+            gameInstance.isFinished ||
+            gameInstance.getGameStartStatus() !== "started"
+          )
+            throw new Error("That game has changed or already ended.");
+          gameInstance.endTime ??= new Date();
+          gameInstance.isFinished = true;
+          // The scenario owns its delayed continuation and reconciliation gate.
+          await gameInstance.scenarios.endRuntime(async () => {
+            await finishOrdinaryEnd();
+            // If initial scenario processing failed but an organiser later
+            // stopped it and the continuation succeeded, allow reconciliation.
+            if (
+              token === gameInstance.getLifecycleToken() &&
+              gameInstance.endWorkflowStatus === "failed"
+            )
+              gameInstance.endWorkflowStatus = "idle";
+          });
+        };
+        if (TeamCommand.instance)
+          await TeamCommand.instance.runRosterOperation(end);
+        else await end();
+      } else {
+        gameInstance.endTime ??= new Date();
+        gameInstance.isFinished = true;
+        await reply(
+          "Moving players back to team picking and starting MVP votes.."
+        );
+        await finishOrdinaryEnd();
+      }
+    } catch (error) {
+      if (
+        token === gameInstance.getLifecycleToken() &&
+        gameInstance.isFinished
+      ) {
+        gameInstance.endWorkflowStatus = "failed";
+      }
+      console.error(
+        `event=game.end game=${token} outcome=failed error_type=${error instanceof Error ? error.name : "unknown"}`
+      );
+      await reply({
+        content:
+          token !== gameInstance.getLifecycleToken()
+            ? "That game has changed. No further end operations were submitted."
+            : hasScenarioRuntime
+              ? "Unable to finish the scenario end workflow. Inspect scenario status and retry /game end after reconciliation."
+              : "Game end is incomplete. Inspect the failure and retry /game end before shutdown.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    } finally {
+      if (
+        token === gameInstance.getLifecycleToken() &&
+        gameInstance.endWorkflowStatus === "running"
+      )
+        gameInstance.endWorkflowStatus = "idle";
+    }
+    if (
+      hasScenarioRuntime &&
+      !retryOrdinaryEnd &&
+      token === gameInstance.getLifecycleToken()
+    )
+      await interaction.editReply(
+        "Match ended. Check the game feed for scenario discussion or cleanup."
+      );
+  }
+
+  private async shutdownGame(
+    interaction: ChatInputCommandInteraction | ButtonInteraction,
+    guild: Guild,
+    gameInstance: GameInstance
+  ) {
+    const reply = (
+      payload: string | { content: string; flags?: MessageFlags.Ephemeral }
+    ) =>
+      interaction.deferred || interaction.replied
+        ? interaction.editReply(
+            typeof payload === "string" ? payload : { content: payload.content }
+          )
+        : interaction.reply(payload);
+    if (gameInstance.endWorkflowStatus !== "idle") {
+      await reply(
+        gameInstance.endWorkflowStatus === "running"
+          ? "Game end is still in progress. Wait for it to complete before shutdown."
+          : "Game end is incomplete. An organiser must inspect the failed workflow before shutdown."
+      );
+      return;
+    }
+    if (!gameInstance.gameWinner) {
+      await reply({
+        content: "Please set a winner via /winner before ending the game.",
+      });
+      return;
+    }
+    if (!gameInstance.isFinished) {
+      await reply({
+        content:
+          "The game should be finished first in order to wait for mvp votes, /game end",
+      });
+      return;
+    }
+    if (gameInstance.isRestarting) {
+      await reply({
+        content: "A game shutdown is already in progress!",
+      });
+      return;
+    }
+    const runtimeBlock = gameInstance.scenarios.runtimeShutdownBlock();
+    if (runtimeBlock) {
+      await reply({
+        content: runtimeBlock,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const shutdownToken = gameInstance.getLifecycleToken();
+    const shutdownMatchId = gameInstance.gameId ?? shutdownToken;
+    gameInstance.isRestarting = true;
+    try {
+      await reply(
+        gameInstance.noElo ||
+          gameInstance.organiserNoElo ||
+          gameInstance.isRelaxedSeason
+          ? "Game ended! No Elo changes this game."
+          : "Game ended! Calculating Elo and cleaning up channels."
+      );
+    } catch (error) {
+      // No cleanup was submitted; an acknowledgement failure is retryable.
+      if (gameInstance.getLifecycleToken() === shutdownToken)
+        gameInstance.isRestarting = false;
+      throw error;
+    }
+    try {
+      // Keep persistence and cleanup isolated from late roster changes.
+      // Queued commands can verify the game lifecycle after cleanup completes.
+      const shutdown = async () => {
+        if (gameInstance.getLifecycleToken() !== shutdownToken) {
+          console.warn(
+            `event=match.cleanup game=${shutdownMatchId} outcome=skipped reason=lifecycle_changed`
+          );
+          return;
+        }
+        await cleanUpAfterGame(guild);
+      };
+      if (TeamCommand.instance) {
+        await TeamCommand.instance.runRosterOperation(shutdown);
+      } else {
+        await shutdown();
+      }
+    } catch (error) {
+      console.error(
+        `event=match.cleanup game=${shutdownMatchId} outcome=failed stage=save-or-cleanup error_type=${error instanceof Error ? error.name : "unknown"}`
+      );
+      // Block new announcements in this process as well as on restart
+      // (where persisted PENDING cleanup is discovered at startup).
+      MatchRecoveryGate.block(
+        `Match ${shutdownMatchId} shutdown is unresolved`
+      );
+      await interaction.editReply({
+        content: `⚠️ Shutdown incomplete for match ${shutdownMatchId}. Do not restart or start another game automatically. An organiser must inspect persistence and Discord cleanup before recovery.`,
+      });
     }
   }
 
@@ -1037,6 +1090,10 @@ export default class GameCommand implements Command {
   }
 
   async handleButtonPress(interaction: ButtonInteraction) {
+    if (interaction.customId.startsWith(GAME_RESULT_NAMESPACE)) {
+      await this.handleResultButton(interaction);
+      return;
+    }
     if (
       interaction.customId === GUIDE_OPEN_ID ||
       interaction.customId.startsWith(`${GUIDE_OPEN_ID}:`)
@@ -1067,6 +1124,66 @@ export default class GameCommand implements Command {
       return;
     }
     await this.captainPlanDMManager.handleButtonPress(interaction);
+  }
+
+  private async handleResultButton(interaction: ButtonInteraction) {
+    const game = GameInstance.getInstance();
+    const token = game.getLifecycleToken();
+    const guild = interaction.guild;
+    const action = interaction.customId;
+    const isEnd = action === GAME_END_ROUTE + token;
+    const isFinalise = action === GAME_FINALISE_ROUTE + token;
+    const confirmation = action.startsWith(GAME_FINALISE_CONFIRM_ROUTE)
+      ? consumeFinalisation(interaction)
+      : undefined;
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    if (
+      !guild ||
+      guild.id !== Channels.gameFeed?.guild?.id ||
+      (!isEnd && !isFinalise && confirmation?.lifecycle !== token)
+    ) {
+      await interaction.editReply(
+        "This game action has expired. Open the current game panel."
+      );
+      return;
+    }
+    const member = await fetchGuildMember(guild, interaction.user.id).catch(
+      () => null
+    );
+    if (
+      !member ||
+      !PermissionsUtil.hasRole(member, "organiserRole") ||
+      game.getLifecycleToken() !== token ||
+      !game.announced ||
+      game.isRestarting
+    ) {
+      await interaction.editReply(
+        "The game changed or you no longer have permission."
+      );
+      return;
+    }
+    if (isEnd) {
+      await this.endGame(interaction, guild, game);
+      return;
+    }
+    if (isFinalise) {
+      const row = gameResultRow(game);
+      if (!row || !game.isFinished || !game.gameWinner) {
+        await interaction.editReply(
+          "This match is not ready for finalisation."
+        );
+        return;
+      }
+      await interaction.editReply(finalisationPrompt(interaction, game));
+      return;
+    }
+    if (confirmation?.winner !== game.gameWinner) {
+      await interaction.editReply(
+        "The winner changed. Review finalisation again."
+      );
+      return;
+    }
+    await this.shutdownGame(interaction, guild, game);
   }
 
   private getStartRejectionMessage(

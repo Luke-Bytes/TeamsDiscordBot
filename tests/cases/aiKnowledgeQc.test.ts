@@ -573,6 +573,53 @@ test("Registered commands are categorized in a separate coverage manifest", () =
   }
 });
 
+test("Interactive discovery retrieves the reviewed workflows without granting authority", () => {
+  const chunks = reviewedKnowledge();
+  for (const [question, heading, evidence] of [
+    [
+      "How do I register for an individual event match using reactions?",
+      "How do I register for an individual event match",
+      "✅",
+    ],
+    [
+      "How do I manage standalone event matches with /event-game manage?",
+      "Manage standalone event matches",
+      "/event-game manage",
+    ],
+    [
+      "How do I prepare a captain's team plan with /plan make?",
+      "How do I prepare a captain's team plan",
+      "/plan make",
+    ],
+    [
+      "How do I privately review a player with /modcheck?",
+      "Private player review",
+      "Apps → Review player",
+    ],
+    [
+      "How do I run a tier list with /tierlist?",
+      "Running a tier list",
+      "/tierlist",
+    ],
+  ]) {
+    const found = retrieveApprovedKnowledge(chunks, question, false);
+    assert(
+      found.some(
+        (c) =>
+          c.heading.startsWith(heading) &&
+          (c.content.includes(evidence) || c.heading.includes(evidence))
+      ),
+      `Missing discovery knowledge: ${question}`
+    );
+  }
+  assert(
+    !permittedAiTools(false, false).some((tool) =>
+      /punish|repair|recover|modcheck/.test(tool.function.name)
+    ),
+    "Discovery grants no mutation or private review tools"
+  );
+});
+
 test("Forty-six role-aware offline question probes retrieve relevant paragraphs", () => {
   assert(questions.length >= 30, "Maintain at least 30 realistic questions");
   const chunks = reviewedKnowledge();

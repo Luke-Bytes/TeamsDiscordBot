@@ -1,8 +1,13 @@
 import { test } from "../framework/test";
 import { assert } from "../framework/assert";
-import MVPCommand from "../../src/commands/MVPCommand";
+import MVPCommand, { MVP_OPEN_ROUTE } from "../../src/commands/MVPCommand";
+import { Channels } from "../../src/Channels";
 import { CurrentGameManager } from "../../src/logic/CurrentGameManager";
-import { createChatInputInteraction } from "../framework/mocks";
+import {
+  createChatInputInteraction,
+  createControlInteraction,
+  FakeGuild,
+} from "../framework/mocks";
 import { ConfigManager } from "../../src/ConfigManager";
 
 test("MVP cannot vote before game finished", async () => {
@@ -182,6 +187,114 @@ test("MVP confirmations reflect effective rating without discarding votes", asyn
     } finally {
       game.reset();
     }
+  }
+});
+
+test("Interactive MVP ballots page eligible teammates and reject foreign, changed and repeated votes", async () => {
+  const game = CurrentGameManager.getCurrentGame();
+  const oldFeed = Channels.gameFeed;
+  const guild = new FakeGuild();
+  const command = new MVPCommand();
+  const channelId = ConfigManager.getConfig().channels.redTeamChat;
+  const ids = Array.from({ length: 30 }, (_, index) =>
+    String(100000000000000000n + BigInt(index))
+  );
+  const open = () =>
+    createControlInteraction(
+      "button",
+      MVP_OPEN_ROUTE + game.getLifecycleToken(),
+      ids[0],
+      {
+        guild: guild as any,
+        channelId,
+      }
+    );
+  try {
+    game.reset();
+    game.announced = true;
+    game.isFinished = true;
+    game.teams.RED = ids.map((id, index) => ({
+      discordSnowflake: id,
+      ignUsed: "Red" + index,
+      captain: index === 1,
+    })) as any;
+    game.teams.BLUE = [
+      { discordSnowflake: "opponent", ignUsed: "Blue" },
+    ] as any;
+    Channels.gameFeed = { guild } as any;
+
+    const first = open();
+    await command.handleButtonPress(first);
+    const select = first.replies.at(-1).payload.components[0].toJSON()
+      .components[0];
+    assert(select.options.length <= 25, "Discord option limit");
+    assert(
+      select.options.every(
+        (option: any) => ![ids[0], ids[1], "opponent"].includes(option.value)
+      ),
+      "Only eligible teammates offered"
+    );
+    const choose = (
+      id: string,
+      value: string,
+      actor = ids[0],
+      targetGuild = guild
+    ) =>
+      createControlInteraction("string-select", id, actor, {
+        guild: targetGuild as any,
+        channelId,
+        values: [value],
+      });
+    const foreign = choose(select.custom_id, ids[2], ids[2]);
+    await command.handleSelectMenu(foreign);
+    assert(!game.hasVotedMvp(ids[2]), "Foreign voter rejected");
+    const wrongGuild = new FakeGuild();
+    wrongGuild.id = "foreign-guild";
+    await command.handleSelectMenu(
+      choose(select.custom_id, ids[2], ids[0], wrongGuild)
+    );
+    assert(!game.hasVotedMvp(ids[0]), "Foreign guild rejected");
+
+    const page = choose(select.custom_id, "page:next");
+    await command.handleSelectMenu(page);
+    const last = page.replies.at(-1).payload.components[0].toJSON()
+      .components[0];
+    assert(
+      last.options.some((option: any) => option.value === ids[29]),
+      "Last candidate reachable"
+    );
+    game.teams.RED.at(-1)!.captain = true;
+    await command.handleSelectMenu(choose(last.custom_id, ids[29]));
+    assert(
+      !game.hasVotedMvp(ids[0]),
+      "Changed captain eligibility checked on submission"
+    );
+    game.teams.RED.at(-1)!.captain = false;
+
+    const current = open();
+    await command.handleButtonPress(current);
+    const ballot = current.replies.at(-1).payload.components[0].toJSON()
+      .components[0];
+    const vote = choose(ballot.custom_id, ids[2]);
+    await command.handleSelectMenu(vote);
+    assert(game.mvpVotes.RED[ids[2]] === 1, "Eligible vote recorded");
+    const confirmation = vote.replies.at(-1).payload;
+    assert(!confirmation.flags, "Recovery confirmation remains public");
+    assert(
+      confirmation.embeds[0].toJSON().footer.text === "mvp-ballot:" + ids[2],
+      "Stable recovery target"
+    );
+    await command.handleSelectMenu(choose(ballot.custom_id, ids[2]));
+    assert(game.mvpVotes.RED[ids[2]] === 1, "Replayed ballot cannot add votes");
+
+    game.reset();
+    game.announced = true;
+    game.isFinished = true;
+    await command.handleSelectMenu(choose(ballot.custom_id, ids[2]));
+    assert(!game.hasVotedMvp(ids[0]), "Previous game ballot rejected");
+  } finally {
+    game.reset();
+    Channels.gameFeed = oldFeed;
   }
 });
 

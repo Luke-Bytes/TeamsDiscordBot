@@ -25,6 +25,7 @@ import {
 } from "../logic/EventGameReports";
 import { participantTeams } from "../logic/EventGameRosterState";
 import { lockedRosterReport } from "../logic/EventGameRosterReport";
+import { eventIdentityReconciliationNote } from "../logic/EventGameIdentityReconciliation";
 import { presentationText } from "../util/DiscordPresentation";
 import {
   editGameRoster,
@@ -83,6 +84,7 @@ export async function applyGameMutation(
           rosterLocked(current)
             ? "Roster locked. Late reactions now volunteer as substitutes."
             : "Registration evidence is incomplete. Retry locking to verify the remaining teams.",
+          rosterLocked(current) ? eventIdentityReconciliationNote(current) : "",
           rooms?.message,
         ]
           .filter(Boolean)

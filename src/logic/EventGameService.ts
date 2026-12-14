@@ -6,6 +6,7 @@ import type {
 } from "@prisma/client";
 import { prismaClient } from "../database/prismaClient";
 import { EventRequestError } from "./EventRequestError";
+import { projectActiveSignupIdentities } from "./EventIdentityRefresh";
 import { escapeText } from "../util/Utils";
 import { gameRooms, roomAuditAction } from "./EventGameRoomState";
 import { withEventVoiceMutation } from "./EventVoiceMoveClaim";
@@ -13,6 +14,7 @@ import {
   guestRoster,
   overlaps,
   participantTeams,
+  preserveParticipantIdentity,
   sameRosterIdentity,
 } from "./EventGameRosterState";
 import {
@@ -536,12 +538,16 @@ export class EventGameService {
       const guests = guestRoster(g);
       const playersForTeam = resolveParticipants(
         players,
-        roster,
+        await projectActiveSignupIdentities(tx, "OPEN", roster),
         memberships,
         selected.id,
         selected.sideId,
-        !!selected.sideId && substitute
+        !!selected.sideId && substitute,
+        g.participants.filter((p) => p.teamId === selected.id)
       ).map((p) => {
+        const previous = g.participants.find((saved) => saved === p);
+        if (previous) return previous;
+        p = preserveParticipantIdentity(g, p);
         if (!selected.sideId) {
           const pick = guests.find((guest) => sameRosterIdentity(guest, p));
           if (!pick)

@@ -157,9 +157,13 @@ export async function handleScenarioDashboard(
       stage &&
       game.scenarios.nextManualStage()?.id === stage
     )
-      await game.scenarios.startNextManualTrigger(stage, guild);
+      await game.scenarios.startNextManualTrigger(
+        stage,
+        guild,
+        interaction.user.id
+      );
     else if (action === "approve" && game.scenarios.phase === "ready")
-      await game.scenarios.approveResult(guild, revision);
+      await game.scenarios.approveResult(guild, revision, interaction.user.id);
     else if (
       stage === "runtime" &&
       (action === "runtime-stop" ||
@@ -167,6 +171,13 @@ export async function handleScenarioDashboard(
         action === "runtime-moderation")
     ) {
       const operate = async () => {
+        if (
+          !PermissionsUtil.hasRole(
+            (await fetchGuildMember(guild, interaction.user.id)) ?? undefined,
+            "organiserRole"
+          )
+        )
+          throw new Error("Your organiser permission is no longer available.");
         if (
           token !== game.getLifecycleToken() ||
           revision !== game.scenarios.controlRevision ||
@@ -195,6 +206,13 @@ export async function handleScenarioDashboard(
       if (!command) throw new Error("Team picking is unavailable.");
       const message = await command.runRosterOperation(async () => {
         await GuildMembership.reconcile(guild, command);
+        if (
+          !PermissionsUtil.hasRole(
+            (await fetchGuildMember(guild, interaction.user.id)) ?? undefined,
+            "organiserRole"
+          )
+        )
+          throw new Error("Your organiser permission is no longer available.");
         if (token !== game.getLifecycleToken())
           throw new Error("That game has changed.");
         return game.scenarios.reviewElectionRoster(

@@ -1,7 +1,10 @@
 import { test } from "../framework/test";
 import { virtualTimerTest } from "../framework/virtualTimers";
 import { assert, assertEqual } from "../framework/assert";
-import { MojangAPI } from "../../src/api/MojangAPI";
+import {
+  MinecraftMaintenanceCooldown,
+  MojangAPI,
+} from "../../src/api/MojangAPI";
 import VerifyCommand from "../../src/commands/VerifyCommand";
 import { DiscordUtil } from "../../src/util/DiscordUtil";
 import { prismaClient } from "../../src/database/prismaClient";
@@ -10,6 +13,33 @@ import { FakeGuild, createChatInputInteraction } from "../framework/mocks";
 // The legacy end-to-end tests replace this static method without restoring it.
 // Capture the real implementation at module load, before the runner executes tests.
 const realUsernameToUUID = MojangAPI.usernameToUUID;
+const realUUIDToUsername = MojangAPI.uuidToUsername;
+
+test("maintenance profile verification stops on long Retry-After without retry or fallback", async () => {
+  const oldFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    return new Response(null, {
+      status: 429,
+      headers: { "Retry-After": "120" },
+    });
+  };
+  try {
+    let blocked = false;
+    try {
+      await realUUIDToUsername.call(MojangAPI, "ab12".repeat(8), true, {
+        maintenance: true,
+      });
+    } catch (error) {
+      blocked = error instanceof MinecraftMaintenanceCooldown;
+    }
+    assert(blocked, "Long cooldown stops maintenance");
+    assertEqual(calls, 1, "No retry or fallback during explicit cooldown");
+  } finally {
+    globalThis.fetch = oldFetch;
+  }
+});
 
 test("Mojang 404 is a definite not-found without a third-party fallback", async () => {
   const oldFetch = globalThis.fetch;
@@ -78,7 +108,8 @@ virtualTimerTest(
 test("verification does not ping a departed registered Minecraft account", async () => {
   const oldGet = DiscordUtil.getGuildMember;
   const oldLookup = MojangAPI.lookupUsername;
-  const oldFind = prismaClient.player.findFirst;
+  const oldFind = prismaClient.player.findMany;
+  let ambiguous = false;
   (DiscordUtil as any).getGuildMember = () => ({
     roles: { cache: { has: () => true } },
   });
@@ -86,10 +117,18 @@ test("verification does not ping a departed registered Minecraft account", async
     status: "found",
     uuid: "0123456789abcdef0123456789abcdef",
   });
-  (prismaClient.player as any).findFirst = async () => ({
-    discordSnowflake: "12345",
-    latestIGN: "Known",
-  });
+  (prismaClient.player as any).findMany = async (args: any) => {
+    assertEqual(
+      args.where.primaryMinecraftAccount.mode,
+      "insensitive",
+      "Legacy UUID casing is recognised"
+    );
+    assertEqual(args.take, 2, "Detect ambiguous current account claims");
+    const profile = { discordSnowflake: "12345", latestIGN: "Known" };
+    return ambiguous
+      ? [profile, { ...profile, discordSnowflake: "67890" }]
+      : [profile];
+  };
   try {
     const interaction = createChatInputInteraction("9000", {
       guild: new FakeGuild() as any,
@@ -113,9 +152,28 @@ test("verification does not ping a departed registered Minecraft account", async
       0,
       "No departed ping should be allowed"
     );
+    ambiguous = true;
+    const conflict = createChatInputInteraction("9000", {
+      guild: new FakeGuild() as any,
+      strings: { names: "Known" },
+      booleans: { pingplayers: true },
+    });
+    await new VerifyCommand().execute(conflict);
+    const warning = conflict.replies.find(
+      (r: any) => r.type === "editReply"
+    )?.payload;
+    assert(
+      warning?.content.includes("Conflicting current account links"),
+      "Ambiguous current UUID claims require review"
+    );
+    assertEqual(
+      warning.allowedMentions.users.length,
+      0,
+      "Ambiguous claims cannot ping an arbitrary owner"
+    );
   } finally {
     (DiscordUtil as any).getGuildMember = oldGet;
     (MojangAPI as any).lookupUsername = oldLookup;
-    (prismaClient.player as any).findFirst = oldFind;
+    (prismaClient.player as any).findMany = oldFind;
   }
 });

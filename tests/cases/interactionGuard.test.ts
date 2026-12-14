@@ -13,6 +13,7 @@ import {
   ApplicationCommandType,
   ContextMenuCommandBuilder,
   InteractionContextType,
+  MessageFlags,
   SlashCommandBuilder,
 } from "discord.js";
 import { CommandHandler } from "../../src/commands/CommandHandler";
@@ -423,6 +424,137 @@ test("Only explicitly classified registered controls bypass recovery and counted
   assert(handled === 2, "Normal operation admitted after recovery");
   const release = await GameRecoveryCoordinator.claimDiscordRecovery(100);
   release();
+});
+
+test("Dispatcher failure matrix preserves shared messages, privacy and recovery admission", async () => {
+  const handler = new CommandHandler();
+  const guild = new FakeGuild() as any;
+  let calls = 0;
+  let failure: (i: any) => Promise<void>;
+  const command: Command = {
+    name: "matrix",
+    description: "test",
+    data: new SlashCommandBuilder().setName("matrix").setDescription("test"),
+    interactionNamespace: "ux:matrix:",
+    buttonIds: ["ux:matrix:button:"],
+    selectMenuIds: ["ux:matrix:string:"],
+    userSelectMenuIds: ["ux:matrix:user:"],
+    modalIds: ["ux:matrix:modal:"],
+    execute: async (i) => {
+      calls++;
+      await failure(i);
+    },
+    handleButtonPress: async (i) => {
+      calls++;
+      await failure(i);
+    },
+    handleSelectMenu: async (i) => {
+      calls++;
+      await failure(i);
+    },
+    handleUserSelectMenu: async (i) => {
+      calls++;
+      await failure(i);
+    },
+    handleModalSubmit: async (i) => {
+      calls++;
+      await failure(i);
+    },
+  };
+  handler.commands = [command];
+  let sequence = 0;
+  const types = [
+    "slash",
+    "button",
+    "string-select",
+    "user-select",
+    "modal",
+  ] as const;
+  for (const kind of types) {
+    for (const mode of [
+      "unacknowledged",
+      "deferred",
+      "replied",
+      "expired",
+      "already-acknowledged",
+      "failed-response",
+    ] as const) {
+      const user = "matrix-" + ++sequence;
+      const action =
+        kind === "string-select"
+          ? "string"
+          : kind === "user-select"
+            ? "user"
+            : kind;
+      const i: any =
+        kind === "slash"
+          ? createChatInputInteraction(user, { guild, commandName: "matrix" })
+          : createControlInteraction(
+              kind,
+              "ux:matrix:" + action + ":" + "a".repeat(24),
+              user,
+              { guild }
+            );
+      i.followUp = async (payload: unknown) => {
+        i.replies.push({ type: "followUp", payload });
+      };
+      failure = async (interaction) => {
+        if (mode === "deferred") {
+          if (kind === "slash") await interaction.deferReply();
+          else await interaction.deferUpdate();
+        }
+        if (mode === "replied")
+          await interaction.reply({ content: "original" });
+        if (mode === "failed-response") {
+          interaction.reply = async () => {
+            throw new Error("Response unavailable");
+          };
+        }
+        if (mode === "expired" || mode === "already-acknowledged")
+          throw Object.assign(new Error("Callback rejected"), {
+            code: mode === "expired" ? 10062 : 40060,
+          });
+        throw new Error("Injected handler failure");
+      };
+      const before = calls;
+      await handler.handleInteraction(i);
+      assert(calls === before + 1, kind + " dispatched once");
+      if (
+        mode === "expired" ||
+        mode === "already-acknowledged" ||
+        mode === "failed-response"
+      ) {
+        assert(
+          i.replies.length === 0,
+          kind + " never replays rejected callback"
+        );
+      } else {
+        const response = i.replies.at(-1);
+        assert(
+          response.payload.content.includes("check the current state"),
+          "Uncertain mutation guidance"
+        );
+        if (mode === "deferred" && kind === "slash") {
+          assert(
+            response.type === "editReply",
+            "Deferred slash completes response"
+          );
+        } else {
+          assert(
+            response.type ===
+              (mode === "unacknowledged" ? "reply" : "followUp"),
+            "No shared source overwrite"
+          );
+          assert(
+            response.payload.flags === MessageFlags.Ephemeral,
+            "Failure is private"
+          );
+        }
+      }
+      const release = await GameRecoveryCoordinator.claimDiscordRecovery(100);
+      release();
+    }
+  }
 });
 
 test("Dispatcher acknowledges blocked, missing and failed autocomplete exactly once", async () => {

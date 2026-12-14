@@ -1,10 +1,16 @@
-import { ChannelType, GatewayIntentBits, type Guild } from "discord.js";
+import {
+  ChannelType,
+  GatewayIntentBits,
+  PermissionFlagsBits as P,
+  type Guild,
+} from "discord.js";
 import type { StandaloneEvent } from "@prisma/client";
 import { ConfigManager } from "../ConfigManager";
 import { eventService } from "./EventService";
 import { eventTeamService } from "./EventTeamService";
 import { EventRequestError } from "./EventRequestError";
 import { escapeText } from "../util/Utils";
+import { discordErrorCode } from "../util/DiscordFailures";
 import { reservedResource } from "./EventTeamDiscordResources";
 import { eventGameService } from "./EventGameService";
 import { gameRooms, roomAuditAction } from "./EventGameRoomState";
@@ -129,6 +135,14 @@ export async function moveEventVoice(
       throw new EventRequestError(
         "The configured team-picking voice channel is unavailable."
       );
+    const baseline = await eventService.get(guild.id, event.id);
+    if (
+      baseline.revision !== event.revision ||
+      !["OPEN", "CLOSED"].includes(baseline.state)
+    )
+      throw new EventRequestError(
+        "The event changed before the move. Refresh and retry."
+      );
     const [teams, rows] = await Promise.all([
       eventTeamService.list(guild.id, event.id),
       eventService.roster(guild.id, event.id),
@@ -165,7 +179,10 @@ export async function moveEventVoice(
     let moved = 0,
       failed = 0,
       skipped = 0,
-      already = 0;
+      already = 0,
+      unconfirmed = 0,
+      unavailableTeams = 0;
+    let interrupted = false;
     for (const team of teams) {
       const name = escapeText(team.name);
       const id = team.discordVoiceChannelId;
@@ -179,6 +196,7 @@ export async function moveEventVoice(
           ? channel
           : null;
       if (direction === "start" && !validTeamChannel) {
+        unavailableTeams++;
         results.push(
           `**${name}** — team VC unavailable; use /event team sync.`
         );
@@ -195,7 +213,8 @@ export async function moveEventVoice(
       let teamMoved = 0,
         teamSkipped = 0,
         teamAlready = 0,
-        teamFailed = 0;
+        teamFailed = 0,
+        teamUnconfirmed = 0;
       for (const membership of team.memberships) {
         const row = confirmed.get(membership.signupId);
         if (!row || seen.has(row.discordUserId)) continue;
@@ -225,9 +244,20 @@ export async function moveEventVoice(
         try {
           const member =
             source.member ?? (await guild.members.fetch(row.discordUserId));
+          const latest = await eventService
+            .get(guild.id, event.id)
+            .catch(() => null);
           const current = guild.voiceStates.cache.get(row.discordUserId);
-          if (!guild.available || !guild.client.isReady())
-            throw new Error("Server voice state is unavailable.");
+          if (
+            !latest ||
+            latest.revision !== baseline.revision ||
+            !["OPEN", "CLOSED"].includes(latest.state) ||
+            !guild.available ||
+            !guild.client.isReady()
+          ) {
+            interrupted = true;
+            break;
+          }
           if (current?.channelId === to.id) {
             teamAlready++;
             continue;
@@ -239,10 +269,23 @@ export async function moveEventVoice(
             teamSkipped++;
             continue;
           }
-          await member.voice.setChannel(to);
-          teamMoved++;
+          if (!to.permissionsFor(member)?.has(P.Connect | P.ViewChannel)) {
+            teamFailed++;
+            continue;
+          }
+          try {
+            await member.voice.setChannel(to);
+            teamMoved++;
+          } catch (error) {
+            console.warn(
+              `event=event.voice.move outcome=unconfirmed code=${discordErrorCode(error) ?? "other"}`
+            );
+            teamUnconfirmed++;
+          }
         } catch (error) {
-          console.warn("[events] Event voice move failed", error);
+          console.warn(
+            `event=event.voice.preflight outcome=failed code=${discordErrorCode(error) ?? "other"}`
+          );
           teamFailed++;
         }
       }
@@ -250,13 +293,28 @@ export async function moveEventVoice(
       skipped += teamSkipped;
       already += teamAlready;
       failed += teamFailed;
+      unconfirmed += teamUnconfirmed;
       const skipLabel =
         direction === "start" ? "not in voice" : "not in team/side VC";
       results.push(
-        `**${name}** — ${teamMoved} moved, ${teamAlready} already there, ${teamSkipped} ${skipLabel}${teamFailed ? `, ${teamFailed} failed` : ""}.`
+        `**${name}** — ${teamMoved} moved, ${teamAlready} already there, ${teamSkipped} ${skipLabel}${teamFailed ? `, ${teamFailed} failed` : ""}${teamUnconfirmed ? `, ${teamUnconfirmed} unconfirmed` : ""}.`
       );
+      if (interrupted) break;
     }
-    return `Event voice move: ${direction === "start" ? "to team VCs" : "back to team picking"}\n${moved} moved · ${already} already there · ${skipped} ${direction === "start" ? "not in voice" : "not in team/side VC"} · ${failed} failed\n\n${results.join("\n")}`;
+    return [
+      `Event voice move: ${direction === "start" ? "to team VCs" : "back to team picking"}`,
+      `${moved} moved · ${already} already there · ${skipped} ${direction === "start" ? "not in voice" : "not in team/side VC"} · ${failed} failed · ${unconfirmed} unconfirmed`,
+      unavailableTeams ? `${unavailableTeams} team VC(s) unavailable.` : "",
+      interrupted
+        ? "The event or server changed, or could not be verified. Remaining players were not moved. Review the roster before retrying."
+        : "",
+      unconfirmed
+        ? "Check current voice connections before retrying unconfirmed moves."
+        : "",
+      ...results,
+    ]
+      .filter(Boolean)
+      .join("\n");
   } finally {
     release();
   }

@@ -1,4 +1,5 @@
 import type { EventGame, EventGamePlayerSnapshot } from "@prisma/client";
+import { EventRequestError } from "./EventRequestError";
 
 export const rosterLockAction = "LOCK_ROSTER";
 export const rosterSwapAction = "SWAP_ROSTER";
@@ -160,6 +161,74 @@ export function participantTeams(game: EventGame) {
   ];
 }
 
+/** Active presentation only: match frozen membership and account, never rewrite snapshots. */
+export function currentRosterNames(
+  frozen: EventGamePlayerSnapshot[],
+  eligible: EventGamePlayerSnapshot[]
+) {
+  const bySignup = new Map(eligible.map((p) => [p.signupId, p]));
+  return frozen.map((p) => {
+    const current = bySignup.get(p.signupId);
+    return current && sameRosterIdentity(p, current)
+      ? { ...p, minecraftUsername: current.minecraftUsername }
+      : p;
+  });
+}
+
+/** A new participation record may reuse frozen evidence, but never change its account. */
+export function preserveParticipantIdentity(
+  game: EventGame,
+  player: EventGamePlayerSnapshot
+) {
+  const evidence = [
+    ...game.participants,
+    ...(rosterLocked(game) ? effectiveRoster(game) : []),
+    ...(game.availabilityStatus === "CLOSED"
+      ? game.availability.flatMap((r) => r.eligible)
+      : []),
+  ].filter((p) => overlaps(p, player));
+  if (
+    evidence.some(
+      (p) =>
+        p.signupId !== player.signupId ||
+        p.discordUserId !== player.discordUserId ||
+        p.minecraftUUID.toLowerCase() !== player.minecraftUUID.toLowerCase()
+    )
+  )
+    throw new EventRequestError(
+      "Participant account conflicts with saved game evidence; organiser review is required."
+    );
+  const saved = evidence[0];
+  return saved
+    ? {
+        ...player,
+        minecraftUUID: saved.minecraftUUID,
+        minecraftUsername: saved.minecraftUsername,
+      }
+    : player;
+}
+
+/** Retain existing records in correction selectors even after withdrawal or account correction. */
+export function participantChoices(
+  game: EventGame,
+  teamId: string,
+  current: EventGamePlayerSnapshot[]
+) {
+  const previous = game.participants.filter((p) => p.teamId === teamId);
+  return [
+    ...previous.map((p) => {
+      const match = current.find(
+        (c) =>
+          c.signupId === p.signupId &&
+          c.discordUserId === p.discordUserId &&
+          c.minecraftUUID.toLowerCase() === p.minecraftUUID.toLowerCase()
+      );
+      return match ? { ...p, minecraftUsername: match.minecraftUsername } : p;
+    }),
+    ...current.filter((p) => !previous.some((saved) => overlaps(saved, p))),
+  ];
+}
+
 export function rosterAvailability(
   game: EventGame,
   teamId: string,
@@ -167,14 +236,10 @@ export function rosterAvailability(
   users: Set<string> | null
 ) {
   const roster = effectiveRoster(game);
-  const expected = roster
-    .filter((p) => p.teamId === teamId)
-    .map((p) => {
-      const current = eligible.find((e) => sameRosterIdentity(p, e));
-      return current
-        ? { ...p, minecraftUsername: current.minecraftUsername }
-        : p;
-    });
+  const expected = currentRosterNames(
+    roster.filter((p) => p.teamId === teamId),
+    eligible
+  );
   const inconsistent = expected.filter(
     (p) => !eligible.some((e) => sameRosterIdentity(p, e))
   );

@@ -1,4 +1,8 @@
-import { ChannelType, MessageFlags } from "discord.js";
+import {
+  ChannelType,
+  MessageFlags,
+  PermissionFlagsBits as P,
+} from "discord.js";
 import { test } from "../framework/test";
 import { assert, assertEqual } from "../framework/assert";
 import SignCommand from "../../src/commands/SignCommand";
@@ -321,7 +325,11 @@ test("event VC start gathers confirmed members from any voice and end returns as
   const oldPicking = config.channels.teamPickingVC;
   const oldList = eventTeamService.list,
     oldRoster = eventService.roster,
+    oldGet = eventService.get,
     oldGames = eventGameService.list;
+  const activeEvent = { ...event, revision: 1 };
+  let revision = activeEvent.revision;
+  eventService.get = async () => ({ ...activeEvent, revision });
   eventGameService.list = async () => [];
   config.channels.teamPickingVC = "picking-voice";
   const guild: any = {
@@ -330,9 +338,13 @@ test("event VC start gathers confirmed members from any voice and end returns as
     client: { isReady: () => true, options: { intents: { has: () => true } } },
     voiceStates: { cache: new Map() },
   };
+  const denied = new Map<string, bigint>();
   const makeVoice = (id: string) => ({
     id,
     type: ChannelType.GuildVoice,
+    permissionsFor: (m: { id: string }) => ({
+      has: (bits: bigint) => ((denied.get(m.id) ?? 0n) & bits) === 0n,
+    }),
     guild,
     parentId: "event-category",
     members: new Map<string, any>(),
@@ -419,14 +431,15 @@ test("event VC start gathers confirmed members from any voice and end returns as
     })) as any;
   try {
     config.channels.teamPickingVC = undefined as any;
-    const start = await moveEventVoice(guild, event, "start");
+    const start = await moveEventVoice(guild, activeEvent, "start");
     config.channels.teamPickingVC = picking.id;
     assert(
       start.includes("2 moved") &&
         start.includes("1 already there") &&
         start.includes("1 not in voice") &&
-        start.includes("1 failed") &&
-        start.includes("VC unavailable"),
+        start.includes("1 unconfirmed") &&
+        start.includes("1 team VC(s) unavailable") &&
+        start.includes("Check current voice connections"),
       "Partial outcomes reported"
     );
     assertEqual(
@@ -439,7 +452,7 @@ test("event VC start gathers confirmed members from any voice and end returns as
       "Unrelated and reserve members untouched"
     );
     member("unassigned-visitor", blue);
-    const end = await moveEventVoice(guild, event, "end");
+    const end = await moveEventVoice(guild, activeEvent, "end");
     assert(end.includes("3 moved"), "Assigned players return from both VCs");
     assert(
       blue.members.has("unassigned-visitor"),
@@ -500,7 +513,7 @@ test("event VC start gathers confirmed members from any voice and end returns as
     member("fail", removed, true);
     member("reserve", combined);
     member("unassigned-visitor", combined);
-    const fromSides = await moveEventVoice(guild, event, "end");
+    const fromSides = await moveEventVoice(guild, activeEvent, "end");
     assert(
       fromSides.includes("3 moved"),
       "Both allies and a leftover terminal room return"
@@ -523,9 +536,93 @@ test("event VC start gathers confirmed members from any voice and end returns as
         combined.members.has("unassigned-visitor"),
       "Wrong side, removed room, reserves and unassigned users stay untouched"
     );
+    const captainState = guild.voiceStates.cache.get("captain");
+    const captain = captainState.member;
+    captainState.member = undefined;
+    let admitted = false;
+    let mutationBlocked = false;
+    guild.members = {
+      fetch: async () => {
+        try {
+          await eventGameService.mutateRoster(
+            guild.id,
+            activeEvent.id,
+            1,
+            async () => {
+              admitted = true;
+            }
+          );
+        } catch (error) {
+          mutationBlocked =
+            error instanceof EventRequestError &&
+            error.message.includes("voice or room operation");
+        }
+        revision++;
+        return captain;
+      },
+    };
+    const beforeRace = calls.length;
+    const raced = await moveEventVoice(guild, activeEvent, "start");
+    assert(
+      mutationBlocked && !admitted,
+      "Match edits cannot enter during a real move"
+    );
+    assertEqual(
+      calls.length,
+      beforeRace,
+      "Changed event stops all remaining moves"
+    );
+    assert(
+      raced.includes("Remaining players were not moved"),
+      "Interrupted move is explicit"
+    );
+    revision = activeEvent.revision;
+    for (const direction of ["start", "end"] as const) {
+      const source = direction === "start" ? picking : blue;
+      const destination = direction === "start" ? blue : picking;
+      const departing = member("captain", source);
+      const changing = member("player", source);
+      guild.voiceStates.cache.get("captain").member = undefined;
+      guild.members.fetch = async () => {
+        departing.voice.channelId = null;
+        return departing;
+      };
+      denied.set("player", direction === "start" ? P.Connect : P.ViewChannel);
+      const before = calls.length;
+      const report = await moveEventVoice(guild, activeEvent, direction);
+      assertEqual(departing.voice.channelId, null, "Departure is respected");
+      assertEqual(
+        changing.voice.channelId,
+        source.id,
+        "Denied access is respected"
+      );
+      assert(
+        !calls
+          .slice(before)
+          .some(
+            (call) => call.startsWith("captain:") || call.startsWith("player:")
+          ),
+        "Neither a departed member nor a denied member is moved"
+      );
+      assert(
+        report.includes("1 failed"),
+        "Denied access is a definite failure"
+      );
+      denied.clear();
+      await moveEventVoice(guild, activeEvent, direction);
+      assertEqual(
+        changing.voice.channelId,
+        destination.id,
+        "Retry observes restored access"
+      );
+    }
     let blocked = false;
     try {
-      await moveEventVoice(guild, { ...event, guildId: "other" }, "start");
+      await moveEventVoice(
+        guild,
+        { ...activeEvent, guildId: "other" },
+        "start"
+      );
     } catch {
       blocked = true;
     }
@@ -534,6 +631,7 @@ test("event VC start gathers confirmed members from any voice and end returns as
     config.channels.teamPickingVC = oldPicking;
     eventTeamService.list = oldList;
     eventService.roster = oldRoster;
+    eventService.get = oldGet;
     eventGameService.list = oldGames;
   }
 });

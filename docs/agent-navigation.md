@@ -22,7 +22,7 @@ Read this router after [AGENTS.md](../AGENTS.md). Pick the smallest relevant spe
 
 Normal Friendly Wars use in-memory GameInstance plus persisted Game, GameParticipation and seasonal rating records. Standalone events use their own event/team/draft/game records and delivery checkpoints. Do not use the normal lifecycle to recover event matches, or assume that restarting the bot restores timers. Scenarios belong to the normal lifecycle; Navi reads authorised projections rather than owning game state. See the relevant guide for precise boundaries.
 
-For workflow changes consult [Discord interaction design](discord-interaction-design.md); for presentation changes consult [Discord presentation](discord-presentation.md); for operational recovery and repair see [operations](operations.md) and [fix-game](fix-game.md). Read [integration safety](../tests/integration/README.md) before any authorised database validation.
+For discovery changes follow [commands](navigation/commands.md) and [Navi](navigation/navi.md): HelpTopics and Knowledge.APPROVED must describe registered, implemented paths. For workflow changes consult [Discord interaction design](discord-interaction-design.md); for presentation changes consult [Discord presentation](discord-presentation.md); for operational recovery and repair see [operations](operations.md) and [fix-game](fix-game.md). Read [integration safety](../tests/integration/README.md) before any authorised database validation.
 
 ## Validation and upkeep
 

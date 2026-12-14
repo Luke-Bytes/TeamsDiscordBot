@@ -1,6 +1,8 @@
 import type { GameInstance } from "../../database/GameInstance";
 import { randomUUID } from "node:crypto";
 import type { Guild } from "discord.js";
+import { fetchGuildMember } from "../../util/DiscordFailures";
+import { PermissionsUtil } from "../../util/PermissionsUtil";
 import { ScenarioReminderScheduler } from "./ScenarioReminderScheduler";
 import { Scheduler } from "../../util/SchedulerUtil";
 import TeamCommand from "../../commands/TeamCommand";
@@ -210,7 +212,7 @@ export class ScenarioCoordinator {
   get controlRevision(): string {
     return this.revision;
   }
-  private readonly inFlight = new Set<string>();
+  private readonly inFlight = new WeakMap<ScenarioState, Set<string>>();
   constructor(
     private readonly game: GameInstance,
     private readonly registry: ScenarioRegistry = scenarioRegistry
@@ -382,17 +384,19 @@ export class ScenarioCoordinator {
   }
 
   async onAnnounced(): Promise<void> {
-    if (!this.state) return;
+    const state = this.state;
+    if (!state) return;
     try {
-      await this.definition?.implementation?.onAnnounced?.(
-        this.game,
-        this.state
-      );
+      await this.definition?.implementation?.onAnnounced?.(this.game, state);
       // CurrentGameManager arms all announcement timers together.
     } catch (error) {
-      this.needsReview(
-        "Scenario announcement setup failed; inspect the workflow before continuing."
-      );
+      if (
+        this.state === state &&
+        state.gameToken === this.game.getLifecycleToken()
+      )
+        this.needsReview(
+          "Scenario announcement setup failed; inspect the workflow before continuing."
+        );
       throw error;
     }
   }
@@ -489,6 +493,7 @@ export class ScenarioCoordinator {
       this.needsReview(
         "Roster changed after scenario preparation; rebuild or review the result."
       );
+    const state = this.state;
     try {
       await this.definition?.implementation?.onRegistrationChanged?.(
         this.game,
@@ -500,9 +505,13 @@ export class ScenarioCoordinator {
         "Scenario registration hook failed:",
         error instanceof Error ? error.message : String(error)
       );
-      this.needsReview(
-        "Scenario registration update failed; organiser review required."
-      );
+      if (
+        this.state === state &&
+        state.gameToken === this.game.getLifecycleToken()
+      )
+        this.needsReview(
+          "Scenario registration update failed; organiser review required."
+        );
     }
   }
 
@@ -518,15 +527,22 @@ export class ScenarioCoordinator {
     // Lifecycle callbacks may originate inside TeamCommand's roster lock.
     // Schedule activation after it has released that lock.
     const token = this.game.getLifecycleToken();
+    const state = this.state;
     queueMicrotask(() => {
-      if (token === this.game.getLifecycleToken())
+      if (this.state === state && token === this.game.getLifecycleToken())
         void this.activateType("on_teams_finalized", guild);
     });
     try {
       await this.definition?.implementation?.onTeamsFinalized?.(this.game);
-      if (guild) this.prepareRuntime(guild);
+      if (
+        guild &&
+        this.state === state &&
+        token === this.game.getLifecycleToken()
+      )
+        this.prepareRuntime(guild);
     } catch (error) {
-      this.needsReview("Scenario teams-finalised hook failed.");
+      if (this.state === state && token === this.game.getLifecycleToken())
+        this.needsReview("Scenario teams-finalised hook failed.");
       throw error;
     }
   }
@@ -604,14 +620,16 @@ export class ScenarioCoordinator {
   async onDraftTurn(team: "RED" | "BLUE"): Promise<void> {
     if (!this.isLive()) return;
     const token = this.game.getLifecycleToken();
+    const state = this.state;
     queueMicrotask(() => {
-      if (token === this.game.getLifecycleToken())
+      if (this.state === state && token === this.game.getLifecycleToken())
         void this.activateType("on_draft_start");
     });
     try {
       await this.definition?.implementation?.onDraftTurn?.(this.game, team);
     } catch (error) {
-      this.needsReview("Scenario draft-turn hook failed.");
+      if (this.state === state && token === this.game.getLifecycleToken())
+        this.needsReview("Scenario draft-turn hook failed.");
       throw error;
     }
   }
@@ -691,7 +709,8 @@ export class ScenarioCoordinator {
   }
   async approveResult(
     guild: Guild,
-    expectedRevision = this.revision
+    expectedRevision = this.revision,
+    actorId?: string
   ): Promise<void> {
     if (
       expectedRevision !== this.revision ||
@@ -700,7 +719,11 @@ export class ScenarioCoordinator {
       !this.definition?.implementation?.approveResult
     )
       throw new Error("No scenario result is awaiting organiser approval.");
-    await this.definition.implementation.approveResult(this.game, guild);
+    await this.definition.implementation.approveResult(
+      this.game,
+      guild,
+      actorId
+    );
   }
 
   complete(): void {
@@ -1195,6 +1218,7 @@ export class ScenarioCoordinator {
       return runtime.apply(customId, actorId, value);
     }
     const message = this.submitAction(customId, actorId, value, isOrganiser);
+    const state = this.state;
     const action = this.state?.actions.find(
       (a) => customId === this.actionCustomId(a)
     );
@@ -1205,12 +1229,18 @@ export class ScenarioCoordinator {
           copy(action)
         );
       } catch (error) {
-        this.needsReview(
-          "Scenario submission processing failed; organiser must inspect the workflow."
-        );
+        if (this.state === state)
+          this.needsReview(
+            "Scenario submission processing failed; organiser must inspect the workflow."
+          );
         throw error;
       }
     }
+    if (
+      this.state !== state ||
+      state?.gameToken !== this.game.getLifecycleToken()
+    )
+      throw new Error("Scenario changed during submission.");
     if (action) {
       const completed = this.actionComplete(action);
       if (!completed) delete action.submittedAt;
@@ -1232,6 +1262,11 @@ export class ScenarioCoordinator {
           copy(action),
           this.actionCustomId(action)
         );
+        if (
+          this.state !== state ||
+          state?.gameToken !== this.game.getLifecycleToken()
+        )
+          throw new Error("Scenario changed while rendering the editor.");
         return {
           ...prompt,
           components: active ? prompt.components : [],
@@ -1263,7 +1298,8 @@ export class ScenarioCoordinator {
   async activateTrigger(
     id: string,
     source: "automatic" | "manual" | "lifecycle" = "manual",
-    guild?: Guild
+    guild?: Guild,
+    actorId?: string
   ): Promise<string> {
     const policy = this.definition?.triggers?.find(
       (t) => t.id === id && t.type !== "on_registration"
@@ -1272,20 +1308,26 @@ export class ScenarioCoordinator {
       throw new Error("No such available scenario stage.");
     if (source === "manual" && !policy.manual && policy.type !== "manual")
       throw new Error("This stage cannot be started manually.");
+    const state = this.state;
     const run = this.getRun(id);
     if (run.status === "completed" || run.status === "active")
       return `${id} is already ${run.status}.`;
-    if (this.inFlight.has(id) || run.status === "running")
+    let inFlight = this.inFlight.get(state);
+    if (!inFlight) {
+      inFlight = new Set<string>();
+      this.inFlight.set(state, inFlight);
+    }
+    if (inFlight.has(id) || run.status === "running")
       return `${id} is already starting.`;
-    this.inFlight.add(id);
+    inFlight.add(id);
     const token = this.game.getLifecycleToken();
     const selectedId = this.state.id;
     const revision = this.revision;
     const execute = async (): Promise<string> => {
       if (
+        this.state !== state ||
         this.game.getLifecycleToken() !== token ||
-        this.state?.gameToken !== token ||
-        this.state.id !== selectedId ||
+        this.state.gameToken !== token ||
         this.revision !== revision
       )
         throw new Error(
@@ -1303,9 +1345,18 @@ export class ScenarioCoordinator {
         if (afterReconcile) throw new Error(afterReconcile);
       }
       if (
+        actorId &&
+        (!guild ||
+          !PermissionsUtil.hasRole(
+            (await fetchGuildMember(guild, actorId)) ?? undefined,
+            "organiserRole"
+          ))
+      )
+        throw new Error("Your organiser permission is no longer available.");
+      if (
+        this.state !== state ||
         this.game.getLifecycleToken() !== token ||
-        this.state?.gameToken !== token ||
-        this.state.id !== selectedId ||
+        this.state.gameToken !== token ||
         this.revision !== revision
       )
         throw new Error(
@@ -1324,8 +1375,9 @@ export class ScenarioCoordinator {
       try {
         await implementation.activateTrigger(this.game, policy, ids);
         if (
+          this.state !== state ||
           this.game.getLifecycleToken() !== token ||
-          (!this.isLive() && this.state?.phase !== "completed")
+          (!this.isLive() && this.state.phase !== "completed")
         )
           throw new Error("Match changed while activating the scenario.");
         if (run.status === "running")
@@ -1342,7 +1394,7 @@ export class ScenarioCoordinator {
           error instanceof Error
             ? error.message.slice(0, 500)
             : "Scenario hook failed";
-        if (this.state?.gameToken === token && this.state.id === selectedId)
+        if (this.state === state && this.state.gameToken === token)
           this.needsReview(`Scenario stage ${id} failed: ${run.reason}`);
         throw error;
       }
@@ -1362,8 +1414,9 @@ export class ScenarioCoordinator {
     } catch (error) {
       if (
         source === "automatic" &&
-        this.state?.phase !== "needs_review" &&
-        this.state?.gameToken === token &&
+        this.state === state &&
+        this.state.phase !== "needs_review" &&
+        this.state.gameToken === token &&
         this.revision === revision
       ) {
         run.status = "missed";
@@ -1374,7 +1427,7 @@ export class ScenarioCoordinator {
       }
       throw error;
     } finally {
-      this.inFlight.delete(id);
+      inFlight.delete(id);
     }
   }
 
@@ -1384,19 +1437,27 @@ export class ScenarioCoordinator {
   ): Promise<void> {
     if (!this.isLive()) return;
     const token = this.game.getLifecycleToken();
+    const state = this.state;
     for (const policy of this.definition?.triggers ?? []) {
-      if (token !== this.game.getLifecycleToken()) return;
+      if (this.state !== state || token !== this.game.getLifecycleToken())
+        return;
       if (policy.type !== type || policy.type === "on_registration") continue;
       try {
         await this.activateTrigger(policy.id, "lifecycle", guild);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
         console.warn(`Scenario ${type} could not activate:`, reason);
-        if (token === this.game.getLifecycleToken() && this.isLive()) {
+        if (
+          this.state === state &&
+          token === this.game.getLifecycleToken() &&
+          this.isLive()
+        ) {
           const run = this.getRun(policy.id);
           if (run.reason !== reason) {
             run.reason = reason.slice(0, 500);
             const { DiscordUtil } = await import("../../util/DiscordUtil");
+            if (this.state !== state || token !== this.game.getLifecycleToken())
+              return;
             await DiscordUtil.sendMessage(
               "gameFeed",
               `⚠️ ${this.definition?.name ?? "Scenario"} needs organiser attention: ${reason.slice(0, 300)}. Use /game scenario status.`
@@ -1411,6 +1472,7 @@ export class ScenarioCoordinator {
   syncTriggerSchedule(now = Date.now(), guild?: Guild): void {
     this.clearTriggerTimers(false);
     if (!this.isLive() || !this.game.startTime) return;
+    const state = this.state;
 
     for (const policy of this.definition?.triggers ?? []) {
       if (policy.type !== "before_game_start") continue;
@@ -1434,6 +1496,7 @@ export class ScenarioCoordinator {
         taskId,
         async () => {
           if (
+            this.state !== state ||
             this.game.getLifecycleToken() !== token ||
             !this.isLive() ||
             !this.game.startTime ||
@@ -1452,6 +1515,7 @@ export class ScenarioCoordinator {
           )
             return "skipped";
           if (
+            this.state !== state ||
             this.game.getLifecycleToken() !== token ||
             !this.isLive() ||
             this.game.startTime?.getTime() !==
@@ -1465,7 +1529,7 @@ export class ScenarioCoordinator {
               this.game.getLifecycleToken() !== token ||
               !this.game.announced ||
               this.game.isFinished ||
-              this.state?.id !== this.definition?.id
+              this.state !== state
             )
               return "skipped";
             const reason =
@@ -1479,6 +1543,7 @@ export class ScenarioCoordinator {
               );
             const { DiscordUtil } = await import("../../util/DiscordUtil");
             if (
+              this.state !== state ||
               this.game.getLifecycleToken() !== token ||
               !this.game.announced ||
               this.game.isFinished
@@ -1829,7 +1894,11 @@ export class ScenarioCoordinator {
     return lines.join("\n").slice(0, 1900);
   }
 
-  async startNextManualTrigger(id?: string, guild?: Guild): Promise<string> {
+  async startNextManualTrigger(
+    id?: string,
+    guild?: Guild,
+    actorId?: string
+  ): Promise<string> {
     const policy = id
       ? this.definition?.triggers?.find((p) => p.id === id)
       : this.definition?.triggers?.find(
@@ -1838,7 +1907,7 @@ export class ScenarioCoordinator {
             !["completed", "active"].includes(this.getRun(p.id).status)
         );
     if (!policy) throw new Error("No pending manual-eligible scenario stage.");
-    return this.activateTrigger(policy.id, "manual", guild);
+    return this.activateTrigger(policy.id, "manual", guild, actorId);
   }
 
   publicMatchMetadata(): ScenarioValue | null {

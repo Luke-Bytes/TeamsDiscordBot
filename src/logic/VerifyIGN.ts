@@ -60,9 +60,20 @@ export async function verifyIGN(
       ? " · Same Minecraft account"
       : " · Different Minecraft account"
     : "";
-  const player = await prismaClient.player.findFirst({
-    where: { primaryMinecraftAccount: lookup.uuid },
+  // Current UUIDs may have legacy casing. Do not identify or ping an
+  // arbitrary member when the stored current-account evidence is ambiguous.
+  const players = await prismaClient.player.findMany({
+    where: {
+      primaryMinecraftAccount: { equals: lookup.uuid, mode: "insensitive" },
+    },
+    take: 2,
   });
+  if (players.length > 1) {
+    return [
+      `⚠️ **${escapedName}** – Conflicting current account links; organiser review required${relation}`,
+    ];
+  }
+  const player = players[0];
 
   if (!player) {
     return [

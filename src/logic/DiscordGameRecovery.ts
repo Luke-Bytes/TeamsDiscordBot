@@ -1158,9 +1158,20 @@ export async function buildDiscordRecovery(
     const targetName = match?.[1].replace(/\\_/g, "_");
     const metadata = msg.interactionMetadata;
     const legacy = msg.interaction;
+    // Interactive ballots include a bot-authored stable target marker and
+    // component interaction metadata. Neither marker nor display name alone
+    // is evidence of a vote; legacy slash evidence remains unchanged.
+    const ballotMarker = msg.embeds?.[0]?.footer?.text;
+    const ballotTarget = /^mvp-ballot:(\d{17,19})$/.exec(
+      ballotMarker ?? ""
+    )?.[1];
+    const componentBallot =
+      metadata?.type === InteractionType.MessageComponent &&
+      !!metadata.interactedMessageId &&
+      !!ballotTarget;
     const voterId =
-      metadata?.type === InteractionType.ApplicationCommand
-        ? metadata.user.id
+      componentBallot || metadata?.type === InteractionType.ApplicationCommand
+        ? metadata!.user.id
         : legacy?.type === InteractionType.ApplicationCommand &&
             /^mvp(?: vote)?$/i.test(legacy.commandName)
           ? legacy.user.id
@@ -1172,10 +1183,14 @@ export async function buildDiscordRecovery(
     // Discord.js includes subcommands in the deprecated commandName field:
     // messages created by /mvp vote can report "mvp vote", not just "mvp".
     if (
-      (metadata && metadata.type !== InteractionType.ApplicationCommand) ||
-      (legacy &&
-        (legacy.type !== InteractionType.ApplicationCommand ||
-          !/^mvp(?: vote)?$/i.test(legacy.commandName)))
+      (!componentBallot &&
+        ((metadata && metadata.type !== InteractionType.ApplicationCommand) ||
+          (legacy &&
+            (legacy.type !== InteractionType.ApplicationCommand ||
+              !/^mvp(?: vote)?$/i.test(legacy.commandName))))) ||
+      (componentBallot &&
+        legacy &&
+        legacy.type !== InteractionType.MessageComponent)
     ) {
       skipVote("unexpected slash command");
       continue;
@@ -1197,7 +1212,10 @@ export async function buildDiscordRecovery(
       (player) => ignKey(player.ignUsed ?? "") === ignKey(targetName)
     );
     const target = targets.length === 1 ? targets[0] : null;
-    if (!target) {
+    if (
+      !target ||
+      (componentBallot && ballotTarget !== target.discordSnowflake)
+    ) {
       skipVote("target not on team");
       continue;
     }

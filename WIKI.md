@@ -49,7 +49,7 @@ For users adding the bot to their server:
 
 ## 📜 Commands List
 
-Start with `/help`, a private task menu. Select the players scope for the registered command reference; organisers have a separate organiser scope and development-mode reference. Help is not a permission grant.
+Start with `/help`, a private task menu. Select the players scope for the registered command reference; organisers have a separate organiser scope and development-mode reference. Help is not a permission grant. Choose identity, captain preparation, applications/reserves, match reactions, profiles, temporary rooms or scenarios; organisers also get event-match management, tier-list, moderation and recovery journeys. Required slash options are shown from registered builders.
 
 - **Play a Friendly War:** `/register` in registration, then `/registered` and Game Status & Actions when a game is active. Follow the roster and captain.
 - **Apply for an event:** use its signup post or `/sign up`, then review or edit your own private application.

@@ -27,13 +27,12 @@ test("Win streak bonus should apply when a player reaches 3 on this win", async 
   const noBonus = EloUtil.calculateEloChange(game, player, true);
   assert(noBonus > 0, "sanity: win should grant positive Elo");
 
-  // Apply the win result to the in-memory stats (this is what saveGameFromInstance
-  // now does before applying Elo).
-  player.winStreak += 1; // becomes 3
-
-  const withBonus = EloUtil.calculateEloChange(game, player, true);
+  // Persistence supplies the next streak explicitly without mutating the player.
+  const withBonus = EloUtil.calculateEloChange(game, player, true, 3);
   assert(
     withBonus > noBonus,
     `expected bonus on streak 3 (${withBonus}) > (${noBonus})`
   );
+  assert(player.winStreak === 2, "Calculation preserves pre-match streak");
+  game.reset();
 });

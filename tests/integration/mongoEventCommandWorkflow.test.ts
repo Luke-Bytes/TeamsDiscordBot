@@ -556,13 +556,42 @@ test("manual event team commands recover pending cleanup without a draft", async
     );
     const a = confirmed.find((t) => t.id === red.id)!;
     const b = confirmed.find((t) => t.id === blue.id)!;
-    await command("team", "transfer", { team: b.id, participant: rows[3].id });
+    const held = await command("team", "transfer", {
+      team: b.id,
+      participant: rows[3].id,
+    });
+    const cache = f.memberMap.get(rows[3].discordUserId).roles.cache;
+    equal(
+      (
+        await db.eventTeamMembership.findUniqueOrThrow({
+          where: {
+            eventId_signupId: { eventId: event.id, signupId: rows[3].id },
+          },
+        })
+      ).teamId,
+      b.id,
+      "Manual transfer persisted the destination team"
+    );
     check(
-      !f.memberMap
-        .get(rows[3].discordUserId)
-        .roles.cache.has(a.discordRoleId) &&
-        f.memberMap.get(rows[3].discordUserId).roles.cache.has(b.discordRoleId),
-      "Manual transfer reconciled"
+      held.includes("MEMBERSHIP_REVOCATION_HELD") &&
+        cache.has(a.discordRoleId) &&
+        !cache.has(b.discordRoleId) &&
+        cache.has("unrelated") &&
+        !!(
+          await db.eventSignup.findUniqueOrThrow({ where: { id: rows[3].id } })
+        ).teamRoleSyncToken,
+      "Conflicting access is retained and pending manual review"
+    );
+    // Simulate the authorised organiser removing the previous role in Discord.
+    cache.delete(a.discordRoleId);
+    await command("team", "sync");
+    check(
+      !cache.has(a.discordRoleId) &&
+        cache.has(b.discordRoleId) &&
+        cache.has("unrelated") &&
+        !(await db.eventSignup.findUniqueOrThrow({ where: { id: rows[3].id } }))
+          .teamRoleSyncToken,
+      "Manual transfer reconciles only after previous access is removed"
     );
     f.failDelete.add(a.discordTextChannelId);
     const finished = await command(null, "finish");

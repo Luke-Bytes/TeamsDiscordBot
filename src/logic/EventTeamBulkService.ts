@@ -1,4 +1,8 @@
 import { EventRequestError } from "./EventRequestError";
+import {
+  projectActiveSignupIdentities,
+  type CurrentSignupIdentity,
+} from "./EventIdentityRefresh";
 import type {
   EventSignup,
   EventTeam,
@@ -21,7 +25,8 @@ export const MAX_BULK_INPUT = 2000;
 type Signup = Pick<
   EventSignup,
   "id" | "discordUserId" | "minecraftUsername" | "status"
->;
+> &
+  CurrentSignupIdentity;
 type Team = Pick<EventTeam, "id" | "name" | "playingCapacity">;
 type Membership = Pick<
   EventTeamMembership,
@@ -106,6 +111,12 @@ export function planBulkTeam(
       errors.push(`${row.minecraftUsername}: ${row.status}, not CONFIRMED`);
       continue;
     }
+    if (row.identityIssue) {
+      errors.push(
+        `${row.minecraftUsername}: linked identity ${row.identityIssue}; organiser review required`
+      );
+      continue;
+    }
     const previous = assigned.get(row.id);
     const name = row.minecraftUsername;
     if (!previous) entries.push({ signupId: row.id, name, action: "assign" });
@@ -181,6 +192,7 @@ export class EventTeamBulkService {
         id: true,
         discordUserId: true,
         minecraftUsername: true,
+        minecraftUUID: true,
         status: true,
       },
     });
@@ -188,7 +200,14 @@ export class EventTeamBulkService {
       where: { eventId: event.id },
       select: { id: true, signupId: true, teamId: true, kind: true },
     });
-    return planBulkTeam(event, team, teams, roster, memberships, input);
+    return planBulkTeam(
+      event,
+      team,
+      teams,
+      await projectActiveSignupIdentities(tx, event.state, roster),
+      memberships,
+      input
+    );
   }
 
   preview(input: BulkTeamInput) {

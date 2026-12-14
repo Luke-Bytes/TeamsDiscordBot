@@ -169,17 +169,17 @@ test("persistent event draft serializes starts and picks and freezes eligibility
     /awaiting/
   );
 
-  await db.eventSignup.update({
-    where: { id: undrafted.id },
-    data: { minecraftUsername: last.minecraftUsername.toUpperCase() },
+  await db.player.update({
+    where: { discordSnowflake: undrafted.discordUserId },
+    data: { latestIGN: last.minecraftUsername.toUpperCase() },
   });
   await rejects(
     f.pick(view.draft, b.discordUserId, last.minecraftUsername),
     /Ambiguous/
   );
-  await db.eventSignup.update({
-    where: { id: undrafted.id },
-    data: { minecraftUsername: undrafted.minecraftUsername },
+  await db.player.update({
+    where: { discordSnowflake: undrafted.discordUserId },
+    data: { latestIGN: undrafted.minecraftUsername },
   });
 
   const results = await Promise.allSettled([

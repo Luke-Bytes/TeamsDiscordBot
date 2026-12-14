@@ -15,6 +15,7 @@ import {
 } from "./EventGameService";
 import {
   effectiveRoster,
+  currentRosterNames,
   overlaps,
   rosterAddAction,
   rosterAssignAction,
@@ -44,7 +45,7 @@ export async function resolveRosterGame(
 export async function currentRosterEligibility(
   db: Pick<
     EventTransaction,
-    "eventSignup" | "eventTeamMembership" | "eventTeam"
+    "eventSignup" | "eventTeamMembership" | "eventTeam" | "player"
   >,
   game: EventGame
 ) {
@@ -186,7 +187,16 @@ export async function assignRosterSide(
         throw new EventRequestError(
           "Clear the temporary rooms before changing guest picks."
         );
-      const player = resolveRosterPlayer(effectiveRoster(current), input);
+      const frozen = effectiveRoster(current);
+      const rows = await currentRosterEligibility(tx, current);
+      const selection = resolveRosterPlayer(
+        currentRosterNames(
+          frozen,
+          rows.flatMap((r) => r.eligible)
+        ),
+        input
+      );
+      const player = frozen.find((p) => sameRosterIdentity(p, selection))!;
       if (
         current.sides.some((s) =>
           s.teams.some((t) => t.teamId === player.teamId)
@@ -200,7 +210,6 @@ export async function assignRosterSide(
           ? ""
           : resolveGameSide(destination, current.sides);
       if (player.sideId === sideId) return current;
-      const rows = await currentRosterEligibility(tx, current);
       if (
         sideId &&
         !rows.some((row) =>
@@ -234,7 +243,16 @@ export async function swapRosterPlayer(
   incoming: string
 ) {
   assertSwappable(game);
-  const outgoing = resolveRosterPlayer(effectiveRoster(game), out);
+  const frozen = effectiveRoster(game);
+  const rows = await currentRosterEligibility(prismaClient, game);
+  const selection = resolveRosterPlayer(
+    currentRosterNames(
+      frozen,
+      rows.flatMap((r) => r.eligible)
+    ),
+    out
+  );
+  const outgoing = frozen.find((p) => sameRosterIdentity(p, selection))!;
   const row = (await liveRoster(guild, game, [outgoing.teamId]))[0];
   if (!row?.verified)
     throw new EventRequestError(
@@ -283,12 +301,21 @@ export async function swapRosterPlayer(
         throw new EventRequestError(
           "Roster or substitute eligibility changed. Retry the swap."
         );
+      const verifiedReplacement = currentEligible.eligible.find((p) =>
+        sameRosterIdentity(p, replacement)
+      )!;
       return tx.eventGame.update({
         where: { id: current.id },
         data: {
           revision: { increment: 1 },
           audit: {
-            push: audit(rosterSwapAction, actor, null, outgoing, replacement),
+            push: audit(
+              rosterSwapAction,
+              actor,
+              null,
+              outgoing,
+              verifiedReplacement
+            ),
           },
         },
       });

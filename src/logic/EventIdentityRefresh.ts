@@ -79,12 +79,33 @@ export async function activeIdentitySignups(
   });
 }
 
+export type CurrentSignupIdentity = {
+  identityIssue?: "missing" | "conflict";
+};
+
+/** Keep inconsistent compatibility evidence visible, but never adopt a
+ * different account. Consumers that create new identity evidence must check
+ * identityIssue before accepting a selection. */
+export function assertCurrentSignupIdentity(row: CurrentSignupIdentity) {
+  if (row.identityIssue)
+    throw new EventRequestError(
+      row.identityIssue === "missing"
+        ? "A selected event player has no valid linked Minecraft account. Ask an organiser to review the link."
+        : "A selected event player has a conflicting Minecraft account. Ask an organiser to review the application."
+    );
+}
+
 /** Batched display-only projection; no provider requests or writes. */
-export async function projectActiveSignupIdentities(
+export async function projectActiveSignupIdentities<
+  T extends Pick<
+    EventSignup,
+    "discordUserId" | "status" | "minecraftUUID" | "minecraftUsername"
+  >,
+>(
   db: Pick<EventTransaction, "player">,
   state: string,
-  rows: EventSignup[]
-): Promise<EventSignup[]> {
+  rows: T[]
+): Promise<(T & CurrentSignupIdentity)[]> {
   if (!["OPEN", "CLOSED"].includes(state)) return rows;
 
   // Active applications display the current linked account, even if another
@@ -106,14 +127,18 @@ export async function projectActiveSignupIdentities(
   return rows.map((row) => {
     if (!["CONFIRMED", "RESERVE"].includes(row.status)) return row;
     const player = byDiscord.get(row.discordUserId);
-    return MojangAPI.validUUID(player?.primaryMinecraftAccount) &&
-      MojangAPI.validateUsername(player.latestIGN ?? "")
-      ? {
-          ...row,
-          minecraftUUID: player.primaryMinecraftAccount,
-          minecraftUsername: player.latestIGN!,
-        }
-      : row;
+    if (
+      !MojangAPI.validUUID(player?.primaryMinecraftAccount) ||
+      !MojangAPI.validateUsername(player.latestIGN ?? "")
+    )
+      return { ...row, identityIssue: "missing" as const };
+    if (
+      !MojangAPI.validUUID(row.minecraftUUID) ||
+      row.minecraftUUID.toLowerCase() !==
+        player.primaryMinecraftAccount.toLowerCase()
+    )
+      return { ...row, identityIssue: "conflict" as const };
+    return { ...row, minecraftUsername: player.latestIGN! };
   });
 }
 
@@ -204,7 +229,8 @@ export async function persistVerifiedIdentity(
   expected: LinkedIdentity,
   name: string,
   maintenance = false,
-  alreadyLockedEventId?: string
+  alreadyLockedEventId?: string,
+  eligibilityEvent?: { id: string; guildId: string }
 ) {
   const { current, signups, changed, accounts, playerChanged, uuid } =
     await inspectVerifiedIdentity(tx, expected, name);
@@ -215,9 +241,20 @@ export async function persistVerifiedIdentity(
     );
   if (!maintenance) {
     // Serialise against event finish/withdrawal, in deterministic event order.
-    for (const event of changed
-      .map((entry) => entry.event)
-      .sort((a, b) => a.id.localeCompare(b.id))) {
+    const events = new Map(
+      changed.map(({ event }) => [
+        event.id,
+        { id: event.id, guildId: event.guildId },
+      ])
+    );
+    // If reaction eligibility was read in this transaction, fence concurrent
+    // event/game/membership changes before any identity write (including a
+    // Player-only change). Verified no-ops do not churn event revisions.
+    if (eligibilityEvent && (playerChanged || changed.length))
+      events.set(eligibilityEvent.id, eligibilityEvent);
+    for (const event of [...events.values()].sort((a, b) =>
+      a.id.localeCompare(b.id)
+    )) {
       if (event.id === alreadyLockedEventId) continue;
       const locked = await lockEvent(tx, event.guildId, event.id);
       if (!["OPEN", "CLOSED"].includes(locked.state))
@@ -263,24 +300,52 @@ export type RefreshOutcome =
   | "unavailable"
   | "missing"
   | "conflict"
-  | "busy";
+  | "busy"
+  | "ineligible";
 
-const pending = new Map<string, Promise<RefreshOutcome>>();
+type RefreshEligibility = {
+  /** Exact eligibility context, including game/delivery revision. */
+  key: string;
+  beforePersist?: () => Promise<boolean>;
+  check: (tx: EventTransaction) => Promise<boolean>;
+  event?: { id: string; guildId: string };
+};
+const pending = new Map<
+  string,
+  {
+    context?: RefreshEligibility;
+    db: EventDatabase;
+    work: Promise<RefreshOutcome>;
+  }
+>();
 const recent = new Map<string, number>();
+const started: number[] = [];
 const maxConcurrent = 4;
 const maxRecent = 500;
+const maxStartsPerMinute = 60;
 
 /** Bounded best-effort refresh for reaction ingestion; never links an account. */
 export function refreshLinkedIdentity(
   discordUserId: string,
   db: EventDatabase = prismaClient,
-  eligible?: (tx: EventTransaction) => Promise<boolean>
+  eligible?: RefreshEligibility
 ): Promise<RefreshOutcome> {
   const existing = pending.get(discordUserId);
-  if (existing) return existing;
-  if ((recent.get(discordUserId) ?? 0) > Date.now())
+  // Only exact contexts may share a persistence decision. A different
+  // event/delivery must retry and perform its own eligibility checks.
+  if (existing)
+    return existing.db === db && existing.context?.key === eligible?.key
+      ? existing.work
+      : Promise.resolve("busy");
+  const now = Date.now();
+  while (started.length && started[0] <= now - 60_000) started.shift();
+  if (
+    (recent.get(discordUserId) ?? 0) > now ||
+    pending.size >= maxConcurrent ||
+    started.length >= maxStartsPerMinute
+  )
     return Promise.resolve("busy");
-  if (pending.size >= maxConcurrent) return Promise.resolve("busy");
+  started.push(now);
   const work = RegistrationIdentity.observe(
     discordUserId,
     async (accept): Promise<RefreshOutcome> => {
@@ -294,23 +359,32 @@ export function refreshLinkedIdentity(
         true
       );
       if (!name) return "unavailable";
-      await RegistrationIdentity.serializeMutation(() => {
+      if (eligible?.beforePersist && !(await eligible.beforePersist()))
+        return "ineligible";
+      const persisted = await RegistrationIdentity.serializeMutation(() => {
         if (!accept())
           throw new Error("A newer identity observation was accepted.");
         return eventTransaction(db, async (tx) => {
-          if (eligible && !(await eligible(tx)))
-            throw new Error("Registration changed.");
-          return persistVerifiedIdentity(tx, player, name);
+          if (eligible && !(await eligible.check(tx))) return false;
+          await persistVerifiedIdentity(
+            tx,
+            player,
+            name,
+            false,
+            undefined,
+            eligible?.event
+          );
+          return true;
         });
       });
-      return "verified";
+      return persisted ? "verified" : "ineligible";
     }
   )
     .catch((): RefreshOutcome => "conflict")
     .finally(() => {
       pending.delete(discordUserId);
     });
-  pending.set(discordUserId, work);
+  pending.set(discordUserId, { context: eligible, db, work });
   recent.delete(discordUserId);
   if (recent.size >= maxRecent) {
     const oldest = recent.keys().next().value;

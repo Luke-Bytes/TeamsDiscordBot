@@ -139,6 +139,7 @@ export async function moveGameVoice(
       skipped = 0,
       failed = 0,
       unverified = 0,
+      unconfirmed = 0,
       interrupted = false;
     for (const player of targets) {
       if (seen.has(player.discordUserId)) continue;
@@ -171,12 +172,17 @@ export async function moveGameVoice(
         const member =
           source.member ?? (await guild.members.fetch(player.discordUserId));
         const [latest, latestGame] = await Promise.all([
-          eventService.get(guild.id, game.eventId),
-          eventGameService.get(guild.id, game.eventId, game.number),
+          eventService.get(guild.id, game.eventId).catch(() => null),
+          eventGameService
+            .get(guild.id, game.eventId, game.number)
+            .catch(() => null),
         ]);
         const current = guild.voiceStates.cache.get(player.discordUserId);
         if (
+          !latest ||
+          !latestGame ||
           latest.revision !== baseline.revision ||
+          !["OPEN", "CLOSED"].includes(latest.state) ||
           latestGame.id !== game.id ||
           latestGame.revision !== game.revision ||
           !guild.available ||
@@ -200,17 +206,24 @@ export async function moveGameVoice(
           failed++;
           continue;
         }
-        await member.voice.setChannel(to);
-        moved++;
+        try {
+          await member.voice.setChannel(to);
+          moved++;
+        } catch {
+          unconfirmed++;
+        }
       } catch {
         failed++;
       }
     }
     return [
       `Game #${game.number} — ${direction === "sides" ? "Move to sides" : "Return to team picking"}`,
-      `${moved} moved · ${already} already there · ${skipped} not connected · ${failed} failed · ${unverified} no longer eligible`,
+      `${moved} moved · ${already} already there · ${skipped} not connected · ${failed} failed · ${unverified} no longer eligible · ${unconfirmed} unconfirmed`,
       interrupted
-        ? "The game or server changed during the move. Review the roster and retry."
+        ? "The event, game or server changed, or could not be verified. Remaining players were not moved. Review the roster before retrying."
+        : "",
+      unconfirmed
+        ? "Check current voice connections before retrying unconfirmed moves."
         : "",
       unavailableRooms
         ? `${unavailableRooms} saved side VC(s) could not be verified. Occupants of those rooms were not moved; review room ownership before retrying.`

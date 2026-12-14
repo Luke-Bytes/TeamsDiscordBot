@@ -5,7 +5,10 @@ import {
   equal,
   rejects,
   uuid,
+  mockMinecraft,
+  restoreMinecraft,
 } from "./mongoFixtures";
+import { updatePlayerIdentityAndEventSignups } from "../../src/logic/EventIdentitySync";
 import { eventService as events } from "../../src/logic/EventService";
 import { eventGameService as games } from "../../src/logic/EventGameService";
 import {
@@ -29,7 +32,7 @@ import {
   reminderClaimed,
 } from "../../src/logic/EventGameReminders";
 import type { Guild, TextChannel } from "discord.js";
-import type { EventGameDelivery } from "@prisma/client";
+import type { EventGameDelivery, EventSignup } from "@prisma/client";
 
 const guildId = "event-game-integration";
 const actor = "organiser";
@@ -59,6 +62,16 @@ async function setup(suffix: string) {
     data: { teamsConfirmedAt: new Date() },
   });
   return { event, teams, guild: { ...guild, id: event.guildId } as Guild };
+}
+async function linkSignup(row: EventSignup) {
+  return db.player.create({
+    data: {
+      discordSnowflake: row.discordUserId,
+      primaryMinecraftAccount: row.minecraftUUID,
+      latestIGN: row.minecraftUsername,
+      minecraftAccounts: [row.minecraftUsername],
+    },
+  });
 }
 function input(requestId: string, sides: string, type = "OFFICIAL") {
   return {
@@ -199,6 +212,7 @@ eventTeamTest(
         })
       )
     );
+    const linked = await Promise.all(rows.map(linkSignup));
     for (let i = 0; i < teams.length; i++)
       await db.eventTeamMembership.create({
         data: {
@@ -344,13 +358,38 @@ eventTeamTest(
       ],
       "Unverified counts not false zero availability"
     );
+    mockMinecraft([[6000, "RenamedMatch"]]);
+    try {
+      equal(
+        (
+          await updatePlayerIdentityAndEventSignups(
+            linked[0],
+            rows[0].minecraftUUID,
+            rows[0].minecraftUUID,
+            "RenamedMatch"
+          )
+        ).count,
+        1,
+        "Verified same-account rename"
+      );
+    } finally {
+      restoreMinecraft();
+    }
+    const currentSignup = await db.eventSignup.findUniqueOrThrow({
+      where: { id: rows[0].id },
+    });
+    equal(
+      currentSignup.minecraftUsername,
+      "RenamedMatch",
+      "Active compatibility refreshed"
+    );
     let current = await games.participants(
       gid,
       id,
       first.number,
       actor,
       teams[0].id,
-      rows[0].minecraftUsername + " " + rows[1].minecraftUsername,
+      "RenamedMatch " + rows[1].minecraftUsername,
       true,
       closed.revision
     );
@@ -562,6 +601,7 @@ eventTeamTest(
         queuedAt: new Date(),
       },
     });
+    await linkSignup(player);
     await db.eventTeamMembership.create({
       data: {
         eventId: id,
@@ -735,6 +775,7 @@ eventTeamTest(
             queuedAt: new Date(),
           },
         });
+        await linkSignup(signup);
         await db.eventTeamMembership.create({
           data: {
             eventId: id,

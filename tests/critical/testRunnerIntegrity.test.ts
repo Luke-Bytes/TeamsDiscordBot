@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { parseArgs, selectSource, scopes } from "../test-scopes";
 import { buildSync } from "esbuild";
 import { test } from "../framework/test";
@@ -190,6 +190,44 @@ test("focused runner selects ordered modules before bundling and rejects invalid
         guard + " precedes test modules"
       );
     }
+  }
+  for (const directory of ["cases", "critical"]) {
+    for (const file of readdirSync(`tests/${directory}`).filter((name) =>
+      name.endsWith(".test.ts")
+    )) {
+      assert(
+        full.modules.includes(`./${directory}/${file.slice(0, -3)}`),
+        `Unregistered offline test: ${file}`
+      );
+    }
+  }
+  for (const [scope, names] of Object.entries({
+    "game-lifecycle": [
+      "gameNoElo",
+      "eloUtilBreakdown",
+      "winStreakAppliedOnCurrentWin",
+      "winnerCommandConfirm",
+      "delayedBan",
+      "matchPersistenceAtomic",
+    ],
+    commands: ["helpCommand", "utils", "vcCommand"],
+    "player-information": [
+      "profileCommand",
+      "historyCommand",
+      "leaderboardMemory",
+    ],
+    moderation: ["modCheckCommand", "punishExpungeCommand"],
+    "player-registration": ["eventGameIdentity", "identityMutationSafety"],
+    recovery: ["matchPersistenceAtomic", "singleUseOperations"],
+  })) {
+    const selected = selectSource(source, scope);
+    for (const name of names)
+      assert(
+        selected.modules.some((module: string) =>
+          module.endsWith(`/${name}.test`)
+        ),
+        `${scope} misses ${name}`
+      );
   }
   const event = selectSource(source, "event-game");
   assert(event.contents.includes("eventGameRules.test"), "Event game coverage");

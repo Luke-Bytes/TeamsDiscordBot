@@ -255,7 +255,7 @@ export const peoplesCaptains: ScenarioImplementation = {
       });
     }
   },
-  async approveResult(game, guild) {
+  async approveResult(game, guild, actorId) {
     const red = data<string>(game, "captainRed", "");
     const blue = data<string>(game, "captainBlue", "");
     if (!red || !blue) throw new Error("No complete election result.");
@@ -263,7 +263,8 @@ export const peoplesCaptains: ScenarioImplementation = {
       guild,
       red,
       blue,
-      game.scenarios.controlRevision
+      game.scenarios.controlRevision,
+      actorId
     );
     if (game.scenarios.phase !== "completed")
       throw new Error("Captain approval was not confirmed.");

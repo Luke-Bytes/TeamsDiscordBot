@@ -14,13 +14,19 @@ const scopes = Object.freeze({
     /^eventDraft/,
     /^event(?:PickingOwnership|TeamTransaction|TeamDiscordProvisioning)$/,
   ],
+  "player-information": [
+    /^(?:profileCommand|titleCommands|titleIntegration|titleHistory|statsCommand|historyCommand|historyLifecycle|leaderboardMemory|leaderboard-interaction-review-temporary-20261127|personalSeasonWrapped|wrappedCommand)$/,
+  ],
+  moderation: [
+    /^(?:modCheckCommand|punishExpungeCommand|punishmentExpiry|cross-system-release-review-20261127-local)$/,
+  ],
   navi: [
     /^(?:ai[A-Z]|navi[A-Z])/,
     /^ask(?:Dms|Visibility)$/,
     /^shotbowKnowledge$/,
   ],
   "player-registration": [
-    /^(?:registerCritical|registrationOptimisations|registrationMilestones|identityMutationSafety|minecraftLookupStatus|minecraftNameHistory|eventIdentitySync|ignsCommand|nicknameCommand|unregisterRoleCleanup|playerRemoveRoleCleanup|playerAndCaptain|signVisibility)$/,
+    /^(?:registerCritical|registrationOptimisations|registrationMilestones|identityMutationSafety|minecraftLookupStatus|minecraftNameHistory|eventIdentitySync|eventGameIdentity|ignsCommand|nicknameCommand|unregisterRoleCleanup|playerRemoveRoleCleanup|playerAndCaptain|signVisibility)$/,
   ],
   announcements: [
     /^announcement/,
@@ -28,13 +34,13 @@ const scopes = Object.freeze({
   ],
   "game-lifecycle": [
     /^scenario/,
-    /^(?:e2eHappyPath|gameNoElo|gameLifecycleTransitions|gameStartGuard|resetFlowCritical|schedulerCancelCritical|twoConsecutiveGames|lifecycleMutationRaces|lastGameTeamCorrection|winnerCommandConfirm|staleResultControls|fixGame|historyLifecycle|mvpCritical|classbanCritical|classBanModes|sharedBansDefault|autoCaptainCleanup|captainNominateCritical|captainNominate|captainPlanDM|lateSignupDraft|randomTeams|eloBalanceTeams|teamPlanCapture|teamGenerationFlows|teamGenerationConcurrency|teamGenerationUserErrors|snakeDraftTeams|playerAndCaptain|playerRemoveRoleCleanup|unregisterRoleCleanup|mapVoteTiming|voiceTransferPerformance|vcCommand|impostors|productionEdgeCases|productionEdgeConcurrency|systemEdgeCases|singleUseOperations|lifecycle-feed-review-temporary-20261127|cross-system-release-review-20261127-local)$/,
+    /^(?:e2eHappyPath|gameNoElo|eloUtilBreakdown|winStreakAppliedOnCurrentWin|delayedBan|matchPersistenceAtomic|gameLifecycleTransitions|gameStartGuard|resetFlowCritical|schedulerCancelCritical|twoConsecutiveGames|lifecycleMutationRaces|lastGameTeamCorrection|winnerCommandConfirm|staleResultControls|fixGame|historyLifecycle|mvpCritical|classbanCritical|classBanModes|sharedBansDefault|autoCaptainCleanup|captainNominateCritical|captainNominate|captainPlanDM|needCommand|lateSignupDraft|randomTeams|eloBalanceTeams|teamPlanCapture|teamGenerationFlows|teamGenerationConcurrency|teamGenerationUserErrors|snakeDraftTeams|playerAndCaptain|playerRemoveRoleCleanup|unregisterRoleCleanup|mapVoteTiming|voiceTransferPerformance|vcCommand|impostors|productionEdgeCases|productionEdgeConcurrency|systemEdgeCases|singleUseOperations|lifecycle-feed-review-temporary-20261127|cross-system-release-review-20261127-local)$/,
   ],
   recovery: [
-    /^(?:activeGameRecovery|activeGameRecoveryProcesses|discordGameRecovery|matchPersistenceAtomic|recoveryAndDiscordIntegrity|mongoIntegrationSafety|lifecycleMutationRaces|fixGame|eventReconciliation|eventPickingOwnership|eventTeamTransaction|eventTeamDiscordProvisioning|singleUseOperations)$/,
+    /^(?:activeGameRecovery|activeGameRecoveryProcesses|discordGameRecovery|matchPersistenceAtomic|recoveryAndDiscordIntegrity|mongoIntegrationSafety|lifecycleMutationRaces|fixGame|eventReconciliation|eventPickingOwnership|eventTeamTransaction|eventTeamDiscordProvisioning|singleUseOperations|lifecycle-feed-review-temporary-20261127|cross-system-release-review-20261127-local)$/,
   ],
   commands: [
-    /^(?:commandSize|commandAuditLog|basicCommands|helpCommand|interactionGuard|eventRegression|eventGameRules|gameRequestCommand|scriptsCommand|askVisibility|signVisibility|followupReliability|singleUseOperations|voiceTransferPerformance|targetedReliability|discordUtilMoveToVC|discordRateLimitLog|vcCommand)$/,
+    /^(?:commandSize|commandAuditLog|basicCommands|helpCommand|interactionGuard|eventRegression|eventGameRules|gameRequestCommand|scriptsCommand|askVisibility|signVisibility|followupReliability|singleUseOperations|voiceTransferPerformance|targetedReliability|discordUtilMoveToVC|discordRateLimitLog|vcCommand|utils|winnerCommandConfirm|delayedBan|profileCommand|modCheckCommand|punishExpungeCommand|tierList|needCommand|historyCommand|statsCommand|leaderboardMemory|leaderboard-interaction-review-temporary-20261127)$/,
   ],
   runner: [/^testRunnerIntegrity$/],
 });

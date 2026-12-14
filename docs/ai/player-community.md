@@ -15,10 +15,14 @@ When a confirmed entrant withdraws, the earliest reserve is promoted first. Prom
 In the **event sign-up channel**, `/sign view` privately shows your current application, answers and status. Use `/sign edit` to reopen the form and replace your answers; review and submit again. Editing keeps your place on the reserve list. Use `/sign withdraw` if you cannot attend.
 Editing or withdrawing works for active confirmed/reserve applications while the event is open or closed, **not after it is finished**. A withdrawn player can use `/sign up` again, but joins the end of the queue. If the bot says you have not applied, start with `/sign up`; if an edit conflicts with a newer submission or expires, restart it. Your answers are not exposed through `/ask`.
 
+## How do I register for an individual event match using reactions?
+
+A standalone event application is not registration for an individual match. Confirmed playing members of invited event teams react with ✅ to the match announcement in their own team channel and remove the reaction if unavailable. Reserves, non-playing captains and outsiders do not count. After roster lock, a new eligible reaction volunteers as a substitute; removing a starter's reaction marks availability withdrawn but does not remove the locked roster place. Ask an organiser to arrange substitutes or late additions. Reaction availability is not proof of actual participation. Check your event application separately with `/sign view`; do not use `/register` for an event match.
+
 ## How do I see someone's profile? `/profile`
 
 Use `/profile` for your own profile, or `/profile name:<latest Minecraft IGN, Discord mention or ID>` for another player. It can show a chosen name, title, pronouns, languages, region, rank, preferred roles and playstyle when set.
-A missing-player error means the bot has no matching player record. Profiles may be mostly empty until their owner uses `/profilecreate`; `/profile` is a viewer, not an editor.
+A missing-player error means the bot has no matching player record. Profiles may be mostly empty until their owner uses `/profilecreate`. Open Explore player to navigate available statistics, history, ranking, seasons and titles; your own profile can also lead to editing. Reopen `/profile` if the private navigation expires. In a server, right-click or long-press a member and choose Apps → View player profile (a native Discord user action, not a slash command).
 
 ## How do I create or edit my player profile? `/profilecreate`
 
@@ -38,11 +42,11 @@ You must be in the server. Setting to IGN needs a stored Minecraft name, and bot
 ## How do I create my own temporary voice channel? `/vc create`
 
 In the **bot commands channel**, start with `/vc manage` to create or manage your room, or use the shortcut `/vc create name:<channel name>`. Optional `user-limit` is 0–99 (0 means no limit), `private:true` starts with connections restricted to you and invited users, and `auto-lock-minutes` (1–720) locks it later. The bot normalises the name and provides the channel to join.
-You can own **one temporary voice channel at a time**, which expires after **12 hours**. If creation says one already exists, use `/vc info` or delete it first. An invalid name, missing temporary-voice setup or missing Discord permissions can also prevent creation.
+You can own **one temporary voice channel at a time**, which expires after **12 hours**. If creation says one already exists, reopen `/vc manage` or check `/vc info` rather than creating another. Private controls can expire; the stored room and its ownership are separate from the view. An invalid name, missing temporary-voice setup or missing Discord permissions can also prevent creation.
 
 ## How do I lock, invite or remove people from my temporary VC?
 
-In the **bot commands channel**, use `/vc lock` to block general connections and `/vc unlock` to restore normal connection permissions. Use `/vc add users:<space-separated mentions, Discord IDs or latest IGNs>` to permit people into your channel, or `/vc remove users:<...>` to block them; removing someone currently inside can disconnect them.
+In the **bot commands channel**, use `/vc manage` for native member selection, locking, unlocking, capacity, refresh and deletion confirmation. Slash shortcuts remain available: use `/vc lock` to block general connections and `/vc unlock` to restore normal connection permissions. Use `/vc add users:<space-separated mentions, Discord IDs or latest IGNs>` to permit people into your channel, or `/vc remove users:<...>` to block them; removing someone currently inside can disconnect them.
 Use `/vc limit user-limit:<0–99>` to change its capacity. These commands manage **your own** temporary VC; if you have none, first use `/vc create`. When a username cannot be resolved, try a Discord mention, and ask an organiser about permission failures. Locking does not cancel permissions explicitly granted to invited people.
 
 ## How do I check or delete my temporary VC? `/vc info` and `/vc delete`
@@ -58,7 +62,7 @@ If it says no wrapped data was found for that season, try a completed season you
 ## Where can I find maps, wiki links or a command list?
 
 `/maps` lists the bot's known Annihilation maps. `/wiki` links to the Shotbow wiki home page; to get a specific article, supply **both** `type:map` or `type:class` and `name:<map/class name>` (autocomplete helps). Unknown names are rejected.
-`/help` opens task-based guidance; choose the players scope for the full player command reference. A command showing up in help is not proof you can use it: some commands have channel, role or game-state requirements. Check the specific command's reply or ask an organiser.
+`/help` opens private task-based guidance; use `/help scope:players` for the full player command reference. A command showing up in help is not proof you can use it: some commands have channel, role or game-state requirements. Check the specific command's reply or ask an organiser.
 
 ## Can I check Minecraft username history? `/name history`
 

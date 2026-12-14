@@ -4,9 +4,16 @@ import { RegistrationIdentity } from "../database/RegistrationIdentity";
 import { prismaClient } from "../database/prismaClient";
 import {
   activeIdentitySignups,
+  assertUUIDOwner,
   persistVerifiedIdentity,
+  sameIdentity,
   type LinkedIdentity,
 } from "./EventIdentityRefresh";
+import {
+  maintenanceIssue,
+  maintenanceLookup,
+  pacedMaintenanceLookup,
+} from "./IdentityMaintenanceEvidence";
 import {
   eventTransaction,
   type EventDatabase,
@@ -67,7 +74,9 @@ async function assertSafeEvent(
 async function protectedEvidence(
   db: EventDatabase,
   eventIds: string[],
-  permittedSignupIds: string[]
+  permittedSignupIds: string[],
+  playerIds: string[],
+  permittedPlayerIds: string[]
 ) {
   const where = { eventId: { in: eventIds } };
   const [events, signups, memberships, teams, drafts, games] =
@@ -89,7 +98,22 @@ async function protectedEvidence(
     orderBy: { guildId: "asc" },
   });
   const permitted = new Set(permittedSignupIds);
+  const permittedPlayers = new Set(permittedPlayerIds);
+  const players = await db.player.findMany({
+    where: { id: { in: playerIds } },
+    orderBy: { id: "asc" },
+  });
   return fingerprint([
+    players.map((player) =>
+      permittedPlayers.has(player.id)
+        ? {
+            ...player,
+            latestIGN: undefined,
+            minecraftAccounts: undefined,
+            updatedAt: undefined,
+          }
+        : player
+    ),
     events,
     guildState,
     signups.map((row) =>
@@ -122,15 +146,27 @@ type RepairEntry = {
 export async function planEventIdentityRepair(
   target: RepairTarget,
   db: EventDatabase = prismaClient,
-  lookup = (uuid: string) => MojangAPI.uuidToUsername(uuid, true)
+  lookup?: (uuid: string) => Promise<string | null>
 ) {
-  await assertSafeEvent(db, target.guildId, target.eventId);
+  const originalEvent = await assertSafeEvent(
+    db,
+    target.guildId,
+    target.eventId
+  );
   const applications = await db.eventSignup.findMany({
     where: { eventId: target.eventId },
     orderBy: { id: "asc" },
   });
-  // Global ownership evidence, including mixed-case historical UUID claims.
+  // Load only target applicants. The shared raw query checks global UUID
+  // ownership, including mixed-case historical claims outside this event.
   const players = await db.player.findMany({
+    where: {
+      discordSnowflake: {
+        in: applications
+          .filter((row) => ["CONFIRMED", "RESERVE"].includes(row.status))
+          .map((row) => row.discordUserId),
+      },
+    },
     select: {
       id: true,
       discordSnowflake: true,
@@ -141,21 +177,6 @@ export async function planEventIdentityRepair(
     orderBy: { id: "asc" },
   });
   const byDiscord = new Map(players.map((p) => [p.discordSnowflake, p]));
-  const owners = new Map<string, Set<string>>();
-  for (const player of players) {
-    for (const account of [
-      player.primaryMinecraftAccount,
-      ...(Array.isArray(player.minecraftAccounts)
-        ? player.minecraftAccounts
-        : []),
-    ]) {
-      if (!MojangAPI.validUUID(account)) continue;
-      const key = account.toLowerCase();
-      const ids = owners.get(key) ?? new Set<string>();
-      ids.add(player.id);
-      owners.set(key, ids);
-    }
-  }
   const entries: RepairEntry[] = [];
   const affected = new Map([[target.eventId, target.guildId]]);
   for (const row of applications) {
@@ -183,7 +204,10 @@ export async function planEventIdentityRepair(
       entry.classification = "invalid-uuid";
       continue;
     }
-    if (owners.get(uuid.toLowerCase())?.size !== 1) {
+    try {
+      await assertUUIDOwner(db, uuid, player.id);
+    } catch (error) {
+      if (maintenanceIssue(error) !== "ownership-conflict") throw error;
       entry.classification = "ownership-conflict";
       continue;
     }
@@ -197,7 +221,7 @@ export async function planEventIdentityRepair(
       entry.classification = "event-uuid-conflict";
       continue;
     }
-    const verifiedName = await lookup(uuid);
+    const verifiedName = await repairLookup(uuid, lookup);
     if (!verifiedName || !MojangAPI.validateUsername(verifiedName)) {
       entry.classification = "provider-unavailable";
       continue;
@@ -233,28 +257,64 @@ export async function planEventIdentityRepair(
         .map((signup) => signup.signupId)
     )
     .sort();
-  const protectedHash = await protectedEvidence(
-    db,
-    eventIds,
-    permittedSignupIds
-  );
-  const nameClaims = new Map<string, string[]>();
-  for (const player of players) {
-    if (!player.latestIGN) continue;
-    const key = player.latestIGN.toLowerCase();
-    nameClaims.set(key, [...(nameClaims.get(key) ?? []), player.id]);
-  }
-  const plan = {
-    target,
-    applicationsInspected: applications.length,
-    playersInspected: entries.length,
-    plannedPlayerWrites: entries.filter(
+  const playerIds = entries
+    .flatMap((entry) => (entry.player ? [entry.player.id] : []))
+    .sort();
+  const permittedPlayerIds = entries
+    .filter(
       (entry) =>
         entry.classification === "repair" &&
         entry.player &&
         (entry.player.latestIGN !== entry.verifiedName ||
           !entry.player.minecraftAccounts.includes(entry.verifiedName!))
-    ).length,
+    )
+    .map((entry) => entry.player!.id)
+    .sort();
+  const protectedHash = await protectedEvidence(
+    db,
+    eventIds,
+    permittedSignupIds,
+    playerIds,
+    permittedPlayerIds
+  );
+  const nameClaims = new Map<string, string[]>();
+  const currentNames = [
+    ...new Set(
+      entries.flatMap((entry) =>
+        entry.player?.latestIGN ? [entry.player.latestIGN.toLowerCase()] : []
+      )
+    ),
+  ];
+  // Stored names are diagnostics, not proof of ownership or fresh evidence.
+  const namePlayers = currentNames.length
+    ? await db.player.findMany({
+        where: { latestIGN: { in: currentNames, mode: "insensitive" } },
+        select: { id: true, latestIGN: true },
+        orderBy: { id: "asc" },
+      })
+    : [];
+  for (const player of namePlayers) {
+    if (!player.latestIGN) continue;
+    const key = player.latestIGN.toLowerCase();
+    nameClaims.set(key, [...(nameClaims.get(key) ?? []), player.id]);
+  }
+  const latestEvent = await assertSafeEvent(db, target.guildId, target.eventId);
+  const latestApplications = await db.eventSignup.findMany({
+    where: { eventId: target.eventId },
+    orderBy: { id: "asc" },
+  });
+  if (
+    fingerprint([originalEvent, applications]) !==
+    fingerprint([latestEvent, latestApplications])
+  )
+    throw new IdentityRepairError(
+      "Target changed while planning. Obtain a new preview."
+    );
+  const plan = {
+    target,
+    applicationsInspected: applications.length,
+    playersInspected: entries.length,
+    plannedPlayerWrites: permittedPlayerIds.length,
     plannedSignupWrites: permittedSignupIds.length,
     classificationCounts: Object.fromEntries(
       [...new Set(entries.map((entry) => entry.classification))]
@@ -269,6 +329,8 @@ export async function planEventIdentityRepair(
     affectedEvents: eventIds,
     protectedHash,
     permittedSignupIds,
+    playerIds,
+    permittedPlayerIds,
     duplicateCurrentNames: [...nameClaims.entries()]
       .filter(
         ([, ids]) =>
@@ -279,6 +341,46 @@ export async function planEventIdentityRepair(
     entries,
   };
   return { ...plan, fingerprint: fingerprint(plan) };
+}
+
+function repairLookup(
+  uuid: string,
+  lookup?: (uuid: string) => Promise<string | null>
+) {
+  return pacedMaintenanceLookup(
+    uuid,
+    lookup ?? maintenanceLookup,
+    lookup ? async () => undefined : undefined
+  );
+}
+
+/** Verify the masked identity fields independently, including exact history
+ * append and all compatibility names. An unconfirmed transaction may have
+ * committed or rolled back, but must not have applied a partial identity.
+ */
+function matchesRepairEvidence(
+  before: RepairEntry,
+  after: RepairEntry | undefined,
+  applied: boolean
+) {
+  if (!after || !!before.player !== !!after.player) return false;
+  const name = applied ? before.verifiedName : undefined;
+  if (before.player && after.player) {
+    const expected = name
+      ? {
+          ...before.player,
+          latestIGN: name,
+          minecraftAccounts: before.player.minecraftAccounts.includes(name)
+            ? before.player.minecraftAccounts
+            : [...before.player.minecraftAccounts, name],
+        }
+      : before.player;
+    if (!sameIdentity(expected, after.player)) return false;
+  }
+  const signups = name
+    ? before.signups.map((signup) => ({ ...signup, name }))
+    : before.signups;
+  return fingerprint(signups) === fingerprint(after.signups);
 }
 
 export async function applyEventIdentityRepair(
@@ -294,6 +396,8 @@ export async function applyEventIdentityRepair(
       "Reviewed plan is stale. Obtain and review a new preview."
     );
   let failed = 0;
+  const committed = new Set<string>();
+  const unconfirmed = new Set<string>();
   for (const entry of plan.entries) {
     if (
       entry.classification !== "repair" ||
@@ -303,6 +407,15 @@ export async function applyEventIdentityRepair(
       continue;
     const player = entry.player;
     const name = entry.verifiedName;
+    const fresh = await repairLookup(player.primaryMinecraftAccount!, lookup);
+    if (fresh !== name) {
+      failed++;
+      report({
+        discordUserId: entry.discordUserId,
+        outcome: fresh ? "stale-evidence" : "provider-unavailable",
+      });
+      break;
+    }
     try {
       await RegistrationIdentity.serializeMutation(() =>
         eventTransaction(db, async (tx) => {
@@ -311,31 +424,57 @@ export async function applyEventIdentityRepair(
           if (
             fingerprint(signupEvidence(signups)) !== fingerprint(entry.signups)
           )
-            throw new Error("Application evidence changed.");
+            throw new IdentityRepairError("Application evidence changed.");
           for (const { event } of signups)
             await assertSafeEvent(tx, event.guildId, event.id);
           await persistVerifiedIdentity(tx, player, name, true);
         })
       );
-      report({ discordUserId: entry.discordUserId, outcome: "committed" });
-    } catch {
+      committed.add(entry.discordUserId);
+    } catch (error) {
       failed++;
-      report({
-        discordUserId: entry.discordUserId,
-        outcome: "not confirmed; re-preview before retrying",
-      });
+      const known = maintenanceIssue(error);
+      const outcome =
+        known ??
+        (error instanceof IdentityRepairError ? "blocked" : "unconfirmed");
+      if (outcome === "unconfirmed") unconfirmed.add(entry.discordUserId);
+      report({ discordUserId: entry.discordUserId, outcome });
+      // Do not continue a reviewed plan after an unknown outcome.
+      break;
     }
+    report({ discordUserId: entry.discordUserId, outcome: "committed" });
   }
   const protectedUnchanged =
     (await protectedEvidence(
       db,
       plan.affectedEvents,
-      plan.permittedSignupIds
+      plan.permittedSignupIds,
+      plan.playerIds,
+      plan.permittedPlayerIds
     )) === plan.protectedHash;
   const verification = await planEventIdentityRepair(target, db, lookup);
+  const verifiedEntries = new Map(
+    verification.entries.map((entry) => [entry.discordUserId, entry])
+  );
+  const permittedChangesMatch = plan.entries.every((entry) => {
+    const after = verifiedEntries.get(entry.discordUserId);
+    const id = entry.discordUserId;
+    return (
+      matchesRepairEvidence(entry, after, committed.has(id)) ||
+      (unconfirmed.has(id) && matchesRepairEvidence(entry, after, true))
+    );
+  });
   return {
     failed,
+    committed: committed.size,
+    unconfirmed: unconfirmed.size,
+    blocked: failed - unconfirmed.size,
+    notAttempted:
+      plan.entries.filter((entry) => entry.classification === "repair").length -
+      committed.size -
+      failed,
     protectedUnchanged,
+    permittedChangesMatch,
     unresolved: verification.entries.filter(
       (e) => e.classification !== "unchanged"
     ),

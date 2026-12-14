@@ -48,6 +48,7 @@ type State = {
   discordId: string;
   season?: number;
   page: number;
+  offeredSeasons?: number[];
   messageId?: string;
   busy: boolean;
 };
@@ -123,6 +124,9 @@ export class PlayerNavigation {
       take: pageSize + 1,
       select: { number: true, type: true },
     });
+    state.offeredSeasons = seasons
+      .slice(0, pageSize)
+      .map((season) => season.number);
     const embed = new EmbedBuilder()
       .setColor(0x5865f2)
       .setTitle("Player information")
@@ -289,6 +293,15 @@ export class PlayerNavigation {
         await this.titles.open(interaction);
       } else if (state.season === undefined) {
         await interaction.editReply("Choose a season first.");
+      } else if (
+        !(await prismaClient.season.findUnique({
+          where: { number: state.season },
+          select: { number: true },
+        }))
+      ) {
+        await interaction.editReply(
+          "That season is no longer available. Choose another season."
+        );
       } else if (parsed.action === "stats" || parsed.action === "detailed") {
         await this.stats.open(
           interaction,
@@ -341,7 +354,8 @@ export class PlayerNavigation {
     if (
       interaction.values.length !== 1 ||
       !Number.isSafeInteger(number) ||
-      number < 1
+      number < 1 ||
+      !state.offeredSeasons?.includes(number)
     ) {
       await replyStaleControl(interaction);
       return;

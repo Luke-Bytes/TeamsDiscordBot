@@ -1,6 +1,10 @@
 import { test } from "../framework/test";
 import { assert, assertEqual } from "../framework/assert";
-import { EventService, eventService } from "../../src/logic/EventService";
+import {
+  EventService,
+  eventService,
+  type EventQuestion,
+} from "../../src/logic/EventService";
 import { EventRequestError } from "../../src/logic/EventRequestError";
 import SignCommand from "../../src/commands/SignCommand";
 import EventCommand from "../../src/commands/EventCommand";
@@ -66,7 +70,7 @@ test("private event management browses all events and rejects stale or foreign c
     state: "OPEN",
     revision: 3,
     formRevision: 1,
-    questions: [],
+    questions: [] as EventQuestion[],
     description: "Description",
     terms: "Terms",
     capacity: null,
@@ -129,9 +133,16 @@ test("private event management browses all events and rejects stale or foreign c
       },
       editReply: async (payload: any) => {
         calls.editReply = payload;
+        if (i.failEdit)
+          throw Object.assign(new Error("Synthetic delivery failure"), {
+            code: 10062,
+          });
       },
       followUp: async (payload: any) => {
         calls.followUp = payload;
+        (calls.followUps ??= []).push(payload);
+        if (i.failFollowUp-- > 0)
+          throw new Error("Synthetic continuation failure");
       },
       reply: async (payload: any) => {
         calls.reply = payload;
@@ -238,9 +249,32 @@ test("private event management browses all events and rejects stale or foreign c
       id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
       minecraftUsername: `Player${n}`,
       discordUserId: String(n),
+      minecraftUUID: n.toString(16).padStart(32, "0"),
+      acceptedTermsAt: new Date(1),
+      queuedAt: new Date(2),
+      answers: { q1: `Private answer ${n}`, q2: `=PRIVATE(${n},"quoted")` },
       status: "CONFIRMED",
     }));
-    eventService.roster = async () => roster as any;
+    selected.questions = [
+      { id: "q1", label: "First question", type: "SHORT_TEXT", required: true },
+      {
+        id: "q2",
+        label: "=Second question",
+        type: "SHORT_TEXT",
+        required: true,
+      },
+    ];
+    let rosterReads = 0;
+    eventService.roster = async (guildId, eventId) => {
+      assertEqual(guildId, "guild", "Report reads stay in the original guild");
+      assertEqual(
+        eventId,
+        selected.id,
+        "Report reads stay on the selected event"
+      );
+      rosterReads++;
+      return roster as any;
+    };
     eventTeamService.list = async () => [team] as any;
     eventDraftService.getDraft = async () => null;
     eventTeamBulkService.preview = async (input) =>
@@ -252,9 +286,154 @@ test("private event management browses all events and rejects stale or foreign c
         "The event changed. Review the bulk assignment again."
       );
     };
-    const reopen = interaction("slash");
-    reopen.i.options.getString = () => selected.id;
-    await command.execute(reopen.i);
+    async function openSelected() {
+      const panel = interaction("slash");
+      panel.i.options.getString = () => selected.id;
+      await command.execute(panel.i);
+      assertEqual(
+        panel.calls.deferReply.flags,
+        MessageFlags.Ephemeral,
+        "Selected event panel stays private"
+      );
+      return panel;
+    }
+    const manager = await openSelected();
+    const reportAction = control(manager.calls.editReply, "action");
+    const initialReads = rosterReads;
+    for (const forbidden of [
+      interaction("select", reportAction, "responses", "intruder"),
+      interaction("select", reportAction, "export", "organiser", "other"),
+    ]) {
+      await command.handleSelectMenu(forbidden.i);
+      assertEqual(
+        forbidden.calls.reply.flags,
+        MessageFlags.Ephemeral,
+        "Foreign report control rejected privately"
+      );
+    }
+    assertEqual(
+      rosterReads,
+      initialReads,
+      "Foreign controls cannot read answers"
+    );
+    const report = interaction("select", reportAction, "responses");
+    await command.handleSelectMenu(report.i);
+    assert(
+      JSON.stringify(report.calls.editReply).includes("Private answer 0"),
+      "First question displayed"
+    );
+    const question = interaction(
+      "select",
+      control(report.calls.editReply, "response-question"),
+      "2"
+    );
+    await command.handleSelectMenu(question.i);
+    assert(
+      JSON.stringify(question.calls.editReply).includes("PRIVATE(0"),
+      "Second question displayed"
+    );
+    const seen = new Set<string>();
+    let current = question;
+    for (let page = 0; page < 5; page++) {
+      const embed = current.calls.editReply.embeds[0].toJSON();
+      assert(
+        embed.description.includes(selected.title),
+        "Question pagination retains event context"
+      );
+      for (const field of embed.fields) seen.add(field.name);
+      if (page < 4) {
+        current = interaction(
+          "button",
+          control(current.calls.editReply, "next")
+        );
+        await command.handleButtonPress(current.i);
+      }
+    }
+    assertEqual(
+      seen.size,
+      roster.length,
+      "Every applicant appears across response pages"
+    );
+    const back = interaction(
+      "button",
+      control(current.calls.editReply, "back")
+    );
+    await command.handleButtonPress(back.i);
+    const exportAction = control(back.calls.editReply, "action");
+    const exportReport = interaction("select", exportAction, "export");
+    await command.handleSelectMenu(exportReport.i);
+    const csv =
+      exportReport.calls.editReply.files[0].attachment.toString("utf8");
+    assertEqual(
+      csv.split("\r\n").length,
+      roster.length + 1,
+      "CSV retains every application"
+    );
+    assert(
+      csv.includes("'=Second question") && csv.includes("'=PRIVATE(25,"),
+      "CSV neutralises formulas"
+    );
+    assert(!exportReport.calls.followUp, "CSV delivery never uses a follow-up");
+    const reportAgain = interaction(
+      "select",
+      control(exportReport.calls.editReply, "action"),
+      "responses"
+    );
+    await command.handleSelectMenu(reportAgain.i);
+    assertEqual(
+      reportAgain.calls.editReply.attachments.length,
+      0,
+      "Reopening report removes previous attachment"
+    );
+    const failureManager = await openSelected();
+    const failed = interaction(
+      "select",
+      control(failureManager.calls.editReply, "action"),
+      "export"
+    );
+    failed.i.failEdit = true;
+    failed.i.failFollowUp = 1;
+    await command.handleSelectMenu(failed.i);
+    assertEqual(
+      failed.calls.followUps.length,
+      2,
+      "Failed attachment and continuation produce recovery attempts"
+    );
+    for (const response of failed.calls.followUps) {
+      assertEqual(
+        response.flags,
+        MessageFlags.Ephemeral,
+        "Recovery remains private"
+      );
+      assert(
+        !response.files && !JSON.stringify(response).includes("PRIVATE("),
+        "Recovery never copies attachment or answers"
+      );
+    }
+    const revokedManager = await openSelected();
+    const revoked = interaction(
+      "select",
+      control(revokedManager.calls.editReply, "action"),
+      "responses"
+    );
+    revoked.i.guild.members.fetch = async () => {
+      permitted = false;
+      return {};
+    };
+    const beforeRevoked = rosterReads;
+    await command.handleSelectMenu(revoked.i);
+    permitted = true;
+    assertEqual(
+      rosterReads,
+      beforeRevoked,
+      "Permission loss after defer prevents sensitive lookup"
+    );
+    assertEqual(
+      revoked.calls.followUp.flags,
+      MessageFlags.Ephemeral,
+      "Revocation reported privately"
+    );
+    const reopen = await openSelected();
     const teams = interaction(
       "select",
       control(reopen.calls.editReply, "action"),
@@ -341,13 +520,15 @@ test("private event management browses all events and rejects stale or foreign c
   }
 });
 
-test("closed event withdrawal promotes FIFO reserves; finishing retains history and prevents changes", async () => {
+async function verifyClosedEventLifecycle(capacity: number | null) {
   const event: any = {
     id: "event",
     guildId: "guild",
     state: "CLOSED",
     revision: 0,
-    capacity: 1,
+    capacity,
+    openedAt: new Date(0),
+    terms: "Original terms",
     signupDeadline: new Date(0),
   };
   const rows: any[] = [
@@ -370,18 +551,30 @@ test("closed event withdrawal promotes FIFO reserves; finishing retains history 
       status: "RESERVE",
       queuedAt: new Date(2),
     },
+    {
+      id: "second-confirmed",
+      discordUserId: "second-confirmed",
+      status: "CONFIRMED",
+      queuedAt: new Date(0),
+    },
   ];
   let conflict = false;
   let conflictsRetried = 0;
   const db: any = {
     standaloneEvent: {
-      findFirst: async () => ({ ...event }),
-      updateMany: async () => {
+      findFirst: async ({ where }: any) =>
+        where.id === event.id && where.guildId === event.guildId
+          ? { ...event }
+          : null,
+      updateMany: async ({ where }: any) => {
         if (conflict) {
           conflict = false;
           conflictsRetried++;
           throw Object.assign(new Error("Write conflict"), { code: "P2034" });
         }
+        if (where.id !== event.id || where.revision !== event.revision)
+          return { count: 0 };
+        event.revision++;
         return { count: 1 };
       },
       update: async ({ data }: any) => Object.assign(event, data),
@@ -402,6 +595,7 @@ test("closed event withdrawal promotes FIFO reserves; finishing retains history 
       findMany: async () => [],
     },
     eventSignup: {
+      findFirst: async () => rows.find((r) => r.status === "RESERVE"),
       findUnique: async ({ where }: any) =>
         rows.find(
           (r) => r.discordUserId === where.eventId_discordUserId.discordUserId
@@ -424,9 +618,54 @@ test("closed event withdrawal promotes FIFO reserves; finishing retains history 
         return { count: matching.length };
       },
     },
-    $transaction: async (run: any) => run(db),
+    $transaction: async (run: any) => {
+      const before = { ...event };
+      const beforeRows = rows.map((row) => ({ ...row }));
+      try {
+        return await run(db);
+      } catch (error) {
+        Object.assign(event, before);
+        rows.splice(0, rows.length, ...beforeRows);
+        throw error;
+      }
+    },
   };
   const service = new EventService(db);
+  for (const [run, message] of [
+    [
+      () => service.update("guild", "event", { capacity: 1 }),
+      "below the confirmed count",
+    ],
+    [
+      () => service.update("guild", "event", { terms: "Changed" }),
+      "Terms are frozen",
+    ],
+    [() => service.get("other-guild", "event"), "Event not found"],
+  ] as const) {
+    let rejected = false;
+    try {
+      await run();
+    } catch (error) {
+      rejected = String(error).includes(message);
+    }
+    assert(rejected, message);
+  }
+  assertEqual(
+    event.capacity,
+    capacity,
+    "Rejected capacity edit leaves metadata intact"
+  );
+  assertEqual(
+    event.terms,
+    "Original terms",
+    "Rejected terms edit leaves metadata intact"
+  );
+  await service.reconcile("guild");
+  assertEqual(
+    rows.filter((row) => row.status === "RESERVE").length,
+    2,
+    "Idle reconciliation does not drain the closed queue"
+  );
   for (const expected of [
     { signupId: "other-signup", updatedAt: new Date(100) },
     { signupId: "confirmed", updatedAt: new Date(99) },
@@ -488,7 +727,7 @@ test("closed event withdrawal promotes FIFO reserves; finishing retains history 
     rows[2].roleSyncToken !== promotedVersion && !rows[2].promotionPending,
     "finish replaces in-flight role work and leaves notifications disabled"
   );
-  assertEqual(rows.length, 3, "finishing preserves historical submissions");
+  assertEqual(rows.length, 4, "finishing preserves historical submissions");
   assert(
     rows.every((r) => r.roleSyncPending),
     "finished event queues role cleanup"
@@ -500,7 +739,13 @@ test("closed event withdrawal promotes FIFO reserves; finishing retains history 
     rejected = true;
   }
   assert(rejected, "finished event rejects player changes");
-});
+}
+
+test("closed event withdrawal promotes FIFO reserves; finishing retains history and prevents changes", () =>
+  verifyClosedEventLifecycle(2));
+
+test("unlimited closed event preserves its reserve queue and promotes only one confirmed withdrawal", () =>
+  verifyClosedEventLifecycle(null));
 
 test("event export is channel-visible and neutralises CSV formulas in headers and answers", async () => {
   const oldGet = eventService.get;

@@ -229,6 +229,7 @@ test("registration preparation reduces calls and protects ownership, moderation,
   const originalHook = game.scenarios.onRegistrationChanged;
   const originalLookup = prismaClient.player.byDiscordSnowflake;
   const originalFindFirst = prismaClient.player.findFirst;
+  const originalFindMany = prismaClient.player.findMany;
   const originalFindRaw = prismaClient.player.findRaw;
   const originalCreate = prismaClient.player.create;
   const originalUpdate = prismaClient.player.update;
@@ -395,6 +396,15 @@ test("registration preparation reduces calls and protects ownership, moderation,
           return row.latestIGN === where.latestIGN;
         })
       );
+    (prismaClient as any).player.findMany = async ({ where, take }: any) =>
+      [...rows.values()]
+        .filter(
+          (row) =>
+            row.latestIGN?.toLowerCase() ===
+            where.latestIGN.equals.toLowerCase()
+        )
+        .slice(0, take)
+        .map(copy);
     const findRaw = async ({ filter }: any) => {
       const regex = new RegExp(
         filter.$or[0].primaryMinecraftAccount.$regex,
@@ -886,10 +896,33 @@ test("registration preparation reduces calls and protects ownership, moderation,
       ])
     );
     guild.addMember(new FakeGuildMember("mass"));
+    rows.set(
+      "ambiguous-mass",
+      record("ambiguous-mass", otherUUID, "currentname")
+    );
+    const ambiguous = createChatInputInteraction(organiser.id, {
+      guild,
+      member: organiser,
+      strings: { playerlist: "CURRENTNAME" },
+    });
+    await new MassRegisterCommand().execute(ambiguous);
+    assert(
+      ambiguous.replies.some((reply) =>
+        String(reply.payload).includes("ambiguous player profile")
+      ),
+      "Mixed-case duplicate stored names require organiser review"
+    );
+    assertEqual(game.getPlayers().length, 0, "No arbitrary profile admitted");
+    assertEqual(
+      reverses + forwards + writes + forced,
+      0,
+      "No verification, write or membership lookup for ambiguous names"
+    );
+    rows.delete("ambiguous-mass");
     const mass = createChatInputInteraction(organiser.id, {
       guild,
       member: organiser,
-      strings: { playerlist: "CurrentName" },
+      strings: { playerlist: "currentname" },
     });
     await new MassRegisterCommand().execute(mass);
     assert(
@@ -1312,6 +1345,7 @@ test("registration preparation reduces calls and protects ownership, moderation,
     TeamCommand.instance = priorTeam;
     (prismaClient as any).player.byDiscordSnowflake = originalLookup;
     (prismaClient as any).player.findFirst = originalFindFirst;
+    (prismaClient as any).player.findMany = originalFindMany;
     (prismaClient as any).player.findRaw = originalFindRaw;
     (prismaClient as any).player.create = originalCreate;
     (prismaClient as any).player.update = originalUpdate;

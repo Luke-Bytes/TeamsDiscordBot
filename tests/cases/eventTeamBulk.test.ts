@@ -20,6 +20,7 @@ const event = {
 const row = (id: number, name: string, status = "CONFIRMED") => ({
   id: String(id),
   minecraftUsername: name,
+  minecraftUUID: id.toString(16).padStart(32, "0"),
   discordUserId: String(100000000000000000n + BigInt(id)),
   status,
 });
@@ -164,6 +165,14 @@ function fixture() {
           findUnique: async () => (draft ? { status: draft } : null),
         },
         eventTeam: { findMany: async () => [team, other] },
+        player: {
+          findMany: async () =>
+            next.roster.map((r) => ({
+              discordSnowflake: r.discordUserId,
+              primaryMinecraftAccount: r.minecraftUUID,
+              latestIGN: r.minecraftUsername,
+            })),
+        },
         eventSignup: {
           findMany: async () => next.roster,
           updateMany: async ({ where }: any) => {

@@ -244,11 +244,12 @@ export function eligiblePlayers(
 }
 export function resolveParticipants(
   input: string,
-  roster: EventSignup[],
+  roster: (EventSignup & { identityIssue?: "missing" | "conflict" })[],
   memberships: EventTeamMembership[],
   teamId: string,
   sideId: string,
-  substitute: boolean
+  substitute: boolean,
+  previous: EventGamePlayerSnapshot[] = []
 ) {
   const result: EventGamePlayerSnapshot[] = [],
     seen = new Set<string>();
@@ -256,17 +257,38 @@ export function resolveParticipants(
   for (const token of parseBulkPlayers(input)) {
     const mention = /^<@!?(\d{17,20})>$/.exec(token);
     const id = mention?.[1] ?? (/^\d{17,20}$/.test(token) ? token : null);
-    const matches = roster.filter((r) =>
-      id
-        ? r.discordUserId === id
-        : r.id === token || key(r.minecraftUsername) === key(token)
+    const saved = previous.find(
+      (p) => p.signupId === token || (id !== null && p.discordUserId === id)
     );
+    if (saved) {
+      if (
+        result.some(
+          (p) =>
+            p.signupId === saved.signupId ||
+            p.discordUserId === saved.discordUserId ||
+            p.minecraftUUID.toLowerCase() === saved.minecraftUUID.toLowerCase()
+        )
+      )
+        return fail("Duplicate participant.");
+      seen.add(saved.signupId);
+      result.push(saved);
+      continue;
+    }
+    const exact = roster.filter((r) =>
+      id ? r.discordUserId === id : r.id === token
+    );
+    const matches =
+      exact.length || id
+        ? exact
+        : roster.filter((r) => key(r.minecraftUsername) === key(token));
     if (matches.length !== 1)
       return fail(
         "Unknown or ambiguous participant; use Discord ID or signup ID."
       );
     const row = matches[0],
       membership = memberships.find((m) => m.signupId === row.id);
+    if (row.identityIssue)
+      return fail("Participant linked identity requires organiser review.");
     if (
       row.status !== "CONFIRMED" ||
       membership?.kind === "NON_PLAYING_CAPTAIN"

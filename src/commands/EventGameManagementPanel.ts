@@ -577,6 +577,7 @@ export class EventGameManagementPanel {
 
   async handle(i: Control) {
     const owner = ownerOf(i);
+    let outcomeReady = false;
     try {
       if (
         !owner ||
@@ -647,9 +648,15 @@ export class EventGameManagementPanel {
       const payload = i.isModalSubmit()
         ? await this.submit(i, owner, target)
         : await this.navigate(i, owner, target, route.action, value);
+      outcomeReady =
+        i.isModalSubmit() ||
+        (target.kind === "confirm" && route.action === "confirm");
       await i.editReply(payload);
     } catch (error) {
-      const content = eventRequestMessage(error) + " " + reopen;
+      const content = outcomeReady
+        ? "The action finished, but its response could not be delivered. Changes may already be saved. " +
+          reopen
+        : eventRequestMessage(error) + " " + reopen;
       if (i.deferred || i.replied)
         await i.followUp({ content, flags: MessageFlags.Ephemeral, ...safe });
       else await i.reply({ content, flags: MessageFlags.Ephemeral, ...safe });

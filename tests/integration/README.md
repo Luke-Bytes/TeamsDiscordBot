@@ -13,12 +13,16 @@ explicit opt-in and are not included in the fast or default validation pipeline.
 | `npm run typecheck`                                        | TypeScript checks, including integration tests.                                                    |
 | `npm run build`                                            | Generate the Prisma client and build the bot.                                                      |
 
-The two explicit partitions together execute all regular integration cases,
+A separate targeted selection, `TEAMS_IT_PARTITION=identity-maintenance npm run tests:integration`, runs the real transaction/index probe and the explicitly registered identity-maintenance regressions (raw UUID ownership, overlapping identity writers, correction, repair, and global refresh). It overlaps the core partition and is not a substitute for the complete integration suite. It uses the same isolation, schema, timeout, reporting and cleanup contract.
+
+The two complementary partitions together execute all regular integration cases,
 with the database probe repeated in separate isolated namespaces. Both must
 pass to report complete partitioned coverage. The default command still runs
 the entire suite in one namespace. Partitions are useful when the bounded
 worker time limit cannot accommodate a full run; they cannot be combined with
 the exploratory mode.
+
+For bounded execution sessions, `TEAMS_IT_PARTITION=core TEAMS_IT_BATCH=1/6 npm run tests:integration` selects the first of six balanced contiguous batches of the core registry. Run every index (1 through 6) against the same checkout to cover that partition; `event-teams` supports the same interface. Each batch repeats the transaction/index probe, has a 180-second worker limit, and must independently confirm cleanup. Batches do not run the fixture-dependent query plan diagnostics. Use `TEAMS_IT_PARTITION=query-plans npm run tests:integration` to run the six exact registered fixture cases and the existing diagnostic queries together in a disposable namespace (180-second worker limit), or run unsplit core/full. The targeted diagnostics do not replace complete core coverage. Do not interpret one successful batch as a successful partition.
 
 Install the project's dependencies and generate the Prisma client before running
 the live suite (the normal build generates it). The launcher loads the local
@@ -53,10 +57,32 @@ test output.
   Forced termination of the parent (e.g. SIGKILL or machine failure) or an outage
   during cleanup can leave a namespace behind. The printed name identifies it
   for manual inspection/removal by a database administrator. Later runs never
-  reuse it; do not indiscriminately drop all namespaces.
+  reuse it; do not indiscriminately drop all namespaces. A later successful
+  run does not prove cleanup of a previous namespace. For the previously
+  interrupted `teams_it_b3b3fa98de724f86adbf1f36` run, an authorised
+  administrator must verify its ownership and absence or perform scoped
+  cleanup on the dedicated test cluster; no automated recovery targets that
+  older namespace. The final integration agent's identity-maintenance run
+  `teams_it_1dcd50b10b0547db85d97151` passed all 10 cases and confirmed
+  cleanup. Its subsequent event-teams run `teams_it_1386da79f7284cb88e15d039`
+  was interrupted at the outer execution deadline after 11 individual passes;
+  neither the final suite report nor cleanup was confirmed. An authorised
+  administrator must also verify the latter namespace's absence or perform
+  scoped cleanup. Do not count partial reports as successful partitions.
+- Subsequent complete batched validation on 2026-12-14 passed core cases
+  1-40 and event-team cases 1-13, with a verified drop after each successful
+  run. Core used batches 1/6 through 6/6; event teams used 1/3, 2/3,
+  5/6 and 11/13 through 13/13 (covering each case once in the successful
+  reports). Query-plan and exploratory selections also passed with verified
+  cleanup. An earlier parallel invocation of core 2/6, event-teams 2/3
+  and core 3/6 lost its reports at the tool execution deadline; cleanup for
+  those attempts cannot be confirmed from the available output. The later
+  successful individual reruns do not prove cleanup of those attempts. The
+  separately reported event-teams 3/3 timeout and initial 13/13 assertion
+  failure both confirmed cleanup before their successful smaller reruns.
 - Mongo driver preflight uses bounded selection, connection and socket
-  timeouts. Schema setup and worker execution have 60s and 270s wall-clock
-  limits respectively. The worker disconnects its Prisma clients and clears
+  timeouts. Schema setup has a 60s wall-clock limit; worker execution has a
+  270s limit (180s for batches and the query-plan selection). The worker disconnects its Prisma clients and clears
   the season timers on completion. Raw subprocess diagnostics are suppressed
   to prevent leaking URLs or other sensitive configuration. A zero worker
   exit status alone is not sufficient: the launcher requires the readiness

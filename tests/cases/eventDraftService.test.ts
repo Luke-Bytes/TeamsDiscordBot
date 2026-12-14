@@ -53,6 +53,7 @@ function fixture() {
       eventId,
       discordUserId: String(100 + i),
       minecraftUsername: id,
+      minecraftUUID: (i + 1).toString(16).padStart(32, "0"),
       status: "CONFIRMED",
       answers: { private: "not projected" },
     })),
@@ -161,6 +162,14 @@ function fixture() {
           state.teams.find((t: any) => matches(t, where)),
           data
         ),
+    },
+    player: {
+      findMany: async () =>
+        state.roster.map((r: any) => ({
+          discordSnowflake: r.discordUserId,
+          primaryMinecraftAccount: r.minecraftUUID,
+          latestIGN: r.currentName ?? r.minecraftUsername,
+        })),
     },
     eventSignup: {
       findMany: async ({ where, select: selection }: any) =>

@@ -214,6 +214,15 @@ async function reconcileGameRooms(
     }),
   ]);
   const owned = ownedIds(teams);
+  if (
+    gameRooms(game).some(
+      (room) =>
+        room.channelId && ctx.gameRoomChannelClaims.get(room.channelId) !== 1
+    )
+  )
+    throw new EventRequestError(
+      "Saved game room ownership is ambiguous. Check the match checkpoints before retrying; no rooms were deleted."
+    );
   if (remove) {
     for (const room of gameRooms(game).filter((r) => r.kind === "voice")) {
       const channel = await fetchRoom(guild, room);
@@ -486,7 +495,8 @@ async function reconcileGameRooms(
           room,
           (next, expected) =>
             checkpoint(service, guild, game, actor, next, expected),
-          () => service.get(guild.id, game.eventId, game.number)
+          () => service.get(guild.id, game.eventId, game.number),
+          db
         );
         rosterSynced++;
       } catch (error) {

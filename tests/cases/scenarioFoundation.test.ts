@@ -371,6 +371,77 @@ test("Scenario stage manual starts, concurrency and prerequisites share one idem
   sc.reset();
 });
 
+test("A rejected obsolete stage cannot block or alter its same-match replacement", async () => {
+  const { game } = fakeCoordinator();
+  const previous = TeamCommand.instance;
+  TeamCommand.instance = undefined;
+  let runs = 0;
+  let release!: () => void;
+  let entered!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const started = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const sc = new ScenarioCoordinator(
+    game,
+    new ScenarioRegistry([
+      definition({
+        triggers: [
+          {
+            id: "elect",
+            type: "before_game_start",
+            offsetMinutes: 15,
+            manual: true,
+          },
+        ],
+        implementation: {
+          activateTrigger: async () => {
+            if (++runs === 1) {
+              entered();
+              await gate;
+              throw new Error("obsolete hook");
+            }
+          },
+        },
+      }),
+    ])
+  );
+  let old: Promise<unknown> | undefined;
+  try {
+    sc.configure("fixture");
+    game.announced = true;
+    sc.confirmAnnouncement();
+    old = sc.activateTrigger("elect").catch((error) => error);
+    await started;
+    await sc.cancel();
+    game.announced = false;
+    sc.configure("fixture");
+    game.announced = true;
+    sc.confirmAnnouncement();
+    await sc.activateTrigger("elect");
+    assertEqual(runs, 2, "replacement has independent stage admission");
+    release();
+    await old;
+    assertEqual(
+      sc.phase,
+      "collecting",
+      "obsolete failure cannot pause replacement"
+    );
+    assertEqual(
+      sc.snapshot()!.triggers![0].status,
+      "active",
+      "replacement activation preserved"
+    );
+  } finally {
+    release();
+    await old;
+    sc.reset();
+    TeamCommand.instance = previous;
+  }
+});
+
 // Exercise the coordinator's real scheduled callbacks without wall-clock sleeps.
 // Scheduler's own timer implementation is covered by its separate tests.
 async function withScenarioClock(
@@ -419,6 +490,73 @@ async function withScenarioClock(
     }
   }
 }
+
+test("Manual scenario activation rechecks organiser role after roster admission", async () => {
+  const game = GameInstance.getInstance();
+  game.reset();
+  const original = game.scenarios;
+  const priorTeam = TeamCommand.instance;
+  const registry = new ScenarioRegistry([
+    definition({
+      triggers: [{ id: "lock", type: "manual", manual: true }],
+      implementation: {
+        activateTrigger: () => {
+          runs++;
+        },
+      },
+    }),
+  ]);
+  let runs = 0;
+  const sc = new ScenarioCoordinator(game, registry);
+  (game as any).scenarios = sc;
+  try {
+    sc.configure("fixture");
+    game.beginConfirmedAnnouncement();
+    const command = new TeamCommand();
+    const guild = new FakeGuild();
+    const organiser = guild.addMember(new FakeGuildMember("1004"));
+    const role = ConfigManager.getConfig().roles.organiserRole;
+    await organiser.roles.add(role);
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const admitted = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const blocker = command.runRosterOperation(async () => {
+      entered();
+      await gate;
+    });
+    await admitted;
+    const pending = sc.startNextManualTrigger(
+      "lock",
+      guild as any,
+      organiser.id
+    );
+    await organiser.roles.remove(role);
+    release();
+    await blocker;
+    let denied = false;
+    try {
+      await pending;
+    } catch (error) {
+      denied = String(error).includes("permission");
+    }
+    assert(
+      denied && runs === 0,
+      "Revoked organiser cannot activate queued stage"
+    );
+    await organiser.roles.add(role);
+    await sc.startNextManualTrigger("lock", guild as any, organiser.id);
+    assertEqual(runs, 1, "Stage remains available for authorised retry");
+  } finally {
+    game.reset();
+    (game as any).scenarios = original;
+    TeamCommand.instance = priorTeam;
+  }
+});
 
 test("Scenario timers honour T-15 rescheduling and cancellation without replay", async () => {
   const { game, newMatch } = fakeCoordinator();
@@ -602,6 +740,52 @@ test("Old scheduled callback cannot run in a later match", async () => {
   });
 });
 
+test("A cancelled scenario timer cannot activate a same-match replacement", async () => {
+  const { game } = fakeCoordinator();
+  let executions = 0;
+  const sc = new ScenarioCoordinator(
+    game,
+    new ScenarioRegistry([
+      definition({
+        triggers: [
+          {
+            id: "close",
+            type: "before_game_start",
+            offsetMinutes: 15,
+            manual: true,
+          },
+        ],
+        implementation: {
+          activateTrigger: () => {
+            executions++;
+          },
+        },
+      }),
+    ])
+  );
+  await withScenarioClock(sc, async ({ tasks, advanceTo }) => {
+    sc.configure("fixture");
+    game.announced = true;
+    sc.confirmAnnouncement();
+    game.startTime = new Date(Date.now() + 15 * 60_000 + 80);
+    sc.syncTriggerSchedule();
+    const taskId = `scenario:${game.getLifecycleToken()}:close`;
+    const stale = tasks.get(taskId)!;
+    await sc.cancel();
+    game.announced = false;
+    sc.configure("fixture");
+    game.announced = true;
+    sc.confirmAnnouncement();
+    sc.syncTriggerSchedule();
+    const current = tasks.get(taskId)!;
+    advanceTo(stale.at);
+    await stale.callback();
+    assertEqual(executions, 0, "old same-token timer ignored");
+    await current.callback();
+    assertEqual(executions, 1, "replacement timer remains functional");
+  });
+});
+
 test("Scenario recovery retains trigger state but pauses all scheduled and private actions", async () => {
   const { game, newMatch } = fakeCoordinator();
   const registry = new ScenarioRegistry([
@@ -640,6 +824,100 @@ test("Scenario recovery retains trigger state but pauses all scheduled and priva
   await sc.cancel();
   await recovered.cancel();
 });
+
+for (const scenario of plannedScenarios.filter((entry) => entry.enabled)) {
+  test(
+    "Scenario acceptance: " +
+      scenario.id +
+      " rejects stale controls across cancellation and recovery",
+    async () => {
+      const { game, newMatch } = fakeCoordinator();
+      const sc = new ScenarioCoordinator(game, scenarioRegistry);
+      Object.assign(game, {
+        scenarios: sc,
+        hasFinalizedPlayableTeams: () => true,
+      });
+      const reject = (operation: () => unknown, label: string) => {
+        let denied = false;
+        try {
+          operation();
+        } catch {
+          denied = true;
+        }
+        assert(denied, scenario.id + ": " + label);
+      };
+      try {
+        sc.configure(scenario.id);
+        newMatch();
+        game.announced = true;
+        sc.confirmAnnouncement();
+        const token = sc.openAction({
+          id: "acceptance",
+          kind: "fixture",
+          ownerId: "1001",
+          role: "participant",
+          deadline: new Date(Date.now() + 60_000).toISOString(),
+          allowUpdates: false,
+        });
+        reject(
+          () => sc.submitAction(token, "1002", "value"),
+          "foreign actor denied"
+        );
+        const snapshot = sc.snapshot()!;
+        validateScenarioState(snapshot, scenarioRegistry);
+        const recovered = new ScenarioCoordinator(game, scenarioRegistry);
+        Object.assign(game, { scenarios: recovered });
+        recovered.restore(snapshot, game.getLifecycleToken());
+        assertEqual(
+          recovered.phase,
+          "needs_review",
+          "recovery review required"
+        );
+        assertEqual(
+          recovered.snapshot()!.actions.length,
+          0,
+          "old private actions invalidated"
+        );
+        assert(!!recovered.startBlock(), "unfinished scenario blocks start");
+        reject(
+          () => recovered.submitAction(token, "1001", "value"),
+          "pre-restart action denied"
+        );
+        await recovered.cancel();
+        await recovered.cancel();
+        assertEqual(recovered.selectedId, null, "cancel idempotent");
+        reject(
+          () => recovered.submitAction(token, "1001", "value"),
+          "cancelled action denied"
+        );
+        newMatch();
+        reject(
+          () => recovered.restore(snapshot, game.getLifecycleToken()),
+          "foreign match snapshot denied"
+        );
+        game.announced = false;
+        recovered.configure(scenario.id);
+        game.announced = true;
+        recovered.confirmAnnouncement();
+        recovered.openAction({
+          id: "acceptance",
+          kind: "fixture",
+          ownerId: "1001",
+          role: "participant",
+          deadline: new Date(Date.now() + 60_000).toISOString(),
+          allowUpdates: false,
+        });
+        reject(
+          () => recovered.submitAction(token, "1001", "value"),
+          "old action cannot adopt replacement match"
+        );
+        await recovered.cancel();
+      } finally {
+        await sc.cancel();
+      }
+    }
+  );
+}
 
 test("Scenario catalogue includes eight planned IDs and advertises only implemented, enabled scenarios", () => {
   assertEqual(plannedScenarios.length, 8, "eight planned scenarios");
@@ -1128,7 +1406,56 @@ test("Captain-election result safely assigns confirmed captains through the shar
       guild.addMember(new FakeGuildMember(id));
     game.scenarios.markReady({ result: "voted" });
     const command = new TeamCommand();
-    await command.confirmScenarioCaptains(guild as any, "1001", "1002");
+    const organiser = guild.addMember(new FakeGuildMember("1004"));
+    const role = ConfigManager.getConfig().roles.organiserRole;
+    await organiser.roles.add(role);
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const admitted = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const blocked = command.runRosterOperation(async () => {
+      entered();
+      await gate;
+    });
+    await admitted;
+    const pending = command.confirmScenarioCaptains(
+      guild as any,
+      "1001",
+      "1002",
+      game.scenarios.controlRevision,
+      organiser.id
+    );
+    await organiser.roles.remove(role);
+    release();
+    await blocked;
+    let denied = false;
+    try {
+      await pending;
+    } catch (error) {
+      denied = String(error).includes("permission");
+    }
+    assert(denied, "Role loss while queued denies election approval");
+    assert(
+      !game.getCaptainOfTeam("RED") && !game.getCaptainOfTeam("BLUE"),
+      "No captains assigned after permission loss"
+    );
+    assertEqual(
+      game.scenarios.phase,
+      "ready",
+      "Reviewed result remains available"
+    );
+    await organiser.roles.add(role);
+    await command.confirmScenarioCaptains(
+      guild as any,
+      "1001",
+      "1002",
+      game.scenarios.controlRevision,
+      organiser.id
+    );
     assertEqual(
       game.scenarios.phase,
       "completed",

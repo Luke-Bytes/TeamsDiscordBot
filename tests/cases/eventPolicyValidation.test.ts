@@ -134,7 +134,10 @@ test("unlimited closed events keep reserves until a confirmed withdrawal or reop
 });
 
 import {
+  EventAnswers,
+  EventInput,
   EventQuestion,
+  EventService,
   validateEventAnswers,
   validateEventQuestions,
 } from "../../src/logic/EventService";
@@ -241,6 +244,78 @@ test("event answers require known fields and configured options", () => {
       validateEventAnswers(questions, { text: "x".repeat(1001), single: "EU" }),
     "text limit enforced"
   );
+});
+
+test("event metadata rejects invalid values before creating any record", async () => {
+  const writes: EventInput[] = [];
+  const service = new EventService({
+    standaloneEvent: {
+      create: async ({ data }: { data: EventInput }) => {
+        writes.push(data);
+        return data;
+      },
+    },
+  } as any);
+  const input = { title: "Event", description: "Description", terms: "Terms" };
+  for (const capacity of [1, null, 0])
+    await service.create("guild", "organiser", { ...input, capacity });
+  assertEqual(writes.length, 3, "Valid metadata creates records");
+  assertEqual(writes[0].capacity, 1, "Positive capacity preserved");
+  assertEqual(writes[1].capacity, null, "Unlimited capacity preserved");
+  assertEqual(writes[2].capacity, null, "Legacy zero normalised");
+  for (const patch of [
+    { capacity: -1 },
+    { capacity: 1.5 },
+    { title: " " },
+    { description: "x".repeat(4001) },
+    { terms: "x".repeat(12001) },
+    { startsAt: new Date(NaN) },
+    { signupDeadline: new Date(NaN) },
+  ]) {
+    let rejected = false;
+    try {
+      await service.create("guild", "organiser", { ...input, ...patch });
+    } catch {
+      rejected = true;
+    }
+    assert(rejected, `Invalid metadata rejected: ${Object.keys(patch)[0]}`);
+  }
+  assertEqual(writes.length, 3, "Invalid metadata never reaches persistence");
+});
+
+test("event form rejects malformed question definitions and answer shapes", () => {
+  const choice = questions[1];
+  for (const patch of [
+    { label: " " },
+    { label: "x".repeat(201) },
+    { type: "UNKNOWN" },
+    { options: [" "] },
+    { options: ["x".repeat(101)] },
+  ])
+    rejects(
+      () => validateEventQuestions([{ ...choice, ...patch } as EventQuestion]),
+      "Malformed question rejected"
+    );
+  for (const question of [
+    { ...questions[0], type: "SHORT_TEXT" as const },
+    questions[0],
+    questions[1],
+    questions[2],
+  ]) {
+    for (const value of [null, 0, {}, ["unknown", "unknown"]])
+      rejects(
+        () =>
+          validateEventAnswers([question], {
+            [question.id]: value,
+          } as unknown as EventAnswers),
+        `Malformed ${question.type} answer rejected`
+      );
+  }
+  rejects(
+    () => validateEventAnswers([questions[2]], { multi: "Captain" }),
+    "Multi-choice requires an array"
+  );
+  validateEventAnswers([questions[2]], { multi: [] });
 });
 
 test("event CSV quotes arbitrary text and neutralises spreadsheet formula prefixes", () => {

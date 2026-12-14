@@ -373,9 +373,12 @@ export class VcInteractionPanel {
         autoLockMinutes: autoLock,
         private: target.private,
       });
-      if (!result.ok && result.reason === "missing_category") {
+      if (!result.ok && result.reason !== "exists") {
         await interaction.editReply({
-          content: "Temporary voice channels are not configured yet.",
+          content:
+            result.reason === "missing_category"
+              ? "Temporary voice channels are not configured yet."
+              : "Your room creation could not be verified. Contact an organiser to review it before creating another room.",
           embeds: [],
           components: [],
         });

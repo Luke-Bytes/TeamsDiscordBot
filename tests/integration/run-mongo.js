@@ -9,6 +9,7 @@ const {
   isExactTarget,
   isolatedUrl,
   integrationSuite,
+  integrationBatch,
 } = require("./mongoTarget");
 require("dotenv").config({ quiet: true });
 
@@ -187,7 +188,10 @@ async function main() {
         ],
         env,
         // The complete-community ranking fixture adds a larger multi-season dataset.
-        270000,
+        // Leave time for the parent to verify cleanup in bounded tool sessions.
+        integrationBatch(process.env) || suite === "query-plans"
+          ? 180000
+          : 270000,
         true
       );
     }

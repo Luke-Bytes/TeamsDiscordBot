@@ -70,6 +70,7 @@ export const APPROVED: readonly ApprovedSource[] = [
       "How do I leave a game? `/unregister`",
       "Who is signed up, and what team am I on? `/registered` and `/team list`",
       "How do I volunteer to captain? `/captainnominate`",
+      "How do I prepare a captain's team plan? `/plan make`",
       "How do captains ban classes? `/class ban` and `/class bans`",
       "How do I vote for MVP? `/mvp vote`",
       "Can a captain forfeit? `/forfeit`",
@@ -86,6 +87,7 @@ export const APPROVED: readonly ApprovedSource[] = [
       "How do I apply for a tournament or standalone event? `/sign up`",
       "Am I confirmed or on the reserve list for an event?",
       "How do I view, edit or withdraw my event sign-up?",
+      "How do I register for an individual event match using reactions?",
       "How do I see someone's profile? `/profile`",
       "How do I create or edit my player profile? `/profilecreate`",
       "What titles can I earn or show? `/titles`",
@@ -222,13 +224,18 @@ export const APPROVED: readonly ApprovedSource[] = [
       "Draft questions: `/event question`",
       "Event opening and validation",
       "Event navigation and privacy",
+      "Manage standalone event matches: `/event-game manage`",
+      "Event-match recovery and uncertain delivery",
       "Capacity, deadlines and reserves",
       "Closing, reopening and finishing events",
       "Event role sync and delivery failures",
+      "Private player review: `/modcheck`",
       "Punishments: `/punish add` and `/punish remove`",
       "Reading punishment status: `/punished`",
       "Player titles: `/title`",
       "Minecraft account corrections: `/username update`",
+      "Running a tier list: `/tierlist`",
+      "Tier-list stalls and review limits",
     ],
   },
   {
@@ -692,6 +699,10 @@ export function retrieveApprovedKnowledge(
       question
     );
   const organiserTopic =
+    (/\bevents?\b/i.test(question) &&
+      /\b(?:close|closing|reopen|finish|promote|capacity|deadline)\b/i.test(
+        question
+      )) ||
     /\b(?:organis(?:er|ers|e|ing|ation)|admin|announce|recover|shutdown|diagnos(?:e|is|tics)|punish(?:ment|ments)?|rollover|draft|captain|moderation|pending|announcements?)\b|\/(?:announce|punish|event|recover-game|game diagnostics)/i.test(
       question
     );
@@ -763,6 +774,14 @@ export function retrieveApprovedKnowledge(
         ].includes(chunk.heading)
       )
         score += 35;
+      if (
+        /\bevents?\b/i.test(question) &&
+        /\b(?:close|closing|reopen|reopening|finish|finishing)\b/i.test(
+          question
+        ) &&
+        chunk.heading === "Closing, reopening and finishing events"
+      )
+        score += 25;
       // Generic end-to-end questions should lead with the complete approved
       // workflow, not unrelated fragments mentioning "game" or "start".
       if (

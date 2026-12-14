@@ -114,6 +114,7 @@ export type TierListState = {
   noCommunityInput?: boolean;
   placementReviewsByPlayerId: Record<string, TierListPlacementReview>;
   activePlacementReview?: TierListPlacementReview;
+  progressionMessageId?: string;
   autoAdvanceTimer?: NodeJS.Timeout;
 };
 

@@ -3,12 +3,14 @@ import { assert } from "../framework/assert";
 import {
   createChatInputInteraction,
   createButtonInteraction,
+  createControlInteraction,
   FakeGuild,
   FakeGuildMember,
 } from "../framework/mocks";
 import { ConfigManager } from "../../src/ConfigManager";
 import { CurrentGameManager } from "../../src/logic/CurrentGameManager";
 import RegisterCommand from "../../src/commands/RegisterCommand";
+import RegisteredCommand from "../../src/commands/RegisteredCommand";
 import CaptainCommand from "../../src/commands/CaptainCommand";
 import TeamCommand from "../../src/commands/TeamCommand";
 import GameCommand from "../../src/commands/GameCommand";
@@ -31,7 +33,7 @@ function makeRoleManagerLike(obj: any) {
   } catch {} // eslint-disable-line no-empty
 }
 
-test("E2E happy path: announce -> register -> nominate -> set captains -> random teams -> start -> class bans -> end -> MVP -> winner -> shutdown", () =>
+test("Friendly War journey: registration, captains, teams, panel start, class bans, end, MVP, winner, panel finalisation and stale controls", () =>
   withImmediateTimers(async () => {
     const config = ConfigManager.getConfig();
     const organiserRole = config.roles.organiserRole || "organiser";
@@ -123,6 +125,7 @@ test("E2E happy path: announce -> register -> nominate -> set captains -> random
       // Fake gameFeed channel to absorb sends
       (Channels as any).gameFeed = {
         id: config.channels.gameFeed,
+        guild,
         send: async (_: any) => {},
       } as any;
 
@@ -311,14 +314,59 @@ test("E2E happy path: announce -> register -> nominate -> set captains -> random
         "All ten players are assigned"
       );
 
-      // Step 6: Organiser starts game
-      const gameCmd = new GameCommand();
-      const start = createChatInputInteraction(organiser.id, {
+      // Follow the registered command into the real private panel, then start
+      // using its emitted control rather than a synthetic slash mutation.
+      const registered = new RegisteredCommand();
+      const status = createChatInputInteraction(organiser.id, {
         guild,
-        member: organiser as any,
-        subcommand: "start",
+        member: organiser,
+        channelId: config.channels.gameFeed,
       });
-      await gameCmd.execute(start);
+      await registered.execute(status);
+      const findButton = (payload: any, label: string): string => {
+        assert(payload.components.length <= 5, "Discord action row limit");
+        const controls = payload.components.flatMap((row: any) => {
+          const data = row.toJSON();
+          assert(data.components.length <= 5, "Discord component limit");
+          return data.components;
+        });
+        const button = controls.find((c: any) => c.label === label);
+        assert(button?.custom_id, `Expected ${label} control`);
+        assert(button.custom_id.length <= 100, "Discord custom ID limit");
+        return button.custom_id;
+      };
+      const panelId = findButton(
+        status.replies[0].payload,
+        "Game Status & Actions"
+      );
+      const control = (id: string) =>
+        createControlInteraction("button", id, organiser.id, {
+          guild,
+          member: organiser,
+          channelId: config.channels.gameFeed,
+        });
+      const openPanel = async () => {
+        const i = control(panelId);
+        await registered.handleButtonPress(i);
+        return i.replies.at(-1)?.payload;
+      };
+      const gameCmd = new GameCommand();
+      const ready = await openPanel();
+      assert(
+        ready.embeds[0].toJSON().title.includes("Teams ready"),
+        "Panel sees slash-generated teams"
+      );
+      const startId = findButton(ready, "Start Game");
+      await gameCmd.handleButtonPress(control(startId));
+      assert(
+        game.getGameStartStatus() === "started",
+        "Panel starts the authoritative game"
+      );
+      const running = await openPanel();
+      assert(
+        running.embeds[0].toJSON().title.includes("Game in progress"),
+        "Panel refresh reflects start"
+      );
 
       // Captains and team roles are assigned by CaptainCommand already
       const blueCaptain = game.getCaptainOfTeam("BLUE")!;
@@ -406,6 +454,14 @@ test("E2E happy path: announce -> register -> nominate -> set captains -> random
         subcommand: "vote",
       });
       await mvpCmd.execute(mvp2);
+      assert(
+        game.hasVotedMvp(blueCaptain.discordSnowflake),
+        "Blue MVP vote recorded"
+      );
+      assert(
+        game.hasVotedMvp(redCaptain.discordSnowflake),
+        "Red MVP vote recorded"
+      );
 
       // Step 10: Organiser sets winner BLUE
       const winnerCmd = new WinnerCommand();
@@ -418,6 +474,9 @@ test("E2E happy path: announce -> register -> nominate -> set captains -> random
       await winnerCmd.execute(win);
       await winnerCmd.handleButtonPress({
         customId: "winner_confirm_yes",
+        guild,
+        guildId: guild.id,
+        channelId: win.channelId,
         message: { id: "msg-1" },
         user: { id: organiser.id },
         update: async (_payload: any) => {},
@@ -429,15 +488,50 @@ test("E2E happy path: announce -> register -> nominate -> set captains -> random
       process.exit = ((code?: number) => {
         console.log("Intercepted exit", code);
       }) as any;
-      (prismaClient as any).game.saveGameFromInstance = async () => {};
-      (prismaClient as any).game.updateMany = async () => ({ count: 1 });
+      let saves = 0;
+      let cleanupCheckpoints = 0;
+      (prismaClient as any).game.saveGameFromInstance = async (
+        saved: typeof game
+      ) => {
+        assert(
+          saved.gameWinner === "BLUE",
+          "Persistence sees confirmed winner"
+        );
+        assert(
+          saved.getPlayers().length === 10,
+          "Persistence sees complete roster"
+        );
+        saves++;
+      };
+      (prismaClient as any).game.updateMany = async () => {
+        cleanupCheckpoints++;
+        return { count: 1 };
+      };
       SeasonService.afterGameSaved = async () => {};
-      const shut = createChatInputInteraction(organiser.id, {
-        guild,
-        member: organiser as any,
-        subcommand: "shutdown",
-      });
-      await gameCmd.execute(shut);
+      const review = control(
+        findButton(await openPanel(), "Review Finalisation")
+      );
+      await gameCmd.handleButtonPress(review);
+      assert(saves === 0, "Opening finalisation does not persist");
+      const confirm = findButton(
+        review.replies.at(-1)?.payload,
+        "Confirm Save & Cleanup"
+      );
+      await gameCmd.handleButtonPress(control(confirm));
+      assert(
+        saves === 1 && cleanupCheckpoints === 1,
+        "Result saved and cleanup checkpointed once"
+      );
+      assert(!game.announced, "Successful cleanup retires the match");
+      game.announced = true; // Representative replacement announcement boundary.
+      const stale = await openPanel();
+      assert(
+        stale.content.includes("no longer active"),
+        "Previous panel cannot adopt replacement"
+      );
+      await gameCmd.handleButtonPress(control(confirm));
+      assert(saves === 1, "Replayed confirmation cannot persist replacement");
+      game.reset();
     } finally {
       process.exit = origExit;
       (DiscordUtil as any).sendMessage = origSend;

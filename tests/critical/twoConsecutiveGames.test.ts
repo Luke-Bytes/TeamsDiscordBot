@@ -540,6 +540,9 @@ async function runOneGame(params: {
   await winnerCmd.execute(winnerInteraction);
   await winnerCmd.handleButtonPress({
     customId: "winner_confirm_yes",
+    guild,
+    guildId: guild.id,
+    channelId: winnerInteraction.channelId,
     message: { id: "msg-1" },
     user: { id: organiser.id },
     update: async (_payload: any) => {},

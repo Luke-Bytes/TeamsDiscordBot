@@ -6,6 +6,7 @@ import {
   persistCompletedMatch,
 } from "../../src/database/MatchPersistence";
 import { PlayerInstance } from "../../src/database/PlayerInstance";
+import { Elo } from "../../src/logic/Elo";
 import { ScenarioCoordinator } from "../../src/logic/scenarios/ScenarioCoordinator";
 import { ScenarioRegistry } from "../../src/logic/scenarios/ScenarioRegistry";
 import { test } from "../framework/test";
@@ -254,6 +255,11 @@ test("match persistence rolls back every injected critical write and preserves i
 test("repeated and concurrent same-match saves commit participation, Elo and streaks once", async () => {
   const { game, red } = gameFixture();
   const fake = fakeStore();
+  const expectedElo = new Elo().calculateNewElo(red, 3);
+  assert(
+    expectedElo > new Elo().calculateNewElo(red, 2),
+    "Third win earns a bonus"
+  );
   const [first, second] = await Promise.all([
     persistCompletedMatch(game, fake.store),
     persistCompletedMatch(game, fake.store),
@@ -274,6 +280,10 @@ test("repeated and concurrent same-match saves commit participation, Elo and str
     "Statistics must be incremented once"
   );
   assert(state.stats["red-1"].winStreak === 3, "Streak must increment once");
+  assert(
+    state.stats["red-1"].elo === expectedElo,
+    "Stored rating includes bonus for this win, not the pre-match streak"
+  );
   assert(
     red.winStreak === 2 && red.elo === 1000,
     "In-memory state is not advanced by commit"
@@ -483,5 +493,14 @@ test("unrated game records statistics but does not create Elo history", async ()
   await persistCompletedMatch(game, fake.store);
   assert(fake.state().participations.length === 2, "Participation saved");
   assert(fake.state().histories.length === 0, "No unrated Elo history");
-  assert(fake.state().stats["red-1"].elo === 1000, "Unrated Elo unchanged");
+  assert(
+    fake.state().stats["red-1"].elo === 1000 &&
+      fake.state().stats["blue-1"].elo === 1000,
+    "Both teams' unrated Elo unchanged"
+  );
+  assert(
+    fake.state().stats["red-1"].wins === 3 &&
+      fake.state().stats["blue-1"].losses === 2,
+    "Unrated match still increments results"
+  );
 });

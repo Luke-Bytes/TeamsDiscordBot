@@ -11,7 +11,11 @@ import {
 import { GameInstance } from "../../src/database/GameInstance";
 import { SeasonService } from "../../src/database/SeasonService";
 import { inspectQueryPlans } from "./mongoPlans";
-import { integrationSuite } from "./mongoTarget";
+import {
+  integrationSuite,
+  integrationBatch,
+  integrationBatchRange,
+} from "./mongoTarget";
 
 // Connectivity and transaction support must be established before any fixture tests.
 async function databaseProbe() {
@@ -189,18 +193,45 @@ import "./mongoRepairedMatch.test";
 import { registerExploratoryTests } from "./mongoExploratory";
 
 const suite = integrationSuite(process.env);
+const batch = integrationBatch(process.env);
 if (suite === "exploratory") {
   cases.length = 0;
   registerExploratoryTests();
+} else if (suite === "query-plans") {
+  // Recreate the existing explain fixtures in one isolated namespace without
+  // having to finish the entire core registry within a single worker deadline.
+  const fixtureNames = new Set([
+    "registration commands normal and mass overlap punished players and organiser nickname",
+    "match ranked consecutive games duplicate completion and historical recap",
+    "Navi personal season win-rate rank complete population ties and exact scope",
+    "leaderboards ranked relaxed tie breaks and pagination",
+    "Navi complete rankings use real multi-season participation exact ties and bounded grouped queries",
+    "event capacity mutation retries real competing transaction",
+  ]);
+  const selected = cases.filter((entry) => fixtureNames.has(entry.name));
+  check(
+    selected.length === fixtureNames.size &&
+      new Set(selected.map((entry) => entry.name)).size === fixtureNames.size,
+    "Missing or duplicate query plan fixture tests"
+  );
+  cases.splice(0, cases.length, ...selected);
 } else if (suite !== "full") {
-  const selected = cases.filter(
-    (entry) => !!entry.eventTeam === (suite === "event-teams")
+  const selected = cases.filter((entry) =>
+    suite === "identity-maintenance"
+      ? entry.identityMaintenance === true
+      : !!entry.eventTeam === (suite === "event-teams")
   );
   check(
     selected.length > 0 && selected.length < cases.length,
-    "Integration partitions must be nonempty and complementary"
+    "Integration selection must be a nonempty subset"
   );
-  cases.splice(0, cases.length, ...selected);
+  if (batch) {
+    const { start, end } = integrationBatchRange(selected.length, batch);
+    cases.splice(0, cases.length, ...selected.slice(start, end));
+    console.log(
+      `IT INFO batch ${batch.index}/${batch.count} selected ${start + 1}-${end} of ${selected.length}`
+    );
+  } else cases.splice(0, cases.length, ...selected);
 }
 
 cases.unshift({
@@ -240,7 +271,11 @@ async function main() {
         break;
       }
     }
-    if (passed === cases.length && (suite === "full" || suite === "core"))
+    if (
+      passed === cases.length &&
+      !batch &&
+      (suite === "full" || suite === "core" || suite === "query-plans")
+    )
       await inspectQueryPlans();
     check(
       networkViolations() === 0,

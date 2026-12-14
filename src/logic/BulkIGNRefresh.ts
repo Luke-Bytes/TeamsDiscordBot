@@ -1,48 +1,56 @@
-import { createHash } from "node:crypto";
 import { MojangAPI } from "../api/MojangAPI";
 import { RegistrationIdentity } from "../database/RegistrationIdentity";
 import {
+  activeIdentitySignups,
   assertIdentityMaintenanceReady,
   inspectVerifiedIdentity,
   persistVerifiedIdentity,
   type LinkedIdentity,
 } from "./EventIdentityRefresh";
+import {
+  maintenanceIssue,
+  maintenanceLookup,
+  pacedMaintenanceLookup,
+  type MaintenanceIssue,
+} from "./IdentityMaintenanceEvidence";
+import { identityDatabaseFingerprint } from "./IdentityMaintenanceOptions";
 import { eventTransaction, type EventDatabase } from "./EventTransaction";
 
 export function bulkIGNRefreshOptions(args: string[], databaseUrl: string) {
-  const url = new URL(databaseUrl);
-  if (
-    !["mongodb:", "mongodb+srv:"].includes(url.protocol) ||
-    url.pathname.length < 2
-  )
-    throw new Error("Explicit MongoDB database required.");
-  const database = createHash("sha256")
-    .update(JSON.stringify([url.protocol, url.host, url.pathname]))
-    .digest("hex");
+  const database = identityDatabaseFingerprint(databaseUrl);
   if (args.length === 1 && args[0] === "--identify-database")
     return { database, identify: true, apply: false };
-  if (!args.length) return { database, identify: false, apply: false };
-  if (
-    args.length !== 4 ||
-    args[0] !== "--apply" ||
-    args[1] !== "--maintenance-confirmed" ||
-    args[2] !== "--database" ||
-    args[3] !== database
-  )
+  const flags = new Set<string>();
+  let target: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--database") {
+      if (target !== undefined || args[++i] !== database)
+        throw new Error("Incorrect or duplicate database fingerprint.");
+      target = args[i];
+    } else if (["--apply", "--maintenance-confirmed"].includes(arg)) {
+      if (flags.has(arg)) throw new Error("Duplicate option.");
+      flags.add(arg);
+    } else throw new Error("Unknown option.");
+  }
+  const apply = flags.has("--apply");
+  if (apply !== flags.has("--maintenance-confirmed") || (apply && !target))
     throw new Error(
       "Apply requires the exact configured database fingerprint and maintenance confirmation."
     );
-  return { database, identify: false, apply: true };
+  return { database, identify: false, apply };
 }
 
 type Outcome =
   | "unlinked"
+  | "incomplete-identity"
   | "invalid-identity"
   | "provider-unavailable"
+  | "ambiguous-verified-name"
+  | MaintenanceIssue
   | "unchanged"
   | "proposed"
   | "updated"
-  | "review-required"
   | "unconfirmed";
 
 type Result = {
@@ -55,94 +63,93 @@ type Result = {
   affectedEvents?: string[];
 };
 
-const pause = () => new Promise<void>((resolve) => setTimeout(resolve, 500));
+type Observation = {
+  result: Result;
+  expected?: LinkedIdentity;
+};
 
 /** Global routine refresh, not an account recovery or transfer tool.
- * Apply requires external writer exclusion; each fresh observation is persisted
- * independently. Preview uses the same validation without a transaction/write.
+ * Read all verified names before writing so conflicting observations cannot
+ * be resolved in favour of whichever player happened to sort first.
+ * Apply requires exclusive writers and re-verifies each proposed change.
  */
 export async function bulkRefreshIGNs(
   db: EventDatabase,
   apply: boolean,
   report: (result: Result) => void,
-  lookup = (uuid: string) => MojangAPI.uuidToUsername(uuid, true),
-  pace = pause
+  lookup = maintenanceLookup,
+  pace?: (available: boolean) => Promise<void>
 ) {
   const counts: Record<Outcome, number> = {
     unlinked: 0,
+    "incomplete-identity": 0,
     "invalid-identity": 0,
     "provider-unavailable": 0,
+    "ambiguous-verified-name": 0,
+    "ownership-conflict": 0,
+    "event-uuid-conflict": 0,
+    "recovery-blocked": 0,
+    "stale-evidence": 0,
+    "invalid-history": 0,
     unchanged: 0,
     proposed: 0,
     updated: 0,
-    "review-required": 0,
     unconfirmed: 0,
   };
-  let checked = 0;
   let playerWrites = 0;
   let signupWrites = 0;
   let afterId: string | undefined;
+  const observations: Observation[] = [];
+  const names = new Map<string, Observation[]>();
 
-  async function refresh(player: LinkedIdentity): Promise<Result> {
+  async function inspect(player: LinkedIdentity): Promise<Observation> {
     const base = { playerId: player.id };
     const uuid = player.primaryMinecraftAccount;
     if (
       !Array.isArray(player.minecraftAccounts) ||
       player.minecraftAccounts.some((entry) => typeof entry !== "string")
     )
-      return { ...base, outcome: "invalid-identity" };
-    if (!uuid && !player.latestIGN && !player.minecraftAccounts.length)
-      return { ...base, outcome: "unlinked" };
-    if (!MojangAPI.validUUID(uuid))
-      return { ...base, outcome: "invalid-identity" };
-
-    let name: string | null;
-    try {
-      name = await lookup(uuid);
-    } catch {
-      name = null;
-    } finally {
-      await pace();
+      return { result: { ...base, outcome: "invalid-history" } };
+    if (uuid == null) {
+      const hasLegacyEvidence =
+        player.latestIGN != null ||
+        player.minecraftAccounts.length > 0 ||
+        (await activeIdentitySignups(db, player.discordSnowflake)).length > 0;
+      return {
+        result: {
+          ...base,
+          outcome: hasLegacyEvidence ? "incomplete-identity" : "unlinked",
+        },
+      };
     }
-    if (!name || !MojangAPI.validateUsername(name))
-      return { ...base, outcome: "provider-unavailable" };
+    if (!MojangAPI.validUUID(uuid))
+      return { result: { ...base, outcome: "invalid-identity" } };
+
+    const name = await pacedMaintenanceLookup(uuid, lookup, pace);
+    if (!name) return { result: { ...base, outcome: "provider-unavailable" } };
     const evidence = { ...base, before: player.latestIGN, after: name };
-    let inspected: Awaited<ReturnType<typeof inspectVerifiedIdentity>>;
     try {
-      inspected = await inspectVerifiedIdentity(db, player, name);
+      const inspected = await inspectVerifiedIdentity(db, player, name);
       if (!inspected.playerChanged && !inspected.changed.length)
-        return { ...base, outcome: "unchanged" };
+        return { result: { ...evidence, outcome: "unchanged" } };
       await assertIdentityMaintenanceReady(
         db,
         inspected.signups.map(({ event }) => event.id)
       );
-    } catch {
-      return { ...evidence, outcome: "review-required" };
-    }
-    const proposed = {
-      ...evidence,
-      playerChanged: inspected.playerChanged,
-      signupsChanged: inspected.changed.length,
-      affectedEvents: inspected.changed.map(({ event }) => event.id),
-    };
-    if (!apply) return { ...proposed, outcome: "proposed" };
-    try {
-      const committed = await RegistrationIdentity.serializeMutation(() =>
-        eventTransaction(db, (tx) =>
-          persistVerifiedIdentity(tx, player, name, true)
-        )
-      );
       return {
-        ...proposed,
-        ...committed,
-        outcome:
-          committed.playerChanged || committed.signupsChanged
-            ? "updated"
-            : "unchanged",
+        expected: player,
+        result: {
+          ...evidence,
+          outcome: "proposed",
+          playerChanged: inspected.playerChanged,
+          signupsChanged: inspected.changed.length,
+          affectedEvents: inspected.changed.map(({ event }) => event.id),
+        },
       };
-    } catch {
-      // Never assume that an exception means the write did not commit.
-      return { ...proposed, outcome: "unconfirmed" };
+    } catch (error) {
+      const issue = maintenanceIssue(error);
+      if (!issue) throw error;
+      return { result: { ...evidence, outcome: issue } };
     }
   }
 
@@ -161,23 +168,71 @@ export async function bulkRefreshIGNs(
     });
     if (!players.length) break;
     for (const player of players) {
-      const result = await refresh(player);
-      checked++;
-      counts[result.outcome]++;
-      if (result.outcome === (apply ? "updated" : "proposed")) {
-        playerWrites += Number(result.playerChanged);
-        signupWrites += result.signupsChanged ?? 0;
+      const observation = await inspect(player);
+      observations.push(observation);
+      const name = observation.result.after?.toLowerCase();
+      if (name) {
+        const matches = names.get(name) ?? [];
+        matches.push(observation);
+        names.set(name, matches);
       }
-      if (result.outcome !== "unchanged" && result.outcome !== "unlinked")
-        report(result);
     }
     afterId = players[players.length - 1].id;
   }
+
+  for (const matches of names.values())
+    if (matches.length > 1)
+      for (const { result } of matches)
+        if (["proposed", "unchanged"].includes(result.outcome))
+          result.outcome = "ambiguous-verified-name";
+
+  async function commit({ expected, result }: Observation): Promise<Result> {
+    if (!expected || result.outcome !== "proposed" || !result.after)
+      return result;
+    const name = await pacedMaintenanceLookup(
+      expected.primaryMinecraftAccount!,
+      lookup,
+      pace
+    );
+    if (!name) return { ...result, outcome: "provider-unavailable" };
+    if (name !== result.after) return { ...result, outcome: "stale-evidence" };
+    try {
+      const committed = await RegistrationIdentity.serializeMutation(() =>
+        eventTransaction(db, (tx) =>
+          persistVerifiedIdentity(tx, expected, name, true)
+        )
+      );
+      return {
+        ...result,
+        ...committed,
+        outcome:
+          committed.playerChanged || committed.signupsChanged
+            ? "updated"
+            : "unchanged",
+      };
+    } catch (error) {
+      // An unknown transaction outcome cannot safely be assumed rolled back.
+      return { ...result, outcome: maintenanceIssue(error) ?? "unconfirmed" };
+    }
+  }
+
+  for (const observation of observations) {
+    const result = apply ? await commit(observation) : observation.result;
+    counts[result.outcome]++;
+    if (result.outcome === (apply ? "updated" : "proposed")) {
+      playerWrites += Number(result.playerChanged);
+      signupWrites += result.signupsChanged ?? 0;
+    }
+    if (result.outcome !== "unchanged" && result.outcome !== "unlinked")
+      report(result);
+  }
+  const checked = observations.length;
   const incomplete =
-    counts["invalid-identity"] +
-    counts["provider-unavailable"] +
-    counts["review-required"] +
-    counts.unconfirmed;
+    checked -
+    counts.unlinked -
+    counts.unchanged -
+    counts.proposed -
+    counts.updated;
   return {
     mode: apply ? "apply" : "preview",
     checked,

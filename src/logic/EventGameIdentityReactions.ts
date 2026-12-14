@@ -1,5 +1,6 @@
 import type { EventGame, EventGameDelivery } from "@prisma/client";
 import type {
+  Guild,
   MessageReaction,
   PartialMessageReaction,
   PartialUser,
@@ -7,16 +8,35 @@ import type {
 } from "discord.js";
 import { prismaClient } from "../database/prismaClient";
 import { CHECK, matchesAnnouncement } from "./EventGameDiscord";
-import { refreshLinkedIdentity } from "./EventIdentityRefresh";
+import {
+  refreshLinkedIdentity,
+  type RefreshOutcome,
+} from "./EventIdentityRefresh";
 import { rosterLocked, verifiedRosterTeam } from "./EventGameRosterState";
 import { parseCheckpoint, reservedResource } from "./EventTeamDiscordResources";
-import type { EventTransaction } from "./EventTransaction";
+import type { EventDatabase, EventTransaction } from "./EventTransaction";
 
-function accepting(game: EventGame) {
+export function acceptsIdentityReactions(game: EventGame) {
   return (
     game.status === "SCHEDULED" &&
+    !game.actualStartAt &&
+    !game.result &&
+    !game.deliveries.some((d) => d.status === "SENDING") &&
     (game.availabilityStatus === "OPEN" || rosterLocked(game))
   );
+}
+
+function matchingDelivery(game: EventGame, delivery: EventGameDelivery) {
+  const matching = game.deliveries.filter(
+    (d) =>
+      d.teamId === delivery.teamId &&
+      d.status === "READY" &&
+      !!d.messageId &&
+      d.messageId === delivery.messageId &&
+      d.channelId === delivery.channelId &&
+      d.roleId === delivery.roleId
+  );
+  return matching.length === 1 ? matching[0] : null;
 }
 
 async function eligible(
@@ -26,13 +46,22 @@ async function eligible(
   guildId: string,
   userId: string
 ) {
-  const event = await db.standaloneEvent.findFirst({
-    where: { id: game.eventId, guildId, state: { in: ["OPEN", "CLOSED"] } },
-    select: { id: true },
-  });
+  const [event, owner] = await Promise.all([
+    db.standaloneEvent.findFirst({
+      where: { id: game.eventId, guildId, state: { in: ["OPEN", "CLOSED"] } },
+      select: { id: true },
+    }),
+    db.eventGuildState.findUnique({
+      where: { guildId },
+      select: { currentEventId: true },
+    }),
+  ]);
   if (
     !event ||
+    owner?.currentEventId !== game.eventId ||
+    !matchingDelivery(game, delivery) ||
     reservedResource(delivery.channelId) ||
+    reservedResource(delivery.roleId) ||
     (rosterLocked(game) && !verifiedRosterTeam(game, delivery.teamId))
   )
     return false;
@@ -67,34 +96,66 @@ async function eligible(
   return !!membership;
 }
 
+/** Both gateway and reconciliation must supply the exact verified delivery.
+ * Discord role evidence is refreshed outside the transaction; DB eligibility
+ * is checked again inside the guarded identity persistence transaction. */
 export async function refreshEventGameIdentity(
   game: EventGame,
   delivery: EventGameDelivery,
-  guildId: string,
-  userId: string
-) {
-  if (
-    !accepting(game) ||
-    !(await eligible(prismaClient, game, delivery, guildId, userId))
-  )
-    return;
-  await refreshLinkedIdentity(userId, prismaClient, async (tx) => {
+  guild: Guild,
+  userId: string,
+  db: EventDatabase = prismaClient
+): Promise<RefreshOutcome> {
+  const check = async (tx: EventTransaction) => {
     const current = await tx.eventGame.findUnique({ where: { id: game.id } });
-    if (!current || !accepting(current) || current.revision !== game.revision)
-      return false;
-    const matching = current.deliveries.filter(
-      (d) =>
-        d.teamId === delivery.teamId &&
-        d.status === "READY" &&
-        d.messageId === delivery.messageId &&
-        d.channelId === delivery.channelId &&
-        d.roleId === delivery.roleId
-    );
     return (
-      matching.length === 1 &&
-      eligible(tx, current, matching[0], guildId, userId)
+      !!current &&
+      current.eventId === game.eventId &&
+      current.revision === game.revision &&
+      acceptsIdentityReactions(current) &&
+      !!matchingDelivery(current, delivery) &&
+      eligible(tx, current, delivery, guild.id, userId)
     );
-  });
+  };
+  const hasRole = async () => {
+    try {
+      const member = await guild.members.fetch({ user: userId, force: true });
+      return (
+        member.id === userId &&
+        !member.user.bot &&
+        member.guild.id === guild.id &&
+        member.roles.cache.has(delivery.roleId)
+      );
+    } catch {
+      return false;
+    }
+  };
+  try {
+    if (
+      !acceptsIdentityReactions(game) ||
+      !matchingDelivery(game, delivery) ||
+      !(await check(db)) ||
+      !(await hasRole())
+    )
+      return "ineligible";
+    return await refreshLinkedIdentity(userId, db, {
+      key: JSON.stringify([
+        guild.id,
+        game.eventId,
+        game.id,
+        game.revision,
+        delivery.teamId,
+        delivery.channelId,
+        delivery.messageId,
+        delivery.roleId,
+      ]),
+      event: { id: game.eventId, guildId: guild.id },
+      beforePersist: hasRole,
+      check,
+    });
+  } catch {
+    return "unavailable";
+  }
 }
 
 let inFlight = 0;
@@ -103,6 +164,15 @@ let inFlight = 0;
 export async function handleEventGameIdentityReaction(
   reaction: MessageReaction | PartialMessageReaction,
   user: User | PartialUser
+) {
+  return ingestEventGameIdentityReaction(reaction, user, prismaClient);
+}
+
+/** Explicit database dependency keeps gateway regression tests offline. */
+export async function ingestEventGameIdentityReaction(
+  reaction: MessageReaction | PartialMessageReaction,
+  user: User | PartialUser,
+  db: EventDatabase
 ) {
   if (
     user.bot ||
@@ -114,12 +184,31 @@ export async function handleEventGameIdentityReaction(
     return;
   inFlight++;
   try {
-    if (user.partial && (await user.fetch()).bot) return;
-    const message = reaction.message.partial
-      ? await reaction.message.fetch()
-      : reaction.message;
+    const resolvedUser = user.partial ? await user.fetch() : user;
+    if (resolvedUser.partial || resolvedUser.bot || resolvedUser.id !== user.id)
+      return;
+    const resolvedReaction = reaction.partial
+      ? await reaction.fetch()
+      : reaction;
+    if (
+      resolvedReaction.partial ||
+      resolvedReaction.emoji.id ||
+      resolvedReaction.emoji.name !== CHECK
+    )
+      return;
+    const message = resolvedReaction.message.partial
+      ? await resolvedReaction.message.fetch()
+      : resolvedReaction.message;
     const guild = message.guild;
-    if (!guild || message.author.id !== guild.client.user?.id) return;
+    if (
+      !guild ||
+      message.partial ||
+      guild.id !== reaction.message.guildId ||
+      message.id !== reaction.message.id ||
+      message.channelId !== reaction.message.channelId ||
+      message.author.id !== guild.client.user?.id
+    )
+      return;
     if (
       !message.embeds.some(
         (e) =>
@@ -128,7 +217,7 @@ export async function handleEventGameIdentityReaction(
       )
     )
       return;
-    const games = await prismaClient.eventGame.findMany({
+    const games = await db.eventGame.findMany({
       where: {
         status: "SCHEDULED",
         deliveries: {
@@ -144,7 +233,7 @@ export async function handleEventGameIdentityReaction(
     });
     if (games.length !== 1) return;
     const game = games[0];
-    if (!accepting(game)) return;
+    if (!acceptsIdentityReactions(game)) return;
     const deliveries = game.deliveries.filter(
       (d) =>
         d.status === "READY" &&
@@ -154,7 +243,7 @@ export async function handleEventGameIdentityReaction(
     );
     if (deliveries.length !== 1) return;
     const delivery = deliveries[0];
-    await refreshEventGameIdentity(game, delivery, guild.id, user.id);
+    await refreshEventGameIdentity(game, delivery, guild, user.id, db);
   } catch {
     // Unavailable Discord/DB evidence is not a reason to mutate identity.
   } finally {

@@ -52,11 +52,45 @@ function isolatedUrl(source, namespace, authSource) {
   return result;
 }
 
+// Optional balanced batches of an explicitly selected complementary partition.
+// Batch coverage requires every index against the same registered test order.
+function integrationBatch(env) {
+  if (env.TEAMS_IT_BATCH === undefined) return null;
+  const match = /^([1-9]\d?)\/([1-9]\d?)$/.exec(env.TEAMS_IT_BATCH);
+  if (
+    !match ||
+    !["core", "event-teams"].includes(env.TEAMS_IT_PARTITION) ||
+    env.TEAMS_IT_EXPLORATORY === "1"
+  )
+    throw new Error("Invalid integration batch selection");
+  const index = Number(match[1]);
+  const count = Number(match[2]);
+  if (count < 2 || index > count)
+    throw new Error("Invalid integration batch range");
+  return { index, count };
+}
+function integrationBatchRange(total, batch) {
+  if (batch.count > total) throw new Error("Empty integration batch");
+  return {
+    start: Math.floor(((batch.index - 1) * total) / batch.count),
+    end: Math.floor((batch.index * total) / batch.count),
+  };
+}
+
 // Named partitions are opt-in and complementary. Never treat a partition
 // as the default complete suite, or combine it with exploratory experiments.
 function integrationSuite(env) {
+  integrationBatch(env);
   const partition = env.TEAMS_IT_PARTITION || "full";
-  if (!["full", "core", "event-teams"].includes(partition))
+  if (
+    ![
+      "full",
+      "core",
+      "event-teams",
+      "identity-maintenance",
+      "query-plans",
+    ].includes(partition)
+  )
     throw new Error("Unknown integration partition");
   if (env.TEAMS_IT_EXPLORATORY === "1") {
     if (partition !== "full")
@@ -68,6 +102,8 @@ function integrationSuite(env) {
 
 module.exports = {
   integrationSuite,
+  integrationBatch,
+  integrationBatchRange,
   createNamespace,
   isIsolatedName,
   isExactTarget,

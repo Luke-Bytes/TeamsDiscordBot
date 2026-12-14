@@ -20,11 +20,21 @@ Opening can reject missing permissions, wrong role hierarchy, invalid questions 
 ## Event navigation and privacy
 
 `/event list` finds current and historical events; `/event view` displays event details; `/event preview` checks a draft. Commands with optional `event` generally target the current event unless an ID is supplied.
-Organisers manage standalone practice and official matches separately using `/event-game announce`, `/event-game registered` (registered players for the latest active event game), `/event-game result`, `/event-game history` and `/event-game stats`. They do not affect ordinary Friendly Wars results or Elo.
+Standalone practice and official matches are separate from event applications and ordinary Friendly Wars results or Elo.
 
-Use `/event manage` for the private standalone event management view. Use the organiser scope of `/help` for the current command reference. Lock the event-game roster before using `/event-game swap` for replacements or `/event-game add` for late additions. `/event-game pick` assigns a guest to a playing side; `/event-game move` moves players to sides or back to team picking. Recording start is separate from movement. Keep match identity exports in a restricted staff channel.
+Use `/event manage` for the private standalone event management view. Use the organiser scope of `/help` for the current command reference. Keep match identity exports in a restricted staff channel.
 
 `/event stats` gives entry/status/capacity totals. `/event responses` displays a private grid of six applicant answers per page, filtered by `question:<number>` and `page:<number>`. `/event roster`, `/event response player:<user>` and `/event export` are **organiser-only ephemeral** outputs, as are stats and the response grid. Grid answers may be shortened; use the individual response or CSV for complete text. Responses and CSV exports contain private applications and identifiers. Limit access to responsible organisers; do not paste answers, exports or personal records into `/ask` or public channels.
+
+## Manage standalone event matches: `/event-game manage`
+
+Open the organiser-only panel, choose the event and exact game (or create a match), and reopen it if the private view expires. The slash shortcuts remain available. Use `/event-game announce` with type, time and map to announce an event match. Confirmed playing members react with the check mark in their team's announcement; this is separate from applying to the event. `/event-game registered` without a game refers to the latest active game, so choose the intended game explicitly for management.
+
+Configure the playing sides and lock the roster before making changes. `/event-game swap` substitutes a player from the same permanent team; `/event-game add` adds up to two eligible late players; `/event-game pick` assigns a temporary guest from an unselected team to a playing side or returns them to the pool. The guest's permanent event team is unchanged. Use the panel's room and move actions, or `/event-game rooms` and `/event-game move`, to prepare temporary side rooms and move players. Return players to picking and clear temporary rooms before changing guest assignments. Record actual start separately from voice movement, then record results and actual participants with the panel or `/event-game start`, `/event-game result` and `/event-game participants`.
+
+## Event-match recovery and uncertain delivery
+
+Use the management panel or `/event-game view` to inspect the exact match. `/event-game publish` retries pending delivery; it does not automatically replay an uncertain send. `/event-game recover` requires the appropriate exact game and message evidence. Deleted announcements and their reactions cannot be reconstructed from Discord. Check saved match state separately from message delivery; ask an authorised organiser to resolve uncertainty rather than creating another match. Ordinary Friendly Wars recovery and repair commands do not repair event matches. Navi can explain these steps, not execute recovery.
 
 ## Capacity, deadlines and reserves
 
@@ -41,6 +51,10 @@ These are persistent state changes with external Discord effects. If reopening a
 
 Only **confirmed** applicants receive the participant role, not reserves. Withdrawal, promotion and finish trigger external role changes. Missing Manage Roles permission, role hierarchy, channel access, or a departed member can delay syncing. Promotions do not send DMs.
 The database application status is the intended record, Discord roles/messages are separate observations. Do not ask players to resubmit to fix a role. If status and roles disagree, escalate permission/sync verification. Live event applications follow the player's linked Minecraft UUID/IGN, including organiser `/username update` changes; finished and withdrawn sign-up snapshots remain historical. An interrupted form started before an account change must be restarted.
+
+## Private player review: `/modcheck`
+
+An authorised organiser can open the private review with `/modcheck` for the player, or the native Discord user action Apps → Review player. Follow the review's available actions; check the target and current permissions before confirming. Reopen the review if its private controls expire. Never request or share private evidence through Navi or public channels.
 
 ## Punishments: `/punish add` and `/punish remove`
 

@@ -12,6 +12,7 @@ import {
 import { formatTimestamp } from "../util/Utils";
 import { invitedGameTeams, readiness } from "./EventGameRules";
 import { effectiveRoster, rosterLocked } from "./EventGameRosterState";
+import { eventIdentityReconciliationNote } from "./EventGameIdentityReconciliation";
 
 type RoomUpdate = { message: string; incomplete: boolean };
 
@@ -95,6 +96,9 @@ export function eventGameLockEmbeds(
       : "",
     locked
       ? "Other eligible players are from the saved registration snapshot, not confirmed substitutes."
+      : "",
+    locked && game.status === "SCHEDULED"
+      ? eventIdentityReconciliationNote(game)
       : "",
     locked && game.status === "SCHEDULED" && !game.sides.length
       ? `Choose playing sides with /event-game sides game:${game.number}.`

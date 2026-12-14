@@ -3,6 +3,7 @@ import { serializeCommand } from "../../src/commands/CommandContexts";
 import { test } from "../framework/test";
 import { assert } from "../framework/assert";
 import HelpCommand from "../../src/commands/HelpCommand";
+import { HELP_TOPICS } from "../../src/commands/HelpTopics";
 import { CommandHandler } from "../../src/commands/CommandHandler";
 import {
   createChatInputInteraction,
@@ -303,6 +304,67 @@ test("/help task menu filters privileged and DM topics and rechecks on selection
     ),
     "Guild-only journeys hidden in DM"
   );
+});
+
+test("Every Help journey uses real registered paths and renders bounded private guidance", async () => {
+  const handler = new CommandHandler();
+  handler.loadCommands();
+  const guild = new FakeGuild();
+  const member = guild.addMember(
+    new FakeGuildMember("journey-user", [
+      ConfigManager.getConfig().roles.organiserRole,
+    ])
+  );
+  const interaction = createChatInputInteraction(member.id, {
+    guild: guild as any,
+    member: member as any,
+  });
+  await handler.helpCommand.execute(interaction);
+  const payload = interaction.replies[0].payload;
+  const options = payload.components[0].toJSON().components[0].options as {
+    value: string;
+  }[];
+  assert(
+    options.length === HELP_TOPICS.length && options.length <= 25,
+    "All reviewed journeys are discoverable by an organiser"
+  );
+  for (const topic of HELP_TOPICS) {
+    let fields: { name: string; value: string }[] = [];
+    await handler.helpCommand.handleSelectMenu({
+      ...interaction,
+      customId: "ux:help:topic",
+      values: [topic.id],
+      update: async (response: {
+        embeds: { toJSON(): { fields?: typeof fields } }[];
+      }) => {
+        fields = response.embeds[0].toJSON().fields ?? [];
+      },
+    } as any);
+    for (const [path] of topic.steps) {
+      assert(
+        fields.some((field) => field.name === "/" + path),
+        `Missing registered path in ${topic.id}: ${path}`
+      );
+    }
+    assert(
+      fields.length <= 25 &&
+        fields.every(
+          (field) => field.name.length <= 256 && field.value.length <= 1024
+        ),
+      "Discord field limits"
+    );
+    if (topic.id === "organise-match") {
+      const announce = fields.find(
+        (field) => field.name === "/event-game announce"
+      );
+      assert(
+        announce?.value.includes("`type`") &&
+          announce.value.includes("`time`") &&
+          announce.value.includes("`map`"),
+        "Required options derive from the builder"
+      );
+    }
+  }
 });
 
 test("/help paginates large registries without dropping commands or exceeding Discord limits", async () => {

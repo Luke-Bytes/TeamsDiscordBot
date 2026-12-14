@@ -351,7 +351,8 @@ export default class TeamCommand implements Command {
     guild: Guild,
     redId: string,
     blueId: string,
-    expectedRevision?: string
+    expectedRevision?: string,
+    actorId?: string
   ): Promise<void> {
     await this.serialise(async () => {
       const game = CurrentGameManager.getCurrentGame();
@@ -409,6 +410,21 @@ export default class TeamCommand implements Command {
         throw new Error(
           "Candidate membership could not be verified; retry after review."
         );
+      if (
+        actorId &&
+        !PermissionsUtil.hasRole(
+          (await fetchGuildMember(guild, actorId)) ?? undefined,
+          "organiserRole"
+        )
+      )
+        throw new Error("Your organiser permission is no longer available.");
+      if (
+        game.getLifecycleToken() !== token ||
+        game.scenarios.phase !== "ready" ||
+        (expectedRevision !== undefined &&
+          game.scenarios.controlRevision !== expectedRevision)
+      )
+        throw new Error("The election changed during approval.");
       const roles = ConfigManager.getConfig().roles;
       if (
         game.scenarios.selectedId === "peoples-captains" &&

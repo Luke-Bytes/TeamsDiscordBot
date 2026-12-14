@@ -67,7 +67,8 @@ type Confirmation = {
   record: PunishmentRecord | null;
   choice: Choice;
 };
-type State = Review | Panel | Confirmation;
+type Form = { kind: "form"; messageId: string; panel: Panel };
+type State = Review | Panel | Confirmation | Form;
 type Control =
   | ButtonInteraction
   | StringSelectMenuInteraction
@@ -119,15 +120,20 @@ export class ModerationPunishmentPanel {
       .setStyle(style);
   }
 
-  private async authorisedTarget(i: Control, target: Target) {
-    if (!i.guildId || !i.guild) return null;
+  private async authorised(i: Control) {
+    if (!i.guildId || !i.guild) return false;
     const member = await i.guild.members
       .fetch({ user: i.user.id, force: true })
       .catch(() => undefined);
-    if (!PermissionsUtil.hasRole(member, "organiserRole")) return null;
-    return prismaClient.player.findUnique({
+    return PermissionsUtil.hasRole(member, "organiserRole");
+  }
+
+  private async authorisedTarget(i: Control, target: Target) {
+    if (!(await this.authorised(i))) return null;
+    const player = await prismaClient.player.findUnique({
       where: { id: target.id, discordSnowflake: target.discordSnowflake },
     });
+    return player && (await this.authorised(i)) ? player : null;
   }
 
   private async record(target: Target) {
@@ -273,7 +279,12 @@ export class ModerationPunishmentPanel {
     const guard = async (current: PunishmentRecord | null) =>
       samePunishment(current, state.record) &&
       samePunishment(await this.record(state.target), state.record) &&
-      !!(await this.authorisedTarget(i, state.target));
+      !!(await this.authorisedTarget(i, state.target)) &&
+      (state.choice.kind === "add"
+        ? state.choice.expiry.getTime() > Date.now()
+        : state.choice.kind === "remove"
+          ? (current?.punishmentExpiry?.getTime() ?? 0) > Date.now()
+          : true);
     try {
       const { choice, target } = state;
       if (!(await this.authorisedTarget(i, target)))
@@ -303,13 +314,6 @@ export class ModerationPunishmentPanel {
           await expungePunishment(current, choice.index);
         });
       }
-      await i.editReply({
-        content:
-          "Punishment change saved. Reopen /modcheck to review the latest state.",
-        embeds: [],
-        components: [],
-        allowedMentions: { parse: [] },
-      });
     } catch (error) {
       const changed =
         error instanceof PunishmentChanged ||
@@ -322,6 +326,22 @@ export class ModerationPunishmentPanel {
         components: [],
         allowedMentions: { parse: [] },
       });
+      return;
+    }
+    // Persistence succeeded. A later response failure is not a failed write.
+    try {
+      await i.editReply({
+        content:
+          "Punishment change saved. Reopen /modcheck to review the latest state.",
+        embeds: [],
+        components: [],
+        allowedMentions: { parse: [] },
+      });
+    } catch {
+      await this.deny(
+        i,
+        "Punishment change saved, but the original response could not be updated. Reopen /modcheck to verify the latest state."
+      );
     }
   }
 
@@ -395,8 +415,13 @@ export class ModerationPunishmentPanel {
         return;
       }
       if (parsed.action === "add") {
+        const formToken = this.sessions.create(binding, {
+          kind: "form",
+          messageId: state.messageId,
+          panel: state,
+        });
         const modal = new ModalBuilder()
-          .setCustomId(namespace + "add-form:" + parsed.token)
+          .setCustomId(namespace + "add-form:" + formToken)
           .setTitle("Add punishment")
           .addComponents(
             new ActionRowBuilder<TextInputBuilder>().addComponents(
@@ -473,10 +498,14 @@ export class ModerationPunishmentPanel {
     if (
       !parsed ||
       parsed.action !== "add-form" ||
-      state?.kind !== "panel" ||
+      state?.kind !== "form" ||
       !i.isFromMessage() ||
       state.messageId !== i.message.id
     ) {
+      await replyStaleControl(i);
+      return;
+    }
+    if (!this.sessions.consume(parsed.token, owner(i))) {
       await replyStaleControl(i);
       return;
     }
@@ -497,11 +526,11 @@ export class ModerationPunishmentPanel {
       return;
     }
     await i.deferReply({ flags: MessageFlags.Ephemeral });
-    const player = await this.authorisedTarget(i, state.target);
+    const player = await this.authorisedTarget(i, state.panel.target);
     if (!player) {
       await i.editReply("Permissions or identity changed. Reopen /modcheck.");
       return;
     }
-    await this.preview(i, state, { kind: "add", reason, expiry }, player);
+    await this.preview(i, state.panel, { kind: "add", reason, expiry }, player);
   }
 }

@@ -1,3 +1,12 @@
+/** Maintenance stops rather than repeatedly contacting a throttled provider. */
+export class MinecraftMaintenanceCooldown extends Error {
+  constructor() {
+    super(
+      "Minecraft verification is rate limited or requires a long cooldown. Stop and re-preview after the provider recovers."
+    );
+  }
+}
+
 export type MinecraftNameLookup =
   | { status: "found"; uuid: string }
   | { status: "notFound" }
@@ -35,12 +44,19 @@ export class MojangAPI {
     return typeof value === "string" && /^[0-9a-f]{32}$/i.test(value);
   }
 
-  private static async request(url: string): Promise<Response> {
+  private static async request(
+    url: string,
+    maintenance = false
+  ): Promise<Response> {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         const response = await fetch(url, {
           signal: AbortSignal.timeout(this.timeoutMs),
         });
+        if (maintenance && response.status === 429 && attempt === 1) {
+          await this.discard(response);
+          throw new MinecraftMaintenanceCooldown();
+        }
         if (
           (response.status === 429 || response.status >= 500) &&
           attempt === 0
@@ -52,16 +68,24 @@ export class MojangAPI {
             ? seconds * 1000
             : Number.isFinite(until)
               ? until
-              : 300;
+              : maintenance
+                ? 2000
+                : 300;
           await this.discard(response);
+          if (maintenance && wait > 30_000)
+            throw new MinecraftMaintenanceCooldown();
           await new Promise((resolve) =>
-            setTimeout(resolve, Math.max(0, Math.min(2000, wait)))
+            setTimeout(
+              resolve,
+              Math.max(0, Math.min(maintenance ? 30_000 : 2000, wait))
+            )
           );
           continue;
         }
         return response;
       } catch (error) {
-        if (attempt === 1) throw error;
+        if (attempt === 1 || error instanceof MinecraftMaintenanceCooldown)
+          throw error;
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
     }
@@ -180,12 +204,14 @@ export class MojangAPI {
 
   public static async uuidToUsername(
     uuid: string,
-    verifyUUID = false
+    verifyUUID = false,
+    options?: { maintenance: true }
   ): Promise<string | null> {
     if (!this.validUUID(uuid)) return null;
     // Strict identity verification (including name history) never joins an
     // ordinary in-flight profile lookup.
-    if (verifyUUID) return this.lookupProfile(uuid, true);
+    if (verifyUUID || options?.maintenance)
+      return this.lookupProfile(uuid, true, options?.maintenance);
     const key = uuid.toLowerCase();
     const pending = this.pendingProfiles.get(key);
     if (pending) return pending;
@@ -198,7 +224,8 @@ export class MojangAPI {
 
   private static async lookupProfile(
     uuid: string,
-    verifyUUID: boolean
+    verifyUUID: boolean,
+    maintenance = false
   ): Promise<string | null> {
     for (const [source, url] of [
       [
@@ -208,16 +235,17 @@ export class MojangAPI {
       ["Gapple", `https://api.gapple.pw/cors/profile/${uuid}`],
     ]) {
       try {
-        const response = await this.request(url);
+        const response = await this.request(url, maintenance);
         if (response.status === 404 && source === "Mojang") {
           await this.discard(response);
           continue;
         }
         if (!response.ok) {
           await this.discard(response);
-          console.warn(
-            `${source} username lookup unavailable: HTTP ${response.status}`
-          );
+          if (!maintenance)
+            console.warn(
+              `${source} username lookup unavailable: HTTP ${response.status}`
+            );
           continue;
         }
         const data: unknown = await response.json();
@@ -231,9 +259,12 @@ export class MojangAPI {
           continue;
         if (typeof name === "string" && this.validateUsername(name))
           return name;
-        console.error(`${source} returned an invalid username`);
+        if (!maintenance)
+          console.error(`${source} returned an invalid username`);
       } catch (error) {
-        console.warn(`${source} username lookup failed:`, error);
+        if (error instanceof MinecraftMaintenanceCooldown) throw error;
+        if (!maintenance)
+          console.warn(`${source} username lookup failed:`, error);
       }
     }
     return null;

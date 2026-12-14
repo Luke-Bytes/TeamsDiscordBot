@@ -299,6 +299,8 @@ export class CommandHandler {
             content:
               GameRecoveryCoordinator.getBlockReason() ??
               "Game recovery is in progress.",
+            flags: MessageFlags.Ephemeral,
+            allowedMentions: { parse: [] },
           });
         }
       } catch (error) {
@@ -465,7 +467,9 @@ export class CommandHandler {
         // Error messages can contain private plan data or Discord request details.
         error instanceof Error ? error.name : "Non-error rejection"
       );
-      if (isUnknownInteraction(error)) return;
+      // An expired or already-acknowledged callback cannot safely be replayed.
+      if (isUnknownInteraction(error) || discordErrorCode(error) === 40060)
+        return;
       if (interaction.isAutocomplete()) {
         if (!interaction.responded) {
           try {
@@ -481,14 +485,34 @@ export class CommandHandler {
       if (!interaction.isRepliable()) return;
 
       try {
+        const content =
+          "The command encountered an error. Some changes may already have been applied; check the current state before retrying.";
         if (interaction.deferred || interaction.replied) {
-          await interaction.editReply({
-            content:
-              "The command encountered an error. Some changes may already have been applied; check the current state before retrying.",
-          });
+          // Component deferUpdate/update acknowledges the source message, not
+          // a new response. Never overwrite a shared panel with a generic error.
+          if (
+            interaction.isButton() ||
+            interaction.isStringSelectMenu() ||
+            interaction.isUserSelectMenu?.() ||
+            interaction.isModalSubmit() ||
+            interaction.replied
+          ) {
+            await interaction.followUp({
+              content,
+              flags: MessageFlags.Ephemeral,
+              allowedMentions: { parse: [] },
+            });
+          } else {
+            await interaction.editReply({
+              content,
+              allowedMentions: { parse: [] },
+            });
+          }
         } else {
           await interaction.reply({
-            content: "Oops, something has gone wrong! This is a bug.",
+            content,
+            flags: MessageFlags.Ephemeral,
+            allowedMentions: { parse: [] },
           });
         }
       } catch (replyError) {

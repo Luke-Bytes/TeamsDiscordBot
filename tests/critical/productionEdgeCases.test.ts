@@ -399,7 +399,7 @@ test("massregister does not close during startup, play, or after finishing", asy
   const game = CurrentGameManager.getCurrentGame();
   const previousTeamCommand = TeamCommand.instance;
   const teamCommand = new TeamCommand();
-  const originalFind = prismaClient.player.findFirst;
+  const originalFind = prismaClient.player.findMany;
   const originalAdd = game.addPlayerByDiscordId;
   const guild = new FakeGuild() as any;
   const organiser = guild.addMember(
@@ -408,12 +408,14 @@ test("massregister does not close during startup, play, or after finishing", asy
     ])
   );
   guild.addMember(new FakeGuildMember("mass-late"));
-  (prismaClient as any).player.findFirst = async () => ({
-    discordSnowflake: "mass-late",
-    latestIGN: "MassLate",
-    primaryMinecraftAccount: validUuid,
-    minecraftAccounts: ["MassLate"],
-  });
+  (prismaClient as any).player.findMany = async () => [
+    {
+      discordSnowflake: "mass-late",
+      latestIGN: "MassLate",
+      primaryMinecraftAccount: validUuid,
+      minecraftAccounts: ["MassLate"],
+    },
+  ];
   (game as any).addPlayerByDiscordId = async (id: string, ign: string) => {
     const added = player(id);
     added.ignUsed = ign;
@@ -451,7 +453,7 @@ test("massregister does not close during startup, play, or after finishing", asy
       );
     }
   } finally {
-    (prismaClient as any).player.findFirst = originalFind;
+    (prismaClient as any).player.findMany = originalFind;
     (game as any).addPlayerByDiscordId = originalAdd;
     TeamCommand.instance = previousTeamCommand;
     game.reset();
@@ -503,12 +505,14 @@ test("massregister reports departed accounts and does not mutate the roster", as
   const organiser = new FakeGuildMember("organiser");
   await organiser.roles.add(ConfigManager.getConfig().roles.organiserRole);
   guild.addMember(organiser);
-  const original = prismaClient.player.findFirst;
+  const original = prismaClient.player.findMany;
   try {
-    (prismaClient as any).player.findFirst = async () => ({
-      discordSnowflake: "departed",
-      latestIGN: "Departed",
-    });
+    (prismaClient as any).player.findMany = async () => [
+      {
+        discordSnowflake: "departed",
+        latestIGN: "Departed",
+      },
+    ];
     const interaction = createChatInputInteraction("organiser", {
       guild,
       member: organiser,
@@ -528,7 +532,7 @@ test("massregister reports departed accounts and does not mutate the roster", as
     );
     assert(game.getPlayers().length === 0, "No departed registrations");
   } finally {
-    (prismaClient as any).player.findFirst = original;
+    (prismaClient as any).player.findMany = original;
     game.reset();
   }
 });

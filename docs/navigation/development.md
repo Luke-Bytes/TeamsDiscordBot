@@ -42,26 +42,32 @@ Test paths in tables use `tests/` + listed name + `.test.ts`.
 
 `tests/run-tests.js` parses arguments → `tests/test-scopes.js` filters ordered standalone imports from `tests/run.ts` by module basename → esbuild bundles selected modules → `tests/watch-tests.js` executes a fresh Node child in unique `dist/tests/run-*` directory and removes it in finally. Recovery process tests also bundle `tests/integration/activeGameRecoveryWorker.ts` (offline worker despite location). No individual test-name filter. Use `node tests/run-tests.js --list-scopes`, then `npm run tests:focused -- <scope>`.
 
-| Actual scope          | Representative registered module basenames (not exhaustive)                                                                  |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `event-game`          | `eventGameRules`, `commandSize`                                                                                              |
-| `event-registration`  | `eventOperations`, `eventIdentitySync`, `signVisibility`                                                                     |
-| `event-teams`         | `eventTeamTransaction`, `eventTeamDiscordProvisioning`                                                                       |
-| `event-drafting`      | `eventDraftService`, `eventDraftPresentation`, `eventPickingOwnership`                                                       |
-| `navi`                | `aiProviders`, `aiAssistant`, `shotbowKnowledge`                                                                             |
-| `player-registration` | `registerCritical`, `identityMutationSafety`, `minecraftNameHistory`                                                         |
-| `announcements`       | `announcementPreflight`, `mapVoteTiming`, `seasonAnnouncements`                                                              |
-| `game-lifecycle`      | `teamGenerationConcurrency`, `lifecycleMutationRaces`, `scenarioFoundation`                                                  |
-| `recovery`            | `activeGameRecoveryProcesses`, `matchPersistenceAtomic`, `mongoIntegrationSafety`                                            |
-| `commands`            | `basicCommands`, `commandSize`, `interactionGuard`, `followupReliability`                                                    |
-| `runner`              | `testRunnerIntegrity`                                                                                                        |
-| `all` (default)       | Every registered module; includes statistics, season lifecycle and moderation not comprehensively covered by focused scopes. |
+| Actual scope          | Representative registered module basenames (not exhaustive)                                             |
+| --------------------- | ------------------------------------------------------------------------------------------------------- |
+| `event-game`          | `eventGameRules`, `eventGameIdentity`, `commandSize`                                                    |
+| `event-registration`  | `eventOperations`, `eventIdentitySync`, `signVisibility`                                                |
+| `event-teams`         | `eventTeamTransaction`, `eventTeamDiscordProvisioning`                                                  |
+| `event-drafting`      | `eventDraftService`, `eventDraftPresentation`, `eventPickingOwnership`                                  |
+| `navi`                | `aiProviders`, `aiAssistant`, `shotbowKnowledge`                                                        |
+| `player-registration` | `registerCritical`, `identityMutationSafety`, `minecraftNameHistory`                                    |
+| `announcements`       | `announcementPreflight`, `mapVoteTiming`, `seasonAnnouncements`                                         |
+| `game-lifecycle`      | `teamGenerationConcurrency`, `lifecycleMutationRaces`, `scenarioFoundation`                             |
+| `recovery`            | `activeGameRecoveryProcesses`, `matchPersistenceAtomic`, `mongoIntegrationSafety`                       |
+| `commands`            | `basicCommands`, `commandSize`, `interactionGuard`, `followupReliability`                               |
+| `player-information`  | `profileCommand`, `statsCommand`, `historyCommand`, `leaderboardMemory`, leaderboard interaction review |
+| `moderation`          | `modCheckCommand`, `punishExpungeCommand`, `punishmentExpiry`, cross-system release review              |
+| `runner`              | `testRunnerIntegrity`                                                                                   |
+| `all` (default)       | Every registered module, including remaining unscoped and cross-system regressions.                     |
 
 For exact inclusion without bundling, from root:
 
 ```sh
 node -e "const s=require('./tests/test-scopes'); console.log(s.selectSource(require('fs').readFileSync('tests/run.ts','utf8'),'commands').modules.join('\n'))"
 ```
+
+Ordinary `tests/cases/*.test.ts` and `tests/critical/*.test.ts` must be registered; `testRunnerIntegrity` checks this and selected scope membership. The `tests/temporary/` investigations and integration workers are intentionally separate. The dated leaderboard/lifecycle/cross-system review modules remain registered: their ownership is player-information, game-lifecycle and recovery/moderation respectively, not disposable temporary tests. Rating calculation and no-Elo start checks run in game-lifecycle; winner and delayed-ban adapter checks also run in commands; escaping checks run in commands.
+
+Prefer shared route/session guard tests, service-level business rules, representative adapter dispatch/parity, full user journeys, and targeted failure/race tests rather than repeating a service invariant for every control. Offline tests cannot establish desktop/mobile usability or actual Discord delivery; inspect those manually only with explicit authorisation.
 
 For Discord workflows, use the [interaction design guide](../discord-interaction-design.md) to exercise complete journeys, stale and foreign actions, reopen paths, and partial outcomes in addition to payload limits. Help regressions are in the commands scope; spectating and the direct website link require the full offline suite.
 

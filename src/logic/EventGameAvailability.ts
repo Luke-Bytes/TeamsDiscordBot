@@ -11,7 +11,10 @@ import { eligiblePlayers } from "./EventGameRules";
 import { reactionUsers } from "./EventGameDiscord";
 import type { EventTransaction } from "./EventTransaction";
 import { EventRequestError } from "./EventRequestError";
-import { refreshEventGameIdentity } from "./EventGameIdentityReactions";
+import {
+  assertCurrentSignupIdentity,
+  projectActiveSignupIdentities,
+} from "./EventIdentityRefresh";
 import {
   rosterLocked,
   rosterLockAction,
@@ -19,7 +22,7 @@ import {
 } from "./EventGameRosterState";
 
 export async function eligibility(
-  db: Pick<EventTransaction, "eventSignup" | "eventTeamMembership">,
+  db: Pick<EventTransaction, "eventSignup" | "eventTeamMembership" | "player">,
   g: EventGame
 ): Promise<EventGameAvailability[]> {
   const invitedIds = g.deliveries.map((d) => d.teamId);
@@ -29,7 +32,23 @@ export async function eligibility(
       where: { eventId: g.eventId, teamId: { in: invitedIds } },
     }),
   ]);
-  const players = eligiblePlayers(g.sides, roster, memberships, invitedIds);
+  const projected = await projectActiveSignupIdentities(db, "OPEN", roster);
+  const playingIds = new Set(
+    memberships
+      .filter((m) => m.kind !== "NON_PLAYING_CAPTAIN")
+      .map((m) => m.signupId)
+  );
+  if (!rosterLocked(g)) {
+    for (const row of projected)
+      if (row.status === "CONFIRMED" && playingIds.has(row.id))
+        assertCurrentSignupIdentity(row);
+  }
+  const players = eligiblePlayers(
+    g.sides,
+    projected.filter((r) => !r.identityIssue),
+    memberships,
+    invitedIds
+  );
   return invitedIds.map((teamId) => ({
     teamId,
     verified: false,
@@ -65,41 +84,8 @@ export async function liveAvailability(guild: Guild, g: EventGame) {
   if (g.availabilityStatus !== "OPEN") return g.availability;
   return collect(guild, g, await eligibility(prismaClient, g));
 }
-/** Reconcile a bounded batch of missed reactions before creating the closing
- * checkpoint. Read-only displays and CLOSING recovery never invoke Mojang. */
-async function reconcileBeforeLock(guild: Guild, game: EventGame) {
-  const rows = await collect(
-    guild,
-    game,
-    await eligibility(prismaClient, game)
-  );
-  const candidates = rows.flatMap((row) => {
-    const delivery = game.deliveries.find((d) => d.teamId === row.teamId);
-    return row.verified && delivery
-      ? row.available.map((player) => ({ player, delivery }))
-      : [];
-  });
-  const unique = [
-    ...new Map(
-      candidates.map((entry) => [entry.player.discordUserId, entry])
-    ).values(),
-  ].slice(0, 12);
-  // Provider concurrency is also capped in the shared refresh implementation.
-  for (let i = 0; i < unique.length; i += 4) {
-    await Promise.allSettled(
-      unique
-        .slice(i, i + 4)
-        .map(({ player, delivery }) =>
-          refreshEventGameIdentity(
-            game,
-            delivery,
-            guild.id,
-            player.discordUserId
-          )
-        )
-    );
-  }
-}
+// Identity reconciliation is owned by the scheduled event-game lifecycle.
+// Closing availability never waits for an external verification provider.
 
 export async function closeAvailability(
   guild: Guild,
@@ -109,12 +95,6 @@ export async function closeAvailability(
   activateRoster = false,
   expectedRevision?: number
 ) {
-  if (
-    activateRoster &&
-    g.status === "SCHEDULED" &&
-    g.availabilityStatus === "OPEN"
-  )
-    await reconcileBeforeLock(guild, g).catch(() => undefined);
   const token = randomUUID();
   const closing = await eventGameService.mutateRoster(
     guild.id,

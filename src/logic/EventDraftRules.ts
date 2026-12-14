@@ -125,6 +125,7 @@ export interface DraftRosterIdentity {
   id: string;
   discordUserId: string;
   minecraftUsername: string;
+  identityIssue?: "missing" | "conflict";
 }
 
 /** Match the entire event roster before checking eligibility, so ambiguity
@@ -137,11 +138,17 @@ export function resolveDraftIdentifier<T extends DraftRosterIdentity>(
   if (!input)
     throw new EventRequestError("Enter a Minecraft IGN or Discord mention.");
   const mention = getUserIdFromMention(input);
-  const matches = roster.filter((row) =>
+  const exact = roster.filter((row) =>
     mention
       ? row.discordUserId === mention
-      : row.minecraftUsername.toLowerCase() === input.toLowerCase()
+      : row.id === input || row.discordUserId === input
   );
+  const matches =
+    mention || exact.length
+      ? exact
+      : roster.filter(
+          (row) => row.minecraftUsername.toLowerCase() === input.toLowerCase()
+        );
   if (!matches.length)
     throw new EventRequestError("Player not found in this event.");
   if (matches.length !== 1)
@@ -152,10 +159,10 @@ export function resolveDraftIdentifier<T extends DraftRosterIdentity>(
 export interface EventDraftContext {
   teams: Pick<EventTeam, "id" | "name" | "playingCapacity">[];
   memberships: EventTeamMembership[];
-  roster: Pick<
+  roster: (Pick<
     EventSignup,
     "id" | "discordUserId" | "minecraftUsername" | "status"
-  >[];
+  > & { identityIssue?: "missing" | "conflict" })[];
 }
 
 export function validateQuestions(event: StandaloneEvent, selected: string[]) {

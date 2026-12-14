@@ -271,7 +271,7 @@ test("expired massregister response never retries a successful mutation", async 
   const game = CurrentGameManager.getCurrentGame();
   game.reset();
   game.announced = true;
-  const originalFindFirst = prismaClient.player.findFirst;
+  const originalFindMany = prismaClient.player.findMany;
   const originalAdd = game.addPlayerByDiscordId;
   const guild = new FakeGuild() as any;
   const organizer = new FakeGuildMember("organizer");
@@ -281,12 +281,14 @@ test("expired massregister response never retries a successful mutation", async 
   let mutations = 0;
   let responses = 0;
   try {
-    (prismaClient as any).player.findFirst = async () => ({
-      discordSnowflake: "registered",
-      latestIGN: "Verified",
-      primaryMinecraftAccount: uuid,
-      minecraftAccounts: ["Verified"],
-    });
+    (prismaClient as any).player.findMany = async () => [
+      {
+        discordSnowflake: "registered",
+        latestIGN: "Verified",
+        primaryMinecraftAccount: uuid,
+        minecraftAccounts: ["Verified"],
+      },
+    ];
     (game as any).addPlayerByDiscordId = async () => {
       mutations++;
       game.teams.UNDECIDED.push(participant("registered"));
@@ -308,7 +310,7 @@ test("expired massregister response never retries a successful mutation", async 
     );
     assert(responses === 1, "Expired response is not retried");
   } finally {
-    (prismaClient as any).player.findFirst = originalFindFirst;
+    (prismaClient as any).player.findMany = originalFindMany;
     (game as any).addPlayerByDiscordId = originalAdd;
     game.reset();
   }

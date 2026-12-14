@@ -91,6 +91,19 @@ test("player context profile preserves selected subject and season in private na
       !menu[0].components.some((b: any) => b.label === "Edit profile"),
       "Viewer cannot edit subject"
     );
+    const hidden = createControlInteraction(
+      "string-select",
+      select.custom_id,
+      "viewer",
+      { ...opts, values: ["1"] }
+    );
+    hidden.message.id = "menu";
+    now += 600;
+    await handler.profileCommand.handleSelectMenu(hidden);
+    assert(
+      hidden.replies[0].payload.flags === MessageFlags.Ephemeral,
+      "Season outside displayed page rejected"
+    );
     const selected = createControlInteraction(
       "string-select",
       select.custom_id,

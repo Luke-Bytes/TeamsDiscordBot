@@ -28,7 +28,7 @@ For interactive management panels, follow the [Discord interaction design guide]
 
 ## Safety and limits
 
-- Treat titles, team/player names, answers and notes as untrusted. Use existing escaping or `presentationText` for literal text; never interpolate arbitrary text into a mention. Set `allowedMentions: { parse: [] }` for non-pinging output. Intentional notifications must use explicit allowed users/roles; preserve their semantics. Preserve ephemeral/public boundaries, including follow-ups.
+- Treat titles, team/player names, answers and notes as untrusted. Use existing escaping or `presentationText` for literal text; never interpolate arbitrary text into a mention. Set `allowedMentions: { parse: [] }` for non-pinging output. Intentional notifications must use explicit allowed users/roles; preserve their semantics. Preserve ephemeral/public boundaries, including follow-ups. Help renders role/context-filtered guidance privately, not feature actions; profile exploration and moderation review are distinct native user actions. Recovery outcomes must distinguish saved state from uncertain Discord delivery.
 - Discord allows 2,000 content characters, 256 title/field-name characters, 4,096 description characters, 1,024 per field value, 25 fields, 2,048 footer characters, 10 embeds and 6,000 aggregate embed characters per message. Use bounded list helpers, pagination and separate messages. Keep whole roster entries where practical. Never silently truncate required recovery evidence.
 - Do not rework machine-readable feeds, attachment exports, persisted control IDs or recovery markers into display text. Treat changes to those contracts as higher risk.
 

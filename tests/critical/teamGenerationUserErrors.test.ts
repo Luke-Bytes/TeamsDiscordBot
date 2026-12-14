@@ -321,7 +321,7 @@ test("Massregister during active session does not duplicate players", () =>
     const origClean = (DiscordUtil as any).cleanUpAllChannelMessages;
     const origGetMember = DiscordUtil.getGuildMember;
     const db = prismaClient as any;
-    const origFindFirst = db.player.findFirst;
+    const origFindMany = db.player.findMany;
     const origFindRaw = db.player.findRaw;
     const origByDiscord = db.player.byDiscordSnowflake;
     const origUpdate = db.player.update;
@@ -356,8 +356,8 @@ test("Massregister during active session does not duplicate players", () =>
           minecraftAccounts: [ign],
         };
       });
-      db.player.findFirst = async ({ where }: any) =>
-        records.find((row) => row.latestIGN === where.latestIGN) ?? null;
+      db.player.findMany = async ({ where }: any) =>
+        records.filter((row) => row.latestIGN === where.latestIGN.equals);
       db.player.findRaw = async ({ filter }: any) => {
         const uuid = new RegExp(
           filter.$or[0].primaryMinecraftAccount.$regex,
@@ -417,7 +417,7 @@ test("Massregister during active session does not duplicate players", () =>
     } finally {
       (DiscordUtil as any).cleanUpAllChannelMessages = origClean;
       (DiscordUtil as any).getGuildMember = origGetMember;
-      db.player.findFirst = origFindFirst;
+      db.player.findMany = origFindMany;
       db.player.findRaw = origFindRaw;
       db.player.byDiscordSnowflake = origByDiscord;
       db.player.update = origUpdate;

@@ -540,6 +540,14 @@ export default class SignCommand implements Command {
     }
     s.lastInteractionAt = Date.now();
     const current = await eventService.get(s.guildId);
+    if (this.sessions.get(id) !== s || s.expires < Date.now()) {
+      await i.reply({
+        content:
+          "This form is no longer active. Check /sign view or reopen the form.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
     if (
       current.id !== s.event.id ||
       current.formRevision !== s.event.formRevision ||
@@ -652,6 +660,8 @@ export default class SignCommand implements Command {
     return { content, components: rows, allowedMentions: { parse: [] as [] } };
   }
   async handleButtonPress(i: ButtonInteraction): Promise<void> {
+    let submissionClaimed = false;
+    let submissionSaved = false;
     try {
       if (i.customId.startsWith(SIGN_NAMESPACE)) {
         await this.handleSignupControl(i);
@@ -717,6 +727,14 @@ export default class SignCommand implements Command {
           s.reviewPage !== this.review(s).length - 1
         )
           throw new EventRequestError("Review all pages before submitting.");
+        // Consume before the first asynchronous acknowledgement. Throttling is
+        // not an admission guard for slow or concurrent submissions.
+        if (this.sessions.get(s.id) !== s)
+          throw new EventRequestError(
+            "This form was already submitted. Check /sign view."
+          );
+        this.sessions.delete(s.id);
+        submissionClaimed = true;
         await i.deferUpdate();
         const result = await eventService.signup(
           s.guildId,
@@ -733,7 +751,7 @@ export default class SignCommand implements Command {
             expectedMinecraftUUID: s.minecraftUUID,
           }
         );
-        this.sessions.delete(s.id);
+        submissionSaved = true;
         await syncEventDiscord(i.client, s.guildId);
         await i.editReply({
           content: `Application saved. ${result.status === "RESERVE" ? "You are on the reserve list." : "Your registration is confirmed."} Use /sign view, /sign edit or /sign withdraw to manage it.`,
@@ -774,7 +792,17 @@ export default class SignCommand implements Command {
         s.reviewPage = Math.min(this.review(s).length - 1, s.reviewPage + 1);
       await i.update(this.page(s));
     } catch (error) {
-      await this.error(i, error);
+      if (submissionClaimed) {
+        const message = eventRequestMessage(error);
+        await this.error(
+          i,
+          new EventRequestError(
+            submissionSaved
+              ? "Your application was saved, but the response or role updates could not be completed. Use /sign view to check it."
+              : `${message} Check /sign view before reopening /sign up or /sign edit.`
+          )
+        );
+      } else await this.error(i, error);
     }
   }
   async handleSelectMenu(i: StringSelectMenuInteraction): Promise<void> {

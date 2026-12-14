@@ -101,9 +101,17 @@ export default class MassRegisterCommand implements Command {
         continue;
       }
       try {
-        const player = await prismaClient.player.findFirst({
-          where: { latestIGN: ign },
+        // A stored name selects a profile, not an account ownership claim.
+        // Never choose arbitrarily between legacy duplicate current names.
+        const players = await prismaClient.player.findMany({
+          where: { latestIGN: { equals: ign, mode: "insensitive" } },
+          take: 2,
         });
+        if (players.length > 1) {
+          skipped.push(`${ign} (ambiguous player profile; review privately)`);
+          continue;
+        }
+        const player = players[0];
         if (!player) {
           skipped.push(`${ign} (no known player profile)`);
           continue;
@@ -187,7 +195,7 @@ export default class MassRegisterCommand implements Command {
           : await add();
         if (result.error !== false) skipped.push(`${ign} (${result.error})`);
         else {
-          registered.push(ign);
+          registered.push(result.playerInstance.latestIGN ?? ign);
           if (result.scenarioWarning)
             warnings.push(
               `${ign} (scenario synchronisation needs organiser review)`

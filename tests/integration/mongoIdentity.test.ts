@@ -1,6 +1,7 @@
 import {
   db,
   test,
+  identityMaintenanceTest,
   check,
   equal,
   player,
@@ -17,174 +18,182 @@ import { PrismaUtils } from "../../src/util/PrismaUtils";
 import PunishCommand from "../../src/commands/PunishCommand";
 import { PermissionsUtil } from "../../src/util/PermissionsUtil";
 
-test("identity first returning rename and stale registration", async () => {
-  await season(101);
-  const game = GameInstance.getInstance();
-  game.beginConfirmedAnnouncement();
-  const legacy = await player(101, false);
-  // Explicit null and missing fields are distinct in MongoDB.
-  await db.$runCommandRaw({
-    update: "Player",
-    updates: [
-      {
-        q: { _id: legacy.id },
-        u: {
-          $unset: { primaryMinecraftAccount: "" },
-          $set: { latestIGN: null },
+identityMaintenanceTest(
+  "identity first returning rename and stale registration",
+  async () => {
+    await season(101);
+    const game = GameInstance.getInstance();
+    game.beginConfirmedAnnouncement();
+    const legacy = await player(101, false);
+    // Explicit null and missing fields are distinct in MongoDB.
+    await db.$runCommandRaw({
+      update: "Player",
+      updates: [
+        {
+          q: { _id: legacy.id },
+          u: {
+            $unset: { primaryMinecraftAccount: "" },
+            $set: { latestIGN: null },
+          },
         },
-      },
-    ],
-  });
-  mockMinecraft([
-    [101, "Player101"],
-    [102, "Player102"],
-  ]);
-  try {
-    const first = await game.addPlayerByDiscordId(
-      legacy.discordSnowflake,
-      "Player101"
-    );
-    equal(first.error, false, "Legacy registration succeeds");
-    check(
-      (await db.player.findUniqueOrThrow({ where: { id: legacy.id } }))
-        .primaryMinecraftAccount === uuid(101),
-      "Identity persisted"
-    );
-    equal(game.getPlayers().length, 1, "One roster player");
-    check(
-      (await game.addPlayerByDiscordId(legacy.discordSnowflake, "Player101"))
-        .error,
-      "Duplicate rejected"
-    );
-    const fresh = "100000000000000102";
-    equal(
-      (await game.addPlayerByDiscordId(fresh, "Player102")).error,
-      false,
-      "New player registered"
-    );
-    const stored = await db.player.findUniqueOrThrow({
-      where: { discordSnowflake: fresh },
+      ],
     });
-    equal(
-      await db.playerStats.count({ where: { playerId: stored.id } }),
-      1,
-      "Stats created once"
-    );
-    game.reset();
-    game.beginConfirmedAnnouncement();
-    mockMinecraft([[101, "Renamed101"]]);
-    equal(
-      (await game.addPlayerByDiscordId(legacy.discordSnowflake, "Renamed101"))
-        .error,
-      false,
-      "Returning rename succeeds"
-    );
-    const renamed = await db.player.findUniqueOrThrow({
-      where: { id: legacy.id },
-    });
-    equal(
-      renamed.minecraftAccounts,
-      ["Player101", "Renamed101"],
-      "History preserved"
-    );
-    const prepared = await RegistrationIdentity.prepare(
-      legacy.discordSnowflake,
-      game.getLifecycleToken(),
-      renamed,
-      "Renamed101"
-    );
-    check("identity" in prepared, "Identity prepared");
-    game.reset();
-    game.beginConfirmedAnnouncement();
-    check(
-      (
-        await game.addPlayerByDiscordId(
-          legacy.discordSnowflake,
-          "Renamed101",
-          prepared.identity
-        )
-      ).error,
-      "Replacement rejects stale evidence"
-    );
-    equal(game.getPlayers().length, 0, "Replacement roster empty");
-    check(
-      (await game.addPlayerByDiscordId("100000000000000199", "Unknown199"))
-        .error,
-      "Unknown Mojang profile rejected"
-    );
-    equal(
-      await db.player.count({
-        where: { discordSnowflake: "100000000000000199" },
-      }),
-      0,
-      "Failed identity creates no player"
-    );
-  } finally {
-    restoreMinecraft();
-    game.reset();
+    mockMinecraft([
+      [101, "Player101"],
+      [102, "Player102"],
+    ]);
+    try {
+      const first = await game.addPlayerByDiscordId(
+        legacy.discordSnowflake,
+        "Player101"
+      );
+      equal(first.error, false, "Legacy registration succeeds");
+      check(
+        (await db.player.findUniqueOrThrow({ where: { id: legacy.id } }))
+          .primaryMinecraftAccount === uuid(101),
+        "Identity persisted"
+      );
+      equal(game.getPlayers().length, 1, "One roster player");
+      check(
+        (await game.addPlayerByDiscordId(legacy.discordSnowflake, "Player101"))
+          .error,
+        "Duplicate rejected"
+      );
+      const fresh = "100000000000000102";
+      equal(
+        (await game.addPlayerByDiscordId(fresh, "Player102")).error,
+        false,
+        "New player registered"
+      );
+      const stored = await db.player.findUniqueOrThrow({
+        where: { discordSnowflake: fresh },
+      });
+      equal(
+        await db.playerStats.count({ where: { playerId: stored.id } }),
+        1,
+        "Stats created once"
+      );
+      game.reset();
+      game.beginConfirmedAnnouncement();
+      mockMinecraft([[101, "Renamed101"]]);
+      equal(
+        (await game.addPlayerByDiscordId(legacy.discordSnowflake, "Renamed101"))
+          .error,
+        false,
+        "Returning rename succeeds"
+      );
+      const renamed = await db.player.findUniqueOrThrow({
+        where: { id: legacy.id },
+      });
+      equal(
+        renamed.minecraftAccounts,
+        ["Player101", "Renamed101"],
+        "History preserved"
+      );
+      const prepared = await RegistrationIdentity.prepare(
+        legacy.discordSnowflake,
+        game.getLifecycleToken(),
+        renamed,
+        "Renamed101"
+      );
+      check("identity" in prepared, "Identity prepared");
+      game.reset();
+      game.beginConfirmedAnnouncement();
+      check(
+        (
+          await game.addPlayerByDiscordId(
+            legacy.discordSnowflake,
+            "Renamed101",
+            prepared.identity
+          )
+        ).error,
+        "Replacement rejects stale evidence"
+      );
+      equal(game.getPlayers().length, 0, "Replacement roster empty");
+      check(
+        (await game.addPlayerByDiscordId("100000000000000199", "Unknown199"))
+          .error,
+        "Unknown Mojang profile rejected"
+      );
+      equal(
+        await db.player.count({
+          where: { discordSnowflake: "100000000000000199" },
+        }),
+        0,
+        "Failed identity creates no player"
+      );
+    } finally {
+      restoreMinecraft();
+      game.reset();
+    }
   }
-});
+);
 
-test("identity competing claims and conditional stale profile", async () => {
-  await season(102);
-  const game = GameInstance.getInstance();
-  game.beginConfirmedAnnouncement();
-  const a = await player(110, false);
-  const b = await player(111, false);
-  mockMinecraft([
-    [110, "Shared110"],
-    [112, "Player112"],
-  ]);
-  try {
-    const results = await Promise.all(
-      [a, b].map((p) =>
-        game.addPlayerByDiscordId(p.discordSnowflake, "Shared110")
-      )
-    );
-    equal(
-      results.filter((r) => r.error === false).length,
-      1,
-      "Exactly one claim"
-    );
-    equal(
-      await db.player.count({ where: { primaryMinecraftAccount: uuid(110) } }),
-      1,
-      "Exactly one persisted owner"
-    );
-    equal(game.getPlayers().length, 1, "Exactly one admitted");
-    const stale = await player(112, false);
-    const prepared = await RegistrationIdentity.prepare(
-      stale.discordSnowflake,
-      game.getLifecycleToken(),
-      stale,
-      "Player112"
-    );
-    check("identity" in prepared, "Prepared stale profile");
-    await db.player.update({
-      where: { id: stale.id },
-      data: { latestIGN: "Other112" },
-    });
-    check(
-      (
-        await game.addPlayerByDiscordId(
-          stale.discordSnowflake,
-          "Player112",
-          prepared.identity
+identityMaintenanceTest(
+  "identity competing claims and conditional stale profile",
+  async () => {
+    await season(102);
+    const game = GameInstance.getInstance();
+    game.beginConfirmedAnnouncement();
+    const a = await player(110, false);
+    const b = await player(111, false);
+    mockMinecraft([
+      [110, "Shared110"],
+      [112, "Player112"],
+    ]);
+    try {
+      const results = await Promise.all(
+        [a, b].map((p) =>
+          game.addPlayerByDiscordId(p.discordSnowflake, "Shared110")
         )
-      ).error,
-      "CAS rejects stale snapshot"
-    );
-    equal(
-      (await db.player.findUniqueOrThrow({ where: { id: stale.id } }))
-        .latestIGN,
-      "Other112",
-      "Concurrent identity preserved"
-    );
-  } finally {
-    restoreMinecraft();
-    game.reset();
+      );
+      equal(
+        results.filter((r) => r.error === false).length,
+        1,
+        "Exactly one claim"
+      );
+      equal(
+        await db.player.count({
+          where: { primaryMinecraftAccount: uuid(110) },
+        }),
+        1,
+        "Exactly one persisted owner"
+      );
+      equal(game.getPlayers().length, 1, "Exactly one admitted");
+      const stale = await player(112, false);
+      const prepared = await RegistrationIdentity.prepare(
+        stale.discordSnowflake,
+        game.getLifecycleToken(),
+        stale,
+        "Player112"
+      );
+      check("identity" in prepared, "Prepared stale profile");
+      await db.player.update({
+        where: { id: stale.id },
+        data: { latestIGN: "Other112" },
+      });
+      check(
+        (
+          await game.addPlayerByDiscordId(
+            stale.discordSnowflake,
+            "Player112",
+            prepared.identity
+          )
+        ).error,
+        "CAS rejects stale snapshot"
+      );
+      equal(
+        (await db.player.findUniqueOrThrow({ where: { id: stale.id } }))
+          .latestIGN,
+        "Other112",
+        "Concurrent identity preserved"
+      );
+    } finally {
+      restoreMinecraft();
+      game.reset();
+    }
   }
-});
+);
 
 test("punishment expiry missing null active and historical fields", async () => {
   const p = await player(120);

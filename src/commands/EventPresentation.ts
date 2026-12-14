@@ -53,9 +53,17 @@ export function eventTeamAssignmentText(
 }
 
 type TeamList = Parameters<typeof eventTeamAssignments>[0];
+type SignupView = EventSignup & { identityIssue?: "missing" | "conflict" };
+function identityReview(row: SignupView) {
+  return row.identityIssue === "missing"
+    ? " — linked account missing or invalid"
+    : row.identityIssue === "conflict"
+      ? " — linked account conflict"
+      : "";
+}
 
 export function eventRosterText(
-  rows: EventSignup[],
+  rows: SignupView[],
   teams: TeamList,
   unassignedOnly = false
 ): string {
@@ -68,7 +76,7 @@ export function eventRosterText(
     const names = unassigned
       .map(
         (row, index) =>
-          `${index + 1}. ${eventDisplay(row.minecraftUsername)} — <@${row.discordUserId}>`
+          `${index + 1}. ${eventDisplay(row.minecraftUsername)} — <@${row.discordUserId}>${identityReview(row)}`
       )
       .join("\n");
     return `${heading}\n${names || "No confirmed players without a team."}`;
@@ -77,7 +85,7 @@ export function eventRosterText(
     rows
       .map((row) => {
         const assignment = assignments.get(row.id);
-        return `${eventDisplay(row.minecraftUsername)} — ${eventStatusLabel(row.status)} — <@${row.discordUserId}>${assignment ? ` — ${eventTeamAssignmentText(assignment)}` : ""}`;
+        return `${eventDisplay(row.minecraftUsername)} — ${eventStatusLabel(row.status)} — <@${row.discordUserId}>${assignment ? ` — ${eventTeamAssignmentText(assignment)}` : ""}${identityReview(row)}`;
       })
       .join("\n") || "No sign-ups."
   );

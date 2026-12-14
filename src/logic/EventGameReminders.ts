@@ -16,6 +16,7 @@ import {
 } from "./EventGameRosterState";
 import { definitiveCreateFailure } from "./EventTeamDiscordResources";
 import { gameRooms } from "./EventGameRoomState";
+import { processEventGameIdentityReconciliation } from "./EventGameIdentityReconciliation";
 
 const claimAction = "ATTENDANCE_REMINDER_CLAIM";
 const outcomePrefix = "ATTENDANCE_REMINDER_";
@@ -348,10 +349,11 @@ export async function processEventGameReminders(
 export function startEventGameReminders(client: Client) {
   if (started.has(client)) return;
   started.add(client);
-  void processEventGameReminders(client);
-  const timer = setInterval(
-    () => void processEventGameReminders(client),
-    60_000
-  );
+  const tick = () => {
+    void processEventGameReminders(client);
+    void processEventGameIdentityReconciliation(client);
+  };
+  tick();
+  const timer = setInterval(tick, 60_000);
   timer.unref();
 }

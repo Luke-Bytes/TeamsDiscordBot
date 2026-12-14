@@ -1,8 +1,15 @@
 import { test } from "../framework/test";
 import { assert, assertEqual } from "../framework/assert";
-import { createChatInputInteraction } from "../framework/mocks";
+import {
+  createChatInputInteraction,
+  FakeGuild,
+  FakeGuildMember,
+} from "../framework/mocks";
 import { GameInstance } from "../../src/database/GameInstance";
-import WinnerCommand from "../../src/commands/WinnerCommand";
+import WinnerCommand, {
+  WINNER_RED_ROUTE,
+} from "../../src/commands/WinnerCommand";
+import { Channels } from "../../src/Channels";
 import ForfeitCommand from "../../src/commands/ForfeitCommand";
 import { PermissionsUtil } from "../../src/util/PermissionsUtil";
 
@@ -60,6 +67,10 @@ test("duplicate winner confirmations only commit once", async () => {
   const originalAuth = PermissionsUtil.isUserAuthorised;
   (PermissionsUtil as any).isUserAuthorised = async () => true;
   const originalSet = game.setGameWinner;
+  const guild = new FakeGuild();
+  const member = guild.addMember(
+    new FakeGuildMember("12345", [PermissionsUtil.config.roles.organiserRole])
+  );
   let calls = 0;
   game.setGameWinner = async (team: any) => {
     calls += 1;
@@ -69,12 +80,18 @@ test("duplicate winner confirmations only commit once", async () => {
   try {
     await command.execute(
       createChatInputInteraction("12345", {
+        guild: guild as any,
+        member,
+        channelId: "results",
         subcommand: "set",
         strings: { team: "BLUE" },
       })
     );
     const replies: any[] = [];
     const makeButton = () => ({
+      guild,
+      guildId: guild.id,
+      channelId: "results",
       user: { id: "12345" },
       customId: "winner_confirm_yes",
       message: { id: "msg-1" },
@@ -94,6 +111,77 @@ test("duplicate winner confirmations only commit once", async () => {
   } finally {
     game.setGameWinner = originalSet;
     (PermissionsUtil as any).isUserAuthorised = originalAuth;
+    game.reset();
+  }
+});
+
+test("Winner preview delivery cannot adopt a later game, and confirmation rechecks organiser membership", async () => {
+  const game = GameInstance.getInstance();
+  const command = new WinnerCommand();
+  const guild = new FakeGuild();
+  const member = guild.addMember(
+    new FakeGuildMember("organiser", [
+      PermissionsUtil.config.roles.organiserRole,
+    ])
+  );
+  const oldFeed = Channels.gameFeed;
+  Channels.gameFeed = { guild } as any;
+  const responses: any[] = [];
+  const createButton = (
+    customId: string,
+    reply: (payload: any) => Promise<any>
+  ) =>
+    ({
+      customId,
+      message: { id: "msg-1" },
+      user: { id: member.id },
+      guild,
+      guildId: guild.id,
+      channelId: "results",
+      reply,
+      update: async (payload: any) => {
+        responses.push(payload);
+      },
+    }) as any;
+  try {
+    game.reset();
+    game.announced = true;
+    const oldToken = game.getLifecycleToken();
+    await command.handleButtonPress(
+      createButton(WINNER_RED_ROUTE + oldToken, async () => {
+        game.reset();
+        game.announced = true;
+        return { resource: { message: { id: "msg-1" } } };
+      })
+    );
+    const respond = async (payload: any) => {
+      responses.push(payload);
+    };
+    await command.handleButtonPress(
+      createButton("winner_confirm_yes", respond)
+    );
+    assert(!game.gameWinner, "Old delivery cannot adopt replacement match");
+    assert(
+      String(responses.at(-1).content).includes("expired"),
+      "Old preview rejected"
+    );
+
+    await command.handleButtonPress(
+      createButton(WINNER_RED_ROUTE + game.getLifecycleToken(), async () => ({
+        resource: { message: { id: "msg-1" } },
+      }))
+    );
+    await member.roles.remove(PermissionsUtil.config.roles.organiserRole);
+    await command.handleButtonPress(
+      createButton("winner_confirm_yes", respond)
+    );
+    assert(!game.gameWinner, "Revoked organiser cannot record result");
+    assert(
+      String(responses.at(-1).content).includes("permission"),
+      "Permission loss explained"
+    );
+  } finally {
+    Channels.gameFeed = oldFeed;
     game.reset();
   }
 });

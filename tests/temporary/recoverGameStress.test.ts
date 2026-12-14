@@ -80,6 +80,7 @@ type FakeMessage = {
   interactionMetadata?: {
     type: InteractionType;
     user: { id: string };
+    interactedMessageId?: string;
   };
   interaction?: {
     type: InteractionType;
@@ -1251,6 +1252,50 @@ test("TEMP MVP recovery: restores known voters, targets, and ELO bonus eligibili
     assert(
       !game.hasVotedMvp(f.state.records[1].discordSnowflake),
       "Target did not receive voter status"
+    );
+  }));
+
+test("MVP component recovery accepts stable target evidence and rejects forged or missing markers", () =>
+  withFixture(async (f) => {
+    f.populate();
+    f.message(CHANNELS.redTeamChat, [], "The game has now ended", f.now - 4000);
+    const target = f.state.records[1].discordSnowflake;
+    const good = f.mvpReply(
+      "RED",
+      f.state.records[2].discordSnowflake,
+      redNames[1]
+    );
+    const forged = f.mvpReply(
+      "RED",
+      f.state.records[3].discordSnowflake,
+      redNames[1]
+    );
+    const missing = f.mvpReply(
+      "BLUE",
+      f.state.records[6].discordSnowflake,
+      blueNames[1]
+    );
+    for (const message of [good, forged, missing]) {
+      message.interactionMetadata = {
+        user: message.interactionMetadata!.user,
+        type: InteractionType.MessageComponent,
+        interactedMessageId: "ballot-message",
+      };
+    }
+    good.embeds = [{ footer: { text: "mvp-ballot:" + target } }];
+    forged.embeds = [
+      { footer: { text: "mvp-ballot:" + f.state.records[2].discordSnowflake } },
+    ];
+    const proposal = await buildDiscordRecovery(f.guild, f.options("started"));
+    expected(
+      proposal.mvpVotes.length,
+      1,
+      "Only exact component evidence accepted"
+    );
+    expected(
+      proposal.mvpVotes[0].sourceMessageId,
+      good.id,
+      "Stable evidence preserved"
     );
   }));
 

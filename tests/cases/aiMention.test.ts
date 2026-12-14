@@ -507,35 +507,43 @@ test("DM, bot, webhook, plain, disabled and invalid messages never invoke AI", a
 });
 
 test("A mention shares /ask cooldown and admission, preserving the private slash denial", async () => {
-  await withProvider(async (requests) => {
-    const ask = new AskCommand(settings);
-    const handler = new AiMentionHandler(ask.assistant, channels);
-    const first = scenario();
-    const second = scenario();
-    await handler.handle(first.message as any);
-    await ask.execute(second.interaction as any);
-    assert(
-      requests.length === 1 &&
-        first.replies.length === 1 &&
-        second.defers.length === 0 &&
-        second.slashReplies[0].flags === MessageFlags.Ephemeral &&
-        second.slashReplies[0].content.includes("Give me 5 more seconds"),
-      "Slash cannot bypass prior mention cooldown"
-    );
+  const originalNow = Date.now;
+  const admissionTime = originalNow();
+  // Keep the same admission instant across both entry points despite provider or CI latency.
+  Date.now = () => admissionTime;
+  try {
+    await withProvider(async (requests) => {
+      const ask = new AskCommand(settings);
+      const handler = new AiMentionHandler(ask.assistant, channels);
+      const first = scenario();
+      const second = scenario();
+      await handler.handle(first.message as any);
+      await ask.execute(second.interaction as any);
+      assert(
+        requests.length === 1 &&
+          first.replies.length === 1 &&
+          second.defers.length === 0 &&
+          second.slashReplies[0].flags === MessageFlags.Ephemeral &&
+          second.slashReplies[0].content.includes("Give me 5 more seconds"),
+        "Slash cannot bypass prior mention cooldown"
+      );
 
-    const askOther = new AskCommand(settings);
-    const fromSlash = scenario();
-    const fromMention = scenario();
-    await askOther.execute(fromSlash.interaction as any);
-    await new AiMentionHandler(askOther.assistant, channels).handle(
-      fromMention.message as any
-    );
-    assert(
-      requests.length === 2 &&
-        fromMention.replies[0]?.content.includes("Give me 5 more seconds"),
-      "Mention cannot bypass prior slash cooldown"
-    );
-  }, "Use /register.");
+      const askOther = new AskCommand(settings);
+      const fromSlash = scenario();
+      const fromMention = scenario();
+      await askOther.execute(fromSlash.interaction as any);
+      await new AiMentionHandler(askOther.assistant, channels).handle(
+        fromMention.message as any
+      );
+      assert(
+        requests.length === 2 &&
+          fromMention.replies[0]?.content.includes("Give me 5 more seconds"),
+        "Mention cannot bypass prior slash cooldown"
+      );
+    }, "Use /register.");
+  } finally {
+    Date.now = originalNow;
+  }
 });
 
 test("In-flight limits apply across mention and /ask without queuing provider calls", async () => {

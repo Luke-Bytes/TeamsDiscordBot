@@ -35,7 +35,7 @@ or
 
 ## Start using the bot
 
-Use `/help` to choose a task, or select the players scope for a command reference. For an announced Friendly War, register and open Game Status & Actions from `/registered` or the current game feed. Standalone events use `/sign up`; organisers start at `/event manage`. Use `/profile` for player information and `/vc manage` for your own temporary room. The bot still supports direct slash shortcuts and existing role/channel requirements.
+Use `/help` to choose a task, or select the players scope for a command reference. For an announced Friendly War, register and open Game Status & Actions from `/registered` or the current game feed. Standalone event applications use `/sign up`; match availability is a separate check-mark reaction in the invited team channel. Organisers start at `/event manage` for applications or `/event-game manage` for matches. Use `/profile` for player information and `/vc manage` for your own temporary room. The bot still supports direct slash shortcuts and existing role/channel requirements.
 
 ## Season management
 

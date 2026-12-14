@@ -19,6 +19,16 @@ import { Channels } from "../Channels";
 import { ConfigManager } from "../ConfigManager";
 import { escapeText } from "../util/Utils";
 import CaptainPlanDMManager from "../logic/CaptainPlanDMManager";
+import { fetchGuildMember, discordErrorCode } from "../util/DiscordFailures";
+
+export const NEED_REQUEST_ROUTE = "ux:fwneed:request:";
+
+export function needRequestButton(token: string) {
+  return new ButtonBuilder()
+    .setCustomId(NEED_REQUEST_ROUTE + token)
+    .setLabel("Request a Player")
+    .setStyle(ButtonStyle.Secondary);
+}
 
 type Request = {
   id: string;
@@ -40,7 +50,8 @@ export default class NeedCommand implements Command {
   }
   name = "need";
   description = "Recruit one replacement player";
-  buttonIds = ["need:"];
+  interactionNamespace = "ux:fwneed:" as const;
+  buttonIds = ["need:", NEED_REQUEST_ROUTE];
   private requests: Request[] = [];
   data = new SlashCommandBuilder()
     .setName(this.name)
@@ -68,6 +79,7 @@ export default class NeedCommand implements Command {
     return (
       g.announced &&
       !g.isFinished &&
+      !g.gameWinner &&
       !g.isRestarting &&
       g.getGameStartStatus() !== "starting" &&
       !!g.teamsDecidedBy &&
@@ -97,19 +109,48 @@ export default class NeedCommand implements Command {
   }
   async execute(i: ChatInputCommandInteraction) {
     if (!i.inGuild()) return;
+    const token = CurrentGameManager.getCurrentGame().getLifecycleToken();
+    await this.request(
+      i,
+      i.options.getString("team"),
+      !!i.options.getBoolean("ping"),
+      token
+    );
+  }
+
+  private async request(
+    i: ChatInputCommandInteraction | ButtonInteraction,
+    requestedTeam: string | null,
+    ping: boolean,
+    token: string
+  ) {
     await i.deferReply({ flags: MessageFlags.Ephemeral });
     await this.teams.runRosterOperation(async () => {
       const g = CurrentGameManager.getCurrentGame();
+      const guild = i.guild;
+      const member = guild
+        ? await fetchGuildMember(guild, i.user.id).catch(() => null)
+        : null;
+      if (
+        !guild ||
+        (Channels.gameFeed?.guild && guild.id !== Channels.gameFeed.guild.id) ||
+        !member ||
+        token !== g.getLifecycleToken()
+      ) {
+        await i.editReply(
+          "The game or your membership could not be verified. Reopen the current game panel."
+        );
+        return;
+      }
       const player = g
         .getPlayers()
         .find((p) => p.discordSnowflake === i.user.id);
-      const team = (i.options.getString("team") ??
-        (player ? g.getPlayersTeam(player) : null)) as Team | null;
-      if (!team || team === ("UNDECIDED" as string)) {
+      const team = requestedTeam ?? (player ? g.getPlayersTeam(player) : null);
+      if (team !== "RED" && team !== "BLUE") {
         await i.editReply("Choose blue or red.");
         return;
       }
-      if (!this.authorised(i.member as GuildMember, team)) {
+      if (!this.authorised(member, team)) {
         await i.editReply(
           "Only organisers and this team's captain can request a player."
         );
@@ -154,7 +195,7 @@ export default class NeedCommand implements Command {
       try {
         for (const channel of [Channels.registration, Channels.gameFeed]) {
           const role =
-            channel === Channels.registration && i.options.getBoolean("ping")
+            channel === Channels.registration && ping
               ? ConfigManager.getConfig().roles.gameNotify
               : undefined;
           r.messages.push(
@@ -164,16 +205,28 @@ export default class NeedCommand implements Command {
               allowedMentions: { roles: role ? [role] : [], parse: [] },
             })
           );
+          if (!r.open || token !== g.getLifecycleToken() || !this.valid()) {
+            await this.close(r, "Request expired.");
+            await i.editReply("The game changed while publishing the request.");
+            return;
+          }
         }
-        await i.editReply(`Request posted: ${r.messages[0].url}`);
       } catch (e) {
         await this.close(r, "Request unavailable.");
-        console.warn("Need publication failed", e);
+        console.warn("Need publication failed", discordErrorCode(e) ?? "other");
         await i.editReply("Could not publish the request. Please retry.");
+        return;
       }
+      // A failed acknowledgement must not close a successfully published request.
+      await i.editReply(`Request posted: ${r.messages[0].url}`);
     });
   }
   async handleButtonPress(i: ButtonInteraction) {
+    if (i.customId.startsWith(NEED_REQUEST_ROUTE)) {
+      const token = i.customId.slice(NEED_REQUEST_ROUTE.length);
+      await this.request(i, null, false, token);
+      return;
+    }
     await i.deferReply({ flags: MessageFlags.Ephemeral });
     await this.teams.runRosterOperation(async () => {
       const [, id, action] = i.customId.split(":");
@@ -191,7 +244,16 @@ export default class NeedCommand implements Command {
         return;
       }
       if (action === "cancel") {
-        if (!this.authorised(i.member as GuildMember, r.team)) {
+        const member = i.guild
+          ? await fetchGuildMember(i.guild, i.user.id).catch(() => null)
+          : null;
+        if (
+          !member ||
+          !r.open ||
+          r.token !== g.getLifecycleToken() ||
+          !this.valid() ||
+          !this.authorised(member, r.team)
+        ) {
           await i.editReply(
             "Only organisers and this team's captain can cancel."
           );

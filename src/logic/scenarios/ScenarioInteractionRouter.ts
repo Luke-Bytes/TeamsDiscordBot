@@ -97,7 +97,11 @@ export async function routeScenarioInteraction(
       await interaction.deferReply({ flags: MessageFlags.Ephemeral });
       if (token !== game.getLifecycleToken())
         throw new Error("That game has changed.");
-      await game.scenarios.approveResult(interaction.guild, revision);
+      await game.scenarios.approveResult(
+        interaction.guild,
+        revision,
+        interaction.user.id
+      );
       await interaction.editReply("Scenario result confirmed.");
     } catch (error) {
       const content =
@@ -159,20 +163,20 @@ export async function routeScenarioInteraction(
       throw new Error(
         "This interaction does not belong to the current game server."
       );
-    const member = await fetchGuildMember(guild, interaction.user.id);
-    if (!member)
-      throw new Error("You must be a current member of the game server.");
-    const organiser = PermissionsUtil.hasRole(
-      member ?? undefined,
-      "organiserRole"
-    );
-    const submit = () =>
-      game.scenarios.applyAction(
+    const token = game.getLifecycleToken();
+    const submit = async () => {
+      const member = await fetchGuildMember(guild, interaction.user.id);
+      if (!member || token !== game.getLifecycleToken())
+        throw new Error(
+          "You must be a current member of the current game server."
+        );
+      return game.scenarios.applyAction(
         interaction.customId,
         interaction.user.id,
         value,
-        organiser
+        PermissionsUtil.hasRole(member, "organiserRole")
       );
+    };
     const result = TeamCommand.instance
       ? await TeamCommand.instance.runRosterOperation(submit)
       : await submit();

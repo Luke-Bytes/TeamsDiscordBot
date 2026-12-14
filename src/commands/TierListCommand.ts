@@ -44,6 +44,7 @@ import {
   TierListFinalVerdict,
   PlayerTierDossier,
   TierListFinalReviewRevision,
+  TierListState,
   TierPlacement,
   TierListTier,
   TierPosition,
@@ -119,6 +120,8 @@ export default class TierListCommand implements Command {
 
   private readonly manager = new TierListEventManager();
   private readonly tierJudge = new OllamaTierJudge();
+  private readonly reratesInFlight = new Set<string>();
+  private readonly progressing = new WeakSet<TierListState>();
   private imageHeadCache:
     | { eventId: string; cache: TierListHeadCache }
     | undefined;
@@ -271,6 +274,27 @@ export default class TierListCommand implements Command {
   }
 
   async handleButtonPress(interaction: ButtonInteraction): Promise<void> {
+    const questionAction = [
+      BUTTON_OLD_NAMES,
+      BUTTON_EXTEND_TIME,
+      BUTTON_CONTINUE,
+      BUTTON_DISCARD,
+      BUTTON_SKIP,
+      BUTTON_REROLL,
+      BUTTON_QUESTION_PAUSE,
+    ].includes(interaction.customId);
+    const poll =
+      this.manager.getActiveAnchor() ?? this.manager.getActiveQuestion();
+    if (
+      questionAction &&
+      (!poll?.messageId || poll.messageId !== interaction.message?.id)
+    ) {
+      await interaction.reply({
+        content: "This tier-list question is no longer current.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
     if (interaction.customId === BUTTON_REQUEST_RERATE) {
       await this.requestRerate(interaction);
       return;
@@ -294,6 +318,20 @@ export default class TierListCommand implements Command {
       return;
     }
 
+    if ([BUTTON_NEXT_PLAYER, BUTTON_PAUSE].includes(interaction.customId)) {
+      const state = this.manager.getState();
+      if (
+        !state?.progressionMessageId ||
+        state.progressionMessageId !== interaction.message?.id
+      ) {
+        await interaction.reply({
+          content:
+            "This placement control has expired. Use /tierlist next to continue.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+    }
     if (interaction.customId === BUTTON_NEXT_PLAYER) {
       await this.placeNextFromButton(interaction);
       return;
@@ -301,9 +339,10 @@ export default class TierListCommand implements Command {
 
     if (interaction.customId === BUTTON_PAUSE) {
       this.manager.pauseAutoAdvance();
-      await this.disableActivePlacementControls(interaction);
-      await interaction.reply({
-        content: "Tier-list auto-advance paused.",
+      await interaction.update({ components: this.placementComponents() });
+      await interaction.followUp({
+        content:
+          "Tier-list auto-advance paused. Select Resume & next player or use /tierlist next to continue.",
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -399,13 +438,30 @@ export default class TierListCommand implements Command {
   }
 
   async handleModalSubmit(interaction: ModalSubmitInteraction): Promise<void> {
-    if (!interaction.customId.startsWith(MODAL_RERATE)) return;
+    const state = this.manager.getState();
+    const review = state?.activePlacementReview;
+    if (
+      !review ||
+      !review.messageId ||
+      interaction.message?.id !== review.messageId ||
+      interaction.customId !==
+        `${MODAL_RERATE}:${review.placementId}:${interaction.user.id}` ||
+      !this.manager.claimRerateSubmission(
+        review.placementId,
+        interaction.user.id
+      )
+    ) {
+      await interaction.reply({
+        content: "This rerate form has expired or was already submitted.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
     const config = this.tierConfig();
     const accepted = this.manager.addRerateJustification(
       interaction.fields.getTextInputValue("justification"),
       config.rerateJustificationMaxLength
     );
-    const review = this.manager.getState()?.activePlacementReview;
     await interaction.reply({
       content: accepted
         ? `Rerate note recorded (${review?.voters.length ?? 0}/${config.rerateVoteThreshold}).`
@@ -413,8 +469,17 @@ export default class TierListCommand implements Command {
       flags: MessageFlags.Ephemeral,
     });
 
-    if (review?.thresholdReached) {
-      await this.rerateActivePlacement(interaction);
+    if (
+      review.thresholdReached &&
+      this.manager.getState()?.activePlacementReview === review &&
+      !this.reratesInFlight.has(review.placementId)
+    ) {
+      this.reratesInFlight.add(review.placementId);
+      try {
+        await this.rerateActivePlacement(interaction);
+      } finally {
+        this.reratesInFlight.delete(review.placementId);
+      }
     }
   }
 
@@ -471,17 +536,48 @@ export default class TierListCommand implements Command {
   }
 
   private async next(interaction: ChatInputCommandInteraction) {
+    const state = this.manager.getState();
+    if (!state) {
+      await this.requireEvent(interaction);
+      return;
+    }
+    if (this.progressing.has(state)) {
+      await interaction.reply({
+        content: "Placement is already in progress.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    this.progressing.add(state);
+    this.manager.clearAutoAdvanceTimer();
+    this.manager.resumeAutoAdvance();
+    try {
+      await this.nextUnlocked(interaction, state);
+    } finally {
+      this.progressing.delete(state);
+    }
+  }
+
+  private async nextUnlocked(
+    interaction: ChatInputCommandInteraction,
+    state: TierListState
+  ) {
     const ready = await this.requireEvent(interaction);
     if (!ready) return;
 
     await interaction.deferReply();
-    const state = this.manager.getState();
-    if (state?.phase === "anchor") {
+    if (this.manager.getState() !== state) {
+      await interaction.editReply("This tier-list session was replaced.");
+      return;
+    }
+    if (state.phase === "anchor") {
       await interaction.editReply(
         "Anchor community voting is still active. Wait for the anchor pre-phase to finish before using `/tierlist next`."
       );
       return;
     }
+    await this.disableActivePlacementControls(interaction);
+    if (this.manager.getState() !== state) return;
     const count = interaction.options.getInteger("count") ?? 1;
     this.logDebug("next command started", {
       requestedCount: count,
@@ -489,6 +585,7 @@ export default class TierListCommand implements Command {
     });
     let sent = false;
     for (let i = 0; i < count; i++) {
+      if (this.manager.getState() !== state) return;
       const dossier = this.manager.nextDossier();
       if (!dossier) {
         this.logDebug(
@@ -512,7 +609,13 @@ export default class TierListCommand implements Command {
         dossier.displayName,
         !sent
       );
+      if (
+        this.manager.getState() !== state ||
+        this.manager.nextDossier() !== dossier
+      )
+        return;
       const result = await this.placeNextWithJudge(interaction);
+      if (this.manager.getState() !== state) return;
       if (!result) break;
       if ("placement" in result) {
         await this.sendPlacementResult(
@@ -683,7 +786,7 @@ export default class TierListCommand implements Command {
       interaction,
       {
         embeds: [this.placementEmbed(result.placement, "Ollama review")],
-        components: this.placementComponents(),
+        components: [],
       },
       true,
       processingMessage
@@ -849,73 +952,11 @@ export default class TierListCommand implements Command {
   private async placeNextWithJudge(
     interaction: ChatInputCommandInteraction
   ): Promise<PlacementResult | null> {
-    const dossier = this.manager.nextDossier();
-    const state = this.manager.getState();
-    if (!dossier || !state) return null;
-
-    const questionResult = await this.collectCommunityNotes(
-      interaction,
-      dossier
-    );
-    if (questionResult?.action === "skip") {
-      const skipped = this.manager.skipNext();
-      return skipped ? { skipped: skipped.displayName } : null;
-    }
-
-    const manualNotes = this.manager.manualNotesFor(dossier.playerId);
-    const hasLimitedSampleContext = hasAcceptedLimitedSampleContext({
-      communityNotesAccepted: questionResult?.notes.accepted.length,
-      manualNotes,
-    });
-    const payload = buildPlacementPromptPayload(
-      dossier,
-      this.manager.getDossiers(),
-      state,
-      {
-        communityNotesSummary: questionResult?.notes.summary,
-        manualNotes,
-      }
-    );
-    const judged = await this.tierJudge.judge(payload);
-    if (judged.source === "ollama") {
-      const placement = applyLimitedSampleGuardrail(
-        dossier,
-        {
-          playerId: dossier.playerId,
-          displayName: dossier.displayName,
-          score: dossier.score,
-          ...judged.placement,
-        },
-        hasLimitedSampleContext
-      );
-      this.manager.commitPlacement(placement);
-      this.logDebug("placement committed from judge", {
-        player: dossier.displayName,
-        tier: placement.tier,
-        position: placement.position,
-        remaining: this.manager.getState()?.unplacedPlayerIds.length ?? 0,
-      });
-      return { placement, source: "Ollama" };
-    }
-
-    const placement = applyLimitedSampleGuardrail(
-      dossier,
-      buildFallbackPlacement(dossier),
-      hasLimitedSampleContext
-    );
-    this.manager.commitPlacement(placement);
-    this.logDebug("placement committed from fallback", {
-      player: dossier.displayName,
-      tier: placement.tier,
-      position: placement.position,
-      reason: judged.reason,
-      remaining: this.manager.getState()?.unplacedPlayerIds.length ?? 0,
-    });
-    return { placement, source: `fallback: ${judged.reason}` };
+    return this.placeNextWithJudgeFromAnyInteraction(interaction);
   }
 
   private async runAnchorPhase(interaction: ChatInputCommandInteraction) {
-    let state = this.manager.getState();
+    const state = this.manager.getState();
     if (!state || state.phase !== "anchor") return;
 
     const total = state.anchorPlayerIds.length;
@@ -926,7 +967,7 @@ export default class TierListCommand implements Command {
 
     while (true) {
       const anchorState = this.manager.getState();
-      if (!anchorState || anchorState.phase !== "anchor") break;
+      if (anchorState !== state || anchorState.phase !== "anchor") break;
       const dossier = this.manager.currentAnchorDossier();
       if (!dossier) {
         anchorState.phase = "provisional";
@@ -942,6 +983,7 @@ export default class TierListCommand implements Command {
       await pollPromise;
     }
 
+    if (this.manager.getState() !== state) return;
     await this.sendChannelPayload(interaction, {
       content:
         "Anchor pre-phase is complete. Organisers can now use `/tierlist next` to begin provisional placement.",
@@ -954,6 +996,7 @@ export default class TierListCommand implements Command {
     anchorNumber: number,
     total: number
   ) {
+    const poll = this.manager.getActiveAnchor();
     const channelId = this.resolveQuestionChannelId();
     const channel = await interaction.guild?.channels
       .fetch(channelId)
@@ -963,15 +1006,22 @@ export default class TierListCommand implements Command {
       : interaction.channel?.isTextBased()
         ? interaction.channel
         : null;
+    if (!poll || this.manager.getActiveAnchor() !== poll) return;
     if (!target || !("send" in target)) {
       this.manager.finishAnchorPoll();
       return;
     }
-    const sendable = target as { send: (options: unknown) => Promise<unknown> };
-    await sendable.send({
-      content: this.anchorPollContent(dossier, anchorNumber, total),
-      components: this.anchorPollComponents(),
-    });
+    try {
+      poll.channelId = target.id;
+      const message = await target.send({
+        content: this.anchorPollContent(dossier, anchorNumber, total),
+        components: this.anchorPollComponents(),
+      });
+      if (this.manager.getActiveAnchor() === poll) poll.messageId = message.id;
+    } catch {
+      if (this.manager.getActiveAnchor() === poll)
+        this.manager.finishAnchorPoll();
+    }
   }
 
   private anchorPollContent(
@@ -1007,15 +1057,42 @@ export default class TierListCommand implements Command {
   }
 
   private async placeNextFromButton(interaction: ButtonInteraction) {
+    const state = this.manager.getState();
+    if (!state || this.progressing.has(state)) {
+      await interaction.reply({
+        content: "Placement is already in progress or the session has expired.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    this.progressing.add(state);
+    try {
+      await this.placeNextFromButtonUnlocked(interaction, state);
+    } finally {
+      this.progressing.delete(state);
+    }
+  }
+
+  private async placeNextFromButtonUnlocked(
+    interaction: ButtonInteraction,
+    state: TierListState
+  ) {
     this.manager.resumeAutoAdvance();
     this.manager.clearAutoAdvanceTimer();
     await this.disableActivePlacementControls(interaction);
     await interaction.deferUpdate();
+    if (this.manager.getState() !== state) return;
     const dossier = this.manager.nextDossier();
     const processingMessage = dossier
       ? await this.sendProcessingEmbed(interaction, dossier.displayName, false)
       : undefined;
+    if (
+      this.manager.getState() !== state ||
+      this.manager.nextDossier() !== dossier
+    )
+      return;
     const result = await this.placeNextWithJudgeFromAnyInteraction(interaction);
+    if (this.manager.getState() !== state) return;
     if (!result) {
       await interaction.followUp({
         content: "No unplaced players remain.",
@@ -1044,16 +1121,23 @@ export default class TierListCommand implements Command {
     interaction:
       | ChatInputCommandInteraction
       | ButtonInteraction
-      | ModalSubmitInteraction
+      | ModalSubmitInteraction,
+    stillAdmitted: () => boolean = () => true
   ): Promise<PlacementResult | null> {
     const dossier = this.manager.nextDossier();
     const state = this.manager.getState();
     if (!dossier || !state) return null;
 
+    const isCurrent = () =>
+      this.manager.getState() === state &&
+      this.manager.nextDossier() === dossier &&
+      stillAdmitted();
+    if (!isCurrent()) return null;
     const questionResult = await this.collectCommunityNotes(
       interaction,
       dossier
     );
+    if (!isCurrent()) return null;
     if (questionResult?.action === "skip") {
       const skipped = this.manager.skipNext();
       return skipped ? { skipped: skipped.displayName } : null;
@@ -1074,6 +1158,7 @@ export default class TierListCommand implements Command {
       }
     );
     const judged = await this.tierJudge.judge(payload);
+    if (!isCurrent()) return null;
     if (judged.source === "ollama") {
       const placement = applyLimitedSampleGuardrail(
         dossier,
@@ -1120,8 +1205,10 @@ export default class TierListCommand implements Command {
     editInitial: boolean,
     message?: EditablePlacementMessage
   ) {
-    const hasMorePlayers =
-      (this.manager.getState()?.unplacedPlayerIds.length ?? 0) > 0;
+    const state = this.manager.getState();
+    const review = state?.activePlacementReview;
+    if (!review || review.playerId !== result.placement.playerId) return;
+    const hasMorePlayers = (state?.unplacedPlayerIds.length ?? 0) > 0;
     const payload = {
       embeds: [this.placementEmbed(result.placement, result.source)],
       components: hasMorePlayers ? this.placementComponents() : [],
@@ -1132,7 +1219,10 @@ export default class TierListCommand implements Command {
       editInitial,
       message
     );
-    this.manager.setActivePlacementMessage(sent?.id);
+    if (this.manager.getState()?.activePlacementReview === review && state) {
+      this.manager.setActivePlacementMessage(sent?.id);
+      state.progressionMessageId = hasMorePlayers ? sent?.id : undefined;
+    }
   }
 
   private async runFastMode(
@@ -1490,14 +1580,18 @@ export default class TierListCommand implements Command {
     const buttons = [
       new ButtonBuilder()
         .setCustomId(BUTTON_NEXT_PLAYER)
-        .setLabel("Next player")
+        .setLabel(
+          this.manager.getState()?.paused
+            ? "Resume & next player"
+            : "Next player"
+        )
         .setStyle(ButtonStyle.Primary)
         .setDisabled(disabled),
       new ButtonBuilder()
         .setCustomId(BUTTON_PAUSE)
         .setLabel("Pause")
         .setStyle(ButtonStyle.Secondary)
-        .setDisabled(disabled),
+        .setDisabled(disabled || !!this.manager.getState()?.paused),
     ];
     if (!this.manager.getState()?.noCommunityInput) {
       buttons.push(
@@ -1520,7 +1614,11 @@ export default class TierListCommand implements Command {
       });
       return;
     }
-    if (!state?.activePlacementReview || interaction.user.bot) {
+    if (
+      !state?.activePlacementReview?.messageId ||
+      interaction.message.id !== state.activePlacementReview.messageId ||
+      interaction.user.bot
+    ) {
       await interaction.reply({
         content: "There is no active placement to review.",
         flags: MessageFlags.Ephemeral,
@@ -1542,7 +1640,9 @@ export default class TierListCommand implements Command {
     }
 
     const modal = new ModalBuilder()
-      .setCustomId(`${MODAL_RERATE}:${state.activePlacementReview.placementId}`)
+      .setCustomId(
+        `${MODAL_RERATE}:${state.activePlacementReview.placementId}:${interaction.user.id}`
+      )
       .setTitle("Request rerate")
       .addComponents(
         new ActionRowBuilder<TextInputBuilder>().addComponents(
@@ -1567,15 +1667,19 @@ export default class TierListCommand implements Command {
       .find((candidate) => candidate.playerId === placement.playerId);
     if (!dossier) return;
 
+    const review = state.activePlacementReview;
     const result = await this.reviewPlacedPlayer(dossier, placement);
+    if (this.manager.getState()?.activePlacementReview !== review) return;
     await this.refreshActivePlacementMessage(
       interaction,
       result.placement,
       "Ollama review"
     );
+    if (this.manager.getState()?.activePlacementReview !== review) return;
     await this.safePostTierListImageSnapshot(interaction);
+    if (this.manager.getState()?.activePlacementReview !== review) return;
     this.manager.completeActivePlacementReview();
-    this.scheduleAutoAdvanceFromModal(interaction);
+    this.scheduleAutoAdvance(interaction);
   }
 
   private async reviewPlacedPlayer(
@@ -1599,6 +1703,12 @@ export default class TierListCommand implements Command {
       })
     );
 
+    if (
+      this.manager.getState() !== state ||
+      !state.placed[placement.tier].includes(placement)
+    ) {
+      return { placement, changed: false };
+    }
     if (judged.source !== "ollama") {
       this.manager.setPlacementStatusNoteFor(
         dossier.playerId,
@@ -1806,7 +1916,10 @@ export default class TierListCommand implements Command {
   }
 
   private scheduleAutoAdvance(
-    interaction: ChatInputCommandInteraction | ButtonInteraction
+    interaction:
+      | ChatInputCommandInteraction
+      | ButtonInteraction
+      | ModalSubmitInteraction
   ) {
     const state = this.manager.getState();
     const config = this.tierConfig();
@@ -1817,135 +1930,68 @@ export default class TierListCommand implements Command {
       state.activePlacementReview?.thresholdReached ||
       config.autoAdvanceSeconds <= 0
     ) {
-      this.logDebug("auto-advance not scheduled", {
-        hasState: Boolean(state),
-        paused: state?.paused ?? false,
-        remaining: state?.unplacedPlayerIds.length ?? 0,
-        thresholdReached:
-          state?.activePlacementReview?.thresholdReached ?? false,
-        autoAdvanceSeconds: config.autoAdvanceSeconds,
-      });
       return;
     }
 
-    this.logDebug("auto-advance scheduled", {
-      autoAdvanceSeconds: config.autoAdvanceSeconds,
-      remaining: state.unplacedPlayerIds.length,
-    });
     const timer = setTimeout(async () => {
-      const latest = this.manager.getState();
-      if (
-        !latest ||
-        latest.paused ||
-        !latest.unplacedPlayerIds.length ||
-        latest.activePlacementReview?.thresholdReached
-      ) {
-        this.logDebug("auto-advance skipped at timer", {
-          hasState: Boolean(latest),
-          paused: latest?.paused ?? false,
-          remaining: latest?.unplacedPlayerIds.length ?? 0,
-          thresholdReached:
-            latest?.activePlacementReview?.thresholdReached ?? false,
-        });
-        return;
+      const isCurrent = () =>
+        this.manager.getState() === state &&
+        state.autoAdvanceTimer === timer &&
+        !state.paused &&
+        !state.activePlacementReview?.thresholdReached;
+      if (!isCurrent() || this.progressing.has(state)) return;
+      this.progressing.add(state);
+      try {
+        await this.disableActivePlacementControls(interaction);
+        if (!isCurrent()) return;
+        const dossier = this.manager.nextDossier();
+        if (!dossier) return;
+        const processingMessage = await this.sendProcessingEmbed(
+          interaction,
+          dossier.displayName,
+          false
+        );
+        if (!isCurrent() || this.manager.nextDossier() !== dossier) return;
+        const result = await this.placeNextWithJudgeFromAnyInteraction(
+          interaction,
+          isCurrent
+        );
+        if (!result || !("placement" in result) || !isCurrent()) return;
+        await this.sendPlacementResult(
+          interaction,
+          result,
+          false,
+          processingMessage
+        );
+        if (!isCurrent()) return;
+        await this.safePostTierListImageSnapshotOnCadence(interaction);
+        if (!isCurrent()) return;
+        await this.notifyProvisionalComplete(interaction);
+        if (isCurrent()) this.scheduleAutoAdvance(interaction);
+      } finally {
+        this.progressing.delete(state);
       }
-      this.logDebug("auto-advance timer fired", {
-        remaining: latest.unplacedPlayerIds.length,
-      });
-      await this.disableActivePlacementControls(interaction);
-      const dossier = this.manager.nextDossier();
-      const processingMessage = dossier
-        ? await this.sendProcessingEmbed(
-            interaction,
-            dossier.displayName,
-            false
-          )
-        : undefined;
-      const result =
-        await this.placeNextWithJudgeFromAnyInteraction(interaction);
-      if (!result || !("placement" in result)) return;
-      await this.sendPlacementResult(
-        interaction,
-        result,
-        false,
-        processingMessage
-      );
-      await this.safePostTierListImageSnapshotOnCadence(interaction);
-      await this.notifyProvisionalComplete(interaction);
-      this.scheduleAutoAdvance(interaction);
-    }, config.autoAdvanceSeconds * 1000);
-    this.manager.setAutoAdvanceTimer(timer);
-  }
-
-  private scheduleAutoAdvanceFromModal(interaction: ModalSubmitInteraction) {
-    const state = this.manager.getState();
-    const config = this.tierConfig();
-    if (
-      !state ||
-      state.paused ||
-      !state.unplacedPlayerIds.length ||
-      config.autoAdvanceSeconds <= 0
-    ) {
-      this.logDebug("modal auto-advance not scheduled", {
-        hasState: Boolean(state),
-        paused: state?.paused ?? false,
-        remaining: state?.unplacedPlayerIds.length ?? 0,
-        autoAdvanceSeconds: config.autoAdvanceSeconds,
-      });
-      return;
-    }
-
-    this.logDebug("modal auto-advance scheduled", {
-      autoAdvanceSeconds: config.autoAdvanceSeconds,
-      remaining: state.unplacedPlayerIds.length,
-    });
-    const timer = setTimeout(async () => {
-      const latest = this.manager.getState();
-      if (!latest || latest.paused || !latest.unplacedPlayerIds.length) {
-        this.logDebug("modal auto-advance skipped at timer", {
-          hasState: Boolean(latest),
-          paused: latest?.paused ?? false,
-          remaining: latest?.unplacedPlayerIds.length ?? 0,
-        });
-        return;
-      }
-      this.logDebug("modal auto-advance timer fired", {
-        remaining: latest.unplacedPlayerIds.length,
-      });
-      const dossier = this.manager.nextDossier();
-      const processingMessage = dossier
-        ? await this.sendProcessingEmbed(
-            interaction,
-            dossier.displayName,
-            false
-          )
-        : undefined;
-      const result =
-        await this.placeNextWithJudgeFromAnyInteraction(interaction);
-      if (!result || !("placement" in result)) return;
-      await this.sendPlacementResult(
-        interaction,
-        result,
-        false,
-        processingMessage
-      );
-      await this.safePostTierListImageSnapshotOnCadence(interaction);
-      await this.notifyProvisionalComplete(interaction);
-      this.scheduleAutoAdvanceFromModal(interaction);
     }, config.autoAdvanceSeconds * 1000);
     this.manager.setAutoAdvanceTimer(timer);
   }
 
   private async disableActivePlacementControls(
-    interaction: ChatInputCommandInteraction | ButtonInteraction
+    interaction:
+      | ChatInputCommandInteraction
+      | ButtonInteraction
+      | ModalSubmitInteraction
   ) {
-    const messageId = this.manager.getState()?.activePlacementReview?.messageId;
+    const state = this.manager.getState();
+    const messageId = state?.progressionMessageId;
+    if (state) state.progressionMessageId = undefined;
+    if (state?.activePlacementReview)
+      state.activePlacementReview.messageId = undefined;
     if (!messageId || !interaction.channel?.isTextBased()) return;
     const channel = interaction.channel;
     if (!("messages" in channel)) return;
     const message = await channel.messages.fetch(messageId).catch(() => null);
     if (!message) return;
-    await message.edit({ components: this.placementComponents(true) });
+    await message.edit({ components: [] }).catch(() => undefined);
   }
 
   private buildTierListImageRows(
@@ -2047,6 +2093,7 @@ export default class TierListCommand implements Command {
     question: string,
     channelId: string
   ) {
+    const poll = this.manager.getActiveQuestion();
     const channel = await interaction.guild?.channels
       .fetch(channelId)
       .catch(() => null);
@@ -2055,6 +2102,7 @@ export default class TierListCommand implements Command {
       : interaction.channel?.isTextBased()
         ? interaction.channel
         : null;
+    if (!poll || this.manager.getActiveQuestion() !== poll) return;
     if (!target || !("send" in target)) {
       this.manager.finishQuestion(
         "discard",
@@ -2062,11 +2110,21 @@ export default class TierListCommand implements Command {
       );
       return;
     }
-    const sendable = target as { send: (options: unknown) => Promise<unknown> };
-    await sendable.send({
-      content: this.questionContent(question),
-      components: this.questionComponents(),
-    });
+    try {
+      poll.channelId = target.id;
+      const message = await target.send({
+        content: this.questionContent(question),
+        components: this.questionComponents(),
+      });
+      if (this.manager.getActiveQuestion() === poll)
+        poll.messageId = message.id;
+    } catch {
+      if (this.manager.getActiveQuestion() === poll)
+        this.manager.finishQuestion(
+          "discard",
+          this.tierConfig().maxCommunityAnswers
+        );
+    }
   }
 
   private questionContent(question: string, paused = false) {

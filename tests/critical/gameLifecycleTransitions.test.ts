@@ -2,6 +2,7 @@ import { test } from "../framework/test";
 import { assert } from "../framework/assert";
 import {
   createChatInputInteraction,
+  createControlInteraction,
   FakeGuild,
   FakeGuildMember,
 } from "../framework/mocks";
@@ -13,6 +14,11 @@ import RegisterCommand from "../../src/commands/RegisterCommand";
 import UnregisterCommand from "../../src/commands/UnregisterCommand";
 import TeamCommand from "../../src/commands/TeamCommand";
 import { GameInstance } from "../../src/database/GameInstance";
+import { Channels } from "../../src/Channels";
+import {
+  GAME_END_ROUTE,
+  GAME_FINALISE_ROUTE,
+} from "../../src/commands/NormalGameResultControls";
 import { CurrentGameManager } from "../../src/logic/CurrentGameManager";
 import { applyRepair } from "../../src/logic/GameRepair";
 import { ConfigManager } from "../../src/ConfigManager";
@@ -498,9 +504,18 @@ test("Shutdown and duplicate end are blocked through voice movement and plan cap
       member: interaction.member,
       subcommand,
     });
+  const oldFeed = Channels.gameFeed;
+  Channels.gameFeed = { guild } as any;
+  const resultButton = (customId: string, actor = interaction.user.id) =>
+    createControlInteraction("button", customId, actor, {
+      guild,
+      channelId: "results",
+    });
   let ending: Promise<void> | undefined;
   try {
-    ending = command.execute(interaction);
+    ending = command.handleButtonPress(
+      resultButton(GAME_END_ROUTE + game.getLifecycleToken())
+    );
     await movementEntered.promise;
     const duplicate = makeInteraction("end");
     await command.execute(duplicate);
@@ -536,8 +551,25 @@ test("Shutdown and duplicate end are blocked through voice movement and plan cap
         enteredCleanup = true;
       },
     } as any;
-    const finalShutdown = makeInteraction("shutdown");
-    await command.execute(finalShutdown);
+    const review = resultButton(GAME_FINALISE_ROUTE + game.getLifecycleToken());
+    await command.handleButtonPress(review);
+    const confirmId = review.replies.at(-1).payload.components[0].toJSON()
+      .components[0].custom_id;
+    const foreign = resultButton(confirmId, "foreign");
+    await command.handleButtonPress(foreign);
+    assert(!enteredCleanup, "Foreign finalisation rejected");
+    game.gameWinner = "BLUE";
+    await command.handleButtonPress(resultButton(confirmId));
+    assert(!enteredCleanup, "Changed winner invalidates finalisation review");
+    const replacement = resultButton(
+      GAME_FINALISE_ROUTE + game.getLifecycleToken()
+    );
+    await command.handleButtonPress(replacement);
+    const replacementId = replacement.replies
+      .at(-1)
+      .payload.components[0].toJSON().components[0].custom_id;
+    const finalShutdown = resultButton(replacementId);
+    await command.handleButtonPress(finalShutdown);
     assert(
       enteredCleanup &&
         game.isRestarting &&
@@ -549,6 +581,7 @@ test("Shutdown and duplicate end are blocked through voice movement and plan cap
     planRelease.release();
     await ending;
     TeamCommand.instance = originalTeam;
+    Channels.gameFeed = oldFeed;
     (DiscordUtil as any).sendMessage = originalSend;
     game.reset();
   }

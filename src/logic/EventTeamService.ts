@@ -1,4 +1,8 @@
 import { EventRequestError } from "./EventRequestError";
+import {
+  assertCurrentSignupIdentity,
+  projectActiveSignupIdentities,
+} from "./EventIdentityRefresh";
 import { randomUUID } from "crypto";
 import type {
   EventDraftStatus,
@@ -298,6 +302,10 @@ export class EventTeamService {
       throw new EventRequestError(
         "Only confirmed event sign-ups can join teams."
       );
+    const [projected] = await projectActiveSignupIdentities(tx, "OPEN", [
+      signup,
+    ]);
+    assertCurrentSignupIdentity(projected);
     if (kind !== "PLAYER") {
       const captain = await tx.eventTeamMembership.findFirst({
         where: {

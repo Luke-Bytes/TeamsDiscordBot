@@ -4,7 +4,7 @@ This is the short player overview for Friendly Wars. The focused guides cover re
 
 ## Getting help with commands
 
-Use `/help` to choose a task in the private help menu, or select the players scope for the command reference. Discord's slash-command picker remains available. Organiser and development references require the organiser role and appropriate context; development also requires dev mode. For games, start with `/register`, `/registered` and `/team list`; for statistics, use `/stats`, `/leaderboards` and `/season view`. Tournament `/sign up` is separate from friendly-war `/register`. Some commands require a particular channel, captain role, organiser role or game stage. Ask an organiser if a permission or game-state check blocks you.
+Use `/help` to choose a task in the private help menu, or `/help scope:players` for the command reference. The menu includes linking Minecraft, captain preparation, standalone event applications and match reactions, reserves, profiles and statistics, voice rooms, and scenarios. It shows required slash options from the command builder. Organisers get additional task guidance for event matches, moderation, tier-list review and recovery. Discord's slash-command picker remains available. Organiser and development references require the organiser role and appropriate context; development also requires dev mode. For games, start with `/register`, `/registered` and `/team list`; for statistics, use `/stats`, `/leaderboards` and `/season view`. Tournament `/sign up` is separate from friendly-war `/register`. Some commands require a particular channel, captain role, organiser role or game stage. Ask an organiser if a permission or game-state check blocks you.
 
 ## How do I play a Friendly War?
 

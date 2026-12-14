@@ -58,6 +58,7 @@ test("private punishment confirmation is target-bound, single-use and checks org
   const originalPlayer = prismaClient.player.findUnique;
   const originalPunishment = (prismaClient as any).playerPunishment;
   let allowed = true;
+  let revokeOnRead = false;
   let writes = 0;
   let record: any = null;
   const guild = {
@@ -68,11 +69,13 @@ test("private punishment confirmation is target-bound, single-use and checks org
   } as any;
   const opts = { guild, channelId: "staff" };
   try {
-    (prismaClient.player as any).findUnique = async ({ where }: any) =>
-      where.id === player.id &&
-      where.discordSnowflake === player.discordSnowflake
+    (prismaClient.player as any).findUnique = async ({ where }: any) => {
+      if (revokeOnRead) allowed = false;
+      return where.id === player.id &&
+        where.discordSnowflake === player.discordSnowflake
         ? player
         : null;
+    };
     (prismaClient as any).playerPunishment = {
       findMany: async () => (record ? [record] : []),
       findFirst: async () => record,
@@ -129,6 +132,16 @@ test("private punishment confirmation is target-bound, single-use and checks org
         "Exact target is shown"
       );
       assert(writes === 0, "Preview does not write");
+      const replay = createControlInteraction("modal", modalId, "organiser", {
+        ...opts,
+        fields: { reason: "attendance", duration: "7d" },
+      });
+      replay.message.id = "menu";
+      await panel.handleModal(replay);
+      assert(
+        replay.replies[0].payload.flags === MessageFlags.Ephemeral,
+        "Modal cannot be replayed"
+      );
       return preview.components[0].toJSON().components[0].custom_id;
     };
     const confirm = (id: string, user = "organiser") => {
@@ -140,6 +153,15 @@ test("private punishment confirmation is target-bound, single-use and checks org
     allowed = false;
     await panel.handleButton(confirm(denied));
     assert(writes === 0, "Lost role prevents mutation");
+    allowed = true;
+    const lateDenied = await buildConfirmation();
+    revokeOnRead = true;
+    await panel.handleButton(confirm(lateDenied));
+    assert(
+      writes === 0,
+      "Permission loss during identity lookup prevents mutation"
+    );
+    revokeOnRead = false;
     allowed = true;
     const id = await buildConfirmation();
     const foreign = confirm(id, "other");
@@ -158,6 +180,262 @@ test("private punishment confirmation is target-bound, single-use and checks org
       "Exactly one write for selected player"
     );
   } finally {
+    (prismaClient.player as any).findUnique = originalPlayer;
+    (prismaClient as any).playerPunishment = originalPunishment;
+  }
+});
+
+test("Moderation confirmation failure matrix preserves the exact record and never retries uncertain writes", async () => {
+  const originalPlayer = prismaClient.player.findUnique;
+  const originalPunishment = (prismaClient as any).playerPunishment;
+  const originalNow = Date.now;
+  let now = originalNow();
+  let record: any;
+  let attempts = 0;
+  let identity = true;
+  let outcome: "success" | "conflict" | "unknown" | "lost-write" = "success";
+  let expireDuringWrite = false;
+  const guild = {
+    id: "guild",
+    members: { fetch: async () => ({ roles: { cache: { has: () => true } } }) },
+  } as any;
+  const opts = { guild, channelId: "staff" };
+  const fresh = () => ({
+    id: "punishment",
+    playerId: player.id,
+    strikeCount: 2,
+    reasons: ["First", "Second"],
+    punishmentDates: [new Date(now - 2000), new Date(now - 1000)],
+    punishmentExpiry: new Date(now + 60_000),
+  });
+  const clone = () => structuredClone(record);
+  try {
+    Date.now = () => now;
+    (prismaClient.player as any).findUnique = async () =>
+      identity ? player : null;
+    (prismaClient as any).playerPunishment = {
+      findMany: async () => (record ? [clone()] : []),
+      findFirst: async () => {
+        if (expireDuringWrite) now += 8 * 24 * 60 * 60_000;
+        return record ? clone() : null;
+      },
+      update: async ({ where, data }: any) => {
+        attempts++;
+        assert(
+          where.playerId === player.id && where.id === record.id,
+          "CAS includes exact player and punishment"
+        );
+        assert(
+          where.reasons.equals.join(",") === record.reasons.join(","),
+          "CAS includes reviewed history"
+        );
+        assert(
+          where.punishmentDates.equals.length === record.punishmentDates.length,
+          "CAS includes dates"
+        );
+        if (outcome === "conflict")
+          throw Object.assign(new Error("CAS conflict"), { code: "P2025" });
+        if (outcome === "unknown") throw new Error("Persistence unavailable");
+        record = {
+          ...record,
+          ...data,
+          reasons:
+            !Array.isArray(data.reasons) && data.reasons?.push
+              ? [...record.reasons, data.reasons.push]
+              : (data.reasons ?? record.reasons),
+          punishmentDates:
+            !Array.isArray(data.punishmentDates) && data.punishmentDates?.push
+              ? [...record.punishmentDates, data.punishmentDates.push]
+              : (data.punishmentDates ?? record.punishmentDates),
+          strikeCount: data.strikeCount?.increment
+            ? record.strikeCount + data.strikeCount.increment
+            : (data.strikeCount ?? record.strikeCount),
+        };
+        if (outcome === "lost-write")
+          throw new Error("Write acknowledgement lost");
+        return clone();
+      },
+    };
+    for (const action of ["add", "remove", "expunge"] as const) {
+      for (const failure of [
+        "stale",
+        "identity",
+        "deadline",
+        "conflict",
+        "unknown",
+        "lost-write",
+        "lost-response",
+        "success",
+      ] as const) {
+        if (action === "expunge" && failure === "deadline") continue;
+        const startedAt = now;
+        record = fresh();
+        expireDuringWrite = false;
+        attempts = 0;
+        identity = true;
+        outcome = "success";
+        const panel = new ModerationPunishmentPanel();
+        const click = (id: string, message: string) => {
+          const i = createControlInteraction("button", id, "organiser", opts);
+          i.message.id = message;
+          return i;
+        };
+        const entry = panel.entry(
+          { user: { id: "organiser" }, guildId: guild.id, channelId: "staff" },
+          player as any,
+          "review"
+        );
+        const open = click(
+          (entry.toJSON().components[0] as { custom_id: string }).custom_id,
+          "review"
+        );
+        open.fetchReply = async () => ({ id: "menu" });
+        await panel.handleButton(open);
+        const menu = open.replies
+          .at(-1)
+          .payload.components.map((row: any) => row.toJSON());
+        let preview: any;
+        if (action === "expunge") {
+          const select = createControlInteraction(
+            "string-select",
+            menu[1].components[0].custom_id,
+            "organiser",
+            { ...opts, values: ["0"] }
+          );
+          select.message.id = "menu";
+          select.fetchReply = async () => ({ id: "confirmation" });
+          await panel.handleSelect(select);
+          preview = select.replies.at(-1).payload;
+        } else {
+          const request = click(
+            menu[0].components[action === "add" ? 0 : 1].custom_id,
+            "menu"
+          );
+          request.fetchReply = async () => ({ id: "confirmation" });
+          await panel.handleButton(request);
+          if (action === "add") {
+            const form = request.replies.at(-1).payload.toJSON().custom_id;
+            const submit = createControlInteraction(
+              "modal",
+              form,
+              "organiser",
+              { ...opts, fields: { reason: "New reason", duration: "7d" } }
+            );
+            submit.message.id = "menu";
+            submit.fetchReply = async () => ({ id: "confirmation" });
+            await panel.handleModal(submit);
+            preview = submit.replies.at(-1).payload;
+          } else preview = request.replies.at(-1).payload;
+        }
+        const id = preview.components[0].toJSON().components[0].custom_id;
+        const before = JSON.stringify(record);
+        if (failure === "stale")
+          record = { ...record, punishmentExpiry: new Date(now + 120_000) };
+        if (failure === "identity") identity = false;
+        if (failure === "deadline") expireDuringWrite = true;
+        if (
+          failure === "conflict" ||
+          failure === "unknown" ||
+          failure === "lost-write"
+        )
+          outcome = failure;
+        const confirm = click(id, "confirmation");
+        let responseAttempts = 0;
+        if (failure === "lost-response") {
+          confirm.editReply = async () => {
+            responseAttempts++;
+            throw new Error("Discord acknowledgement lost");
+          };
+          confirm.followUp = async (payload: any) => {
+            confirm.replies.push({ type: "followUp", payload });
+          };
+        }
+        let rejected = false;
+        try {
+          await panel.handleButton(confirm);
+        } catch {
+          rejected = true;
+        }
+        const skipped =
+          failure === "stale" ||
+          failure === "identity" ||
+          failure === "deadline";
+        assert(
+          attempts === (skipped ? 0 : 1),
+          action + "/" + failure + ": mutation attempts"
+        );
+        if (failure === "lost-response") {
+          assert(
+            !rejected && responseAttempts === 1,
+            "Successful write never reclassified by delivery failure"
+          );
+          const recovery = confirm.replies.at(-1);
+          assert(
+            recovery.type === "followUp" &&
+              recovery.payload.flags === MessageFlags.Ephemeral &&
+              recovery.payload.content.includes("Punishment change saved") &&
+              recovery.payload.content.includes("/modcheck") &&
+              !recovery.payload.content.includes("New reason") &&
+              !recovery.payload.content.includes(
+                "Discord acknowledgement lost"
+              ),
+            "Committed punishment recovery remains private and contains no sensitive diagnostics"
+          );
+        } else {
+          assert(!rejected, "Handled failure");
+          const content = confirm.replies.at(-1).payload.content;
+          const fragment =
+            skipped || failure === "conflict"
+              ? "state changed"
+              : failure === "unknown" || failure === "lost-write"
+                ? "could not be verified"
+                : "change saved";
+          assert(
+            content.includes(fragment),
+            action + "/" + failure + ": truthful outcome"
+          );
+        }
+        if (
+          failure === "identity" ||
+          failure === "deadline" ||
+          failure === "conflict" ||
+          failure === "unknown"
+        )
+          assert(
+            JSON.stringify(record) === before,
+            "No mutation on rejected write"
+          );
+        if (
+          failure === "success" ||
+          failure === "lost-response" ||
+          failure === "lost-write"
+        ) {
+          if (action === "remove")
+            assert(
+              record.punishmentExpiry === null && record.reasons.length === 2,
+              "Remove preserves history"
+            );
+          if (action === "expunge")
+            assert(
+              record.reasons.join(",") === "Second" && record.strikeCount === 1,
+              "Expunge removes only selected entry"
+            );
+          if (action === "add")
+            assert(
+              record.reasons.length === 3 && record.strikeCount === 3,
+              "Add preserves existing strikes"
+            );
+        }
+        await panel.handleButton(click(id, "confirmation"));
+        assert(
+          attempts === (skipped ? 0 : 1),
+          "Confirmation cannot be replayed"
+        );
+        now = startedAt + 1000;
+      }
+    }
+  } finally {
+    Date.now = originalNow;
     (prismaClient.player as any).findUnique = originalPlayer;
     (prismaClient as any).playerPunishment = originalPunishment;
   }
@@ -194,7 +472,6 @@ test("/modcheck shows punishment history, UUID evidence and IGN verification pri
   const originalEvents = prismaClient.standaloneEvent.findMany;
   const originalSignups = prismaClient.eventSignup.findMany;
   const originalPlayers = prismaClient.player.findMany;
-  const originalFirst = prismaClient.player.findFirst;
   const originalReverse = MojangAPI.uuidToUsername;
   const lookedUp: string[] = [];
   const originalPermission = PermissionsUtil.hasRole;
@@ -213,8 +490,6 @@ test("/modcheck shows punishment history, UUID evidence and IGN verification pri
       };
     };
     MojangAPI.uuidToUsername = async () => player.latestIGN;
-    (prismaClient.player as any).findFirst = async (args: any) =>
-      args.where.primaryMinecraftAccount === firstUUID ? player : null;
     MinecraftNameHistoryAPI.lookupByUUID = async (uuid, scope) => {
       assert(
         scope?.guildId === "guild-1",
@@ -274,6 +549,10 @@ test("/modcheck shows punishment history, UUID evidence and IGN verification pri
       ];
     };
     (prismaClient.player as any).findMany = async (args: any) => {
+      if (args.where.primaryMinecraftAccount?.equals)
+        return args.where.primaryMinecraftAccount.equals === firstUUID
+          ? [player]
+          : [];
       if (args.where.minecraftAccounts?.has) return [player];
       if (args.where.id?.not) return [];
       assert(args.where.NOT.id === player.id, "Exclude current player");
@@ -406,7 +685,6 @@ test("/modcheck shows punishment history, UUID evidence and IGN verification pri
     (prismaClient.standaloneEvent as any).findMany = originalEvents;
     (prismaClient.eventSignup as any).findMany = originalSignups;
     (prismaClient.player as any).findMany = originalPlayers;
-    (prismaClient.player as any).findFirst = originalFirst;
     MojangAPI.uuidToUsername = originalReverse;
     (PermissionsUtil as any).hasRole = originalPermission;
     (MojangAPI as any).lookupUsername = originalLookup;

@@ -24,6 +24,12 @@ import { createGameStartPrompt } from "./GameCommand";
 import { captainBanRow, captainBanWindowOpen } from "./CaptainClassBanControls";
 import { teamGenerationRow } from "./NormalTeamGeneration";
 import TeamCommand from "./TeamCommand";
+import { winnerSelectionRow } from "./WinnerCommand";
+import { gameResultRow } from "./NormalGameResultControls";
+import { mvpVotingRow } from "./MVPCommand";
+import { attendanceButton } from "./MissingCommand";
+import { needRequestButton } from "./NeedCommand";
+import { planPreparationButton } from "./PlanCommand";
 
 /** Reopen from /registered or a current feed; never adopt a newer game. */
 export async function openNormalGamePanel(interaction: ButtonInteraction) {
@@ -158,6 +164,17 @@ export async function openNormalGamePanel(interaction: ButtonInteraction) {
           ? "In your team chat, use `/mvp vote` to vote for a teammate who is not a captain or yourself."
           : "No eligible teammate to vote for.",
     });
+  if (
+    game.isFinished &&
+    team &&
+    !game.hasVotedMvp(member.id) &&
+    game.endWorkflowStatus === "idle" &&
+    teamChat?.id === interaction.channelId &&
+    game
+      .getPlayersOfTeam(team)
+      .some((p) => !p.captain && p.discordSnowflake !== member.id)
+  )
+    rows.push(mvpVotingRow(game));
   if (!game.isFinished && start === "idle") {
     if (
       PermissionsUtil.isChannel(
@@ -204,10 +221,32 @@ export async function openNormalGamePanel(interaction: ButtonInteraction) {
       value:
         "In your team chat, use `/plan make` to prepare a plan and `/missing` to check your team's attendance without selecting a team.",
     });
+    navigation.addComponents(attendanceButton(token));
+    if (
+      teamChat?.id === interaction.channelId &&
+      team &&
+      game.getPlayersOfTeam(team).filter((p) => p.ignUsed).length >= 3
+    )
+      navigation.addComponents(planPreparationButton(token));
+    if (
+      game.teamsDecidedBy &&
+      !game.gameWinner &&
+      start !== "starting" &&
+      !TeamCommand.instance?.isTeamPickingSessionActive()
+    )
+      navigation.addComponents(needRequestButton(token));
     if (captainBanWindowOpen(game, member.id))
       rows.push(captainBanRow(game, member.id));
   }
   if (organiser) {
+    if (
+      (game.isFinished || start === "started") &&
+      game.endWorkflowStatus === "idle"
+    ) {
+      rows.push(winnerSelectionRow(token));
+      const result = gameResultRow(game);
+      if (result) rows.push(result);
+    }
     if (game.endWorkflowStatus !== "idle")
       embed.addFields({
         name: "Next step",

@@ -167,7 +167,12 @@ export async function eventTeamAutocomplete(
           }))
         : (await eventService.roster(guildId, event.id))
             .filter((r) => r.status === "CONFIRMED")
-            .map((r) => ({ name: r.minecraftUsername, value: r.id }));
+            .map((r) => ({
+              name:
+                r.minecraftUsername +
+                (r.identityIssue ? " — account review" : ""),
+              value: r.id,
+            }));
     await i.respond(
       options
         .filter((o) => `${o.name} ${o.value}`.toLowerCase().includes(query))

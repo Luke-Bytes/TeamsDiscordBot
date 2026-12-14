@@ -10,9 +10,11 @@ import {
 } from "../logic/EventGameRoster";
 import {
   effectiveRoster,
+  currentRosterNames,
   overlaps,
   guestRoster,
   participantTeams,
+  participantChoices,
   verifiedRosterTeam,
   rosterLocked,
   sameRosterIdentity,
@@ -92,19 +94,20 @@ export async function swapPlayerChoices(
     const eligible = rows.flatMap((row) => row.eligible);
     return rosterPlayerChoices(
       game,
-      roster.map((player) => {
-        const current = eligible.find((p) => sameRosterIdentity(player, p));
-        return current
-          ? { ...player, minecraftUsername: current.minecraftUsername }
-          : player;
-      }),
+      currentRosterNames(roster, eligible),
       query
     );
   }
   if (!outgoing) return [];
   // Suggestions are advisory: use the same frozen identity and live reaction
   // checks as execution, and never advertise a substitute on unknown evidence.
-  const out = resolveRosterPlayer(roster, swapPlayerInput(game, outgoing));
+  const eligible = (await reads.eligibility(game)).flatMap(
+    (row) => row.eligible
+  );
+  const out = resolveRosterPlayer(
+    currentRosterNames(roster, eligible),
+    swapPlayerInput(game, outgoing)
+  );
   const row = (await reads.live(guild, game, [out.teamId]))[0];
   if (!row?.verified || row.teamId !== out.teamId) return [];
   return rosterPlayerChoices(game, row.substitutes, query);
@@ -246,7 +249,7 @@ export async function eventGameRosterAutocomplete(
             const parts = query.split(/[,\s]+/);
             const needle = parts.pop()!.toLowerCase();
             const prefix = parts.filter(Boolean).join(", ");
-            return players
+            return participantChoices(game, team.id, players)
               .filter(
                 (p) =>
                   p.minecraftUsername.toLowerCase().includes(needle) &&
@@ -258,7 +261,7 @@ export async function eventGameRosterAutocomplete(
               )
               .map((p) => ({
                 name: p.minecraftUsername,
-                value: [prefix, p.minecraftUsername].filter(Boolean).join(", "),
+                value: [prefix, p.discordUserId].filter(Boolean).join(", "),
               }))
               .filter((p) => p.value.length <= 100)
               .slice(0, 25);
@@ -313,9 +316,12 @@ export async function eventGameRosterAutocomplete(
                 .map((s) => ({ ...s, name: s.name.slice(0, 100) }));
             return rosterPlayerChoices(
               game,
-              effectiveRoster(game).filter(
-                (p) => !game.teamIds.includes(p.teamId)
-              ),
+              currentRosterNames(
+                effectiveRoster(game),
+                (await currentRosterEligibility(prismaClient, game)).flatMap(
+                  (row) => row.eligible
+                )
+              ).filter((p) => !game.teamIds.includes(p.teamId)),
               query
             );
           }

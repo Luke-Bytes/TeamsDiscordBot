@@ -647,8 +647,12 @@ test("Tier-list question buttons remain organiser-only", async () => {
   const command = new TierListCommand() as any;
   let replyPayload: any;
   let deferred = false;
-
+  const dossier = lowSampleDossier("permission-test");
+  command.manager.start([dossier]);
+  const pending = command.manager.beginQuestion(dossier, "questions", 10000, 5);
+  command.manager.getActiveQuestion().messageId = "question";
   await command.handleButtonPress({
+    message: { id: "question" },
     customId: "tierlist:question-pause",
     guild: {},
     member: { roles: { cache: { has: () => false } } },
@@ -665,6 +669,8 @@ test("Tier-list question buttons remain organiser-only", async () => {
     String(replyPayload?.content).includes("Only organisers"),
     "Non-organiser should receive a permission message"
   );
+  command.manager.finishQuestion("discard", 5);
+  await pending;
 });
 
 test("Tier-list public context buttons bypass organiser-only controls", async () => {
@@ -678,8 +684,21 @@ test("Tier-list public context buttons bypass organiser-only controls", async ()
     5
   );
   let replyPayload: any;
-
+  command.manager.getActiveQuestion().messageId = "current-question";
   await command.handleButtonPress({
+    message: { id: "previous-question" },
+    customId: "tierlist:extend-time",
+    user: { id: "non-organiser" },
+    reply: async (payload: any) => {
+      replyPayload = payload;
+    },
+  } as any);
+  assert(
+    replyPayload.content.includes("no longer current"),
+    "Old poll cannot extend current question"
+  );
+  await command.handleButtonPress({
+    message: { id: "current-question" },
     customId: "tierlist:extend-time",
     user: { id: "non-organiser" },
     guild: {},
@@ -708,6 +727,7 @@ test("Tier-list old names posts de-duped escaped stored names publicly", async (
   dossier.displayName = "Current_Name";
   command.manager.start([dossier]);
   const promise = command.manager.beginQuestion(dossier, "questions", 10000, 5);
+  command.manager.getActiveQuestion().messageId = "question";
   const originalFindUnique = (prismaClient as any).player.findUnique;
   let replyPayload: any;
 
@@ -722,6 +742,7 @@ test("Tier-list old names posts de-duped escaped stored names publicly", async (
   try {
     await command.handleButtonPress({
       customId: "tierlist:old-names",
+      message: { id: "question" },
       reply: async (payload: any) => {
         replyPayload = payload;
       },
@@ -2090,20 +2111,29 @@ test("Tier-list next button advances one player at a time and retires controls a
     autoAdvanceSeconds: 0,
   };
   const command = new TierListCommand() as any;
-  command.manager.start(buildAllSeasonTierDossiers(fixture()).slice(0, 2));
+  const state = command.manager.start(
+    buildAllSeasonTierDossiers(fixture()).slice(0, 2)
+  );
+  state.progressionMessageId = "initial-placement";
   command.tierJudge = judgeForPayload();
   const payloads: any[] = [];
+  let messageSequence = 0;
 
   try {
-    const clickNext = () =>
+    const clickNext = (messageId = state.progressionMessageId) =>
       command.handleButtonPress({
         customId: "tierlist:placement-next",
+        message: { id: messageId },
+        reply: async (payload: any) => {
+          payloads.push(payload);
+        },
         guild: {},
         member: { roles: { cache: { has: () => true } } },
         channel: { isTextBased: () => false },
         deferUpdate: async () => {},
         followUp: async (payload: any) => {
           payloads.push(payload);
+          return { id: "placement-" + ++messageSequence };
         },
       } as any);
     await clickNext();
@@ -2119,6 +2149,12 @@ test("Tier-list next button advances one player at a time and retires controls a
     assert(
       payloads[1].embeds[0].toJSON().title.startsWith("🤖 AI Verdict: "),
       "Next button should emit a verdict embed"
+    );
+    payloads.length = 0;
+    await clickNext("initial-placement");
+    assert(
+      state.placementCount === 1,
+      "Old placement button cannot advance again"
     );
     payloads.length = 0;
     await clickNext();
@@ -2440,8 +2476,11 @@ test("Tier-list pause button cancels auto-advance", async () => {
   const command = new TierListCommand() as any;
   const state = command.manager.start(buildAllSeasonTierDossiers(fixture()));
   command.manager.setAutoAdvanceTimer(setTimeout(() => {}, 10000));
-
+  state.progressionMessageId = "placement";
   await command.handleButtonPress({
+    message: { id: "placement" },
+    update: async () => {},
+    followUp: async () => {},
     customId: "tierlist:placement-pause",
     guild: {},
     member: { roles: { cache: { has: () => true } } },
@@ -2451,6 +2490,66 @@ test("Tier-list pause button cancels auto-advance", async () => {
 
   assert(state.paused, "Pause should mark the event paused");
   assert(!state.autoAdvanceTimer, "Pause should clear the timer");
+});
+
+test("Replacing a tier-list session settles its old poll and cancels progression", async () => {
+  const manager = new TierListEventManager();
+  const dossiers = buildAllSeasonTierDossiers(fixture());
+  const old = manager.start(dossiers);
+  const pending = manager.beginQuestion(dossiers[0], "channel", 10000, 5);
+  manager.setAutoAdvanceTimer(setTimeout(() => {}, 10000));
+  const replacement = manager.start(dossiers);
+  assert(!old.autoAdvanceTimer, "Old progression timer must be cleared");
+  assert((await pending).action === "discard", "Old question must settle");
+  assert(manager.getState() === replacement, "Replacement remains current");
+  assert(!manager.getActiveQuestion(), "Old question must not survive");
+  manager.reset();
+});
+
+test("Pausing in-flight tier-list auto-advance discards its judge result", async () => {
+  const config = ConfigManager.getConfig();
+  const originalTierList = config.tierList;
+  config.tierList = {
+    enabledCommunityQuestions: false,
+    image: { enabled: false },
+    autoAdvanceSeconds: 1,
+  };
+  const command = new TierListCommand() as any;
+  const state = command.manager.start(
+    buildAllSeasonTierDossiers(fixture()).slice(0, 2),
+    { noCommunityInput: true }
+  );
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let entered = false;
+  command.tierJudge = {
+    judge: async () => {
+      entered = true;
+      await pending;
+      return { source: "fallback", reason: "offline" };
+    },
+  };
+  try {
+    await withImmediateTimers(async () => {
+      command.scheduleAutoAdvance({
+        followUp: async () => ({ id: "processing" }),
+        channel: { isTextBased: () => false },
+      });
+      await waitForTick();
+      assert(entered, "Timer should reach the pending judge");
+      command.manager.pauseAutoAdvance();
+      release();
+      await waitForTick();
+      assert(state.placementCount === 0, "Paused timer must not commit");
+      assert(!state.autoAdvanceTimer, "Paused timer must not reschedule");
+    });
+  } finally {
+    release();
+    command.manager.reset();
+    config.tierList = originalTierList;
+  }
 });
 
 test("Tier-list auto-advance places the next player after delay", async () => {
@@ -2500,11 +2599,13 @@ test("Tier-list rerate votes dedupe and reach threshold once", async () => {
     score: dossiers[0].score,
   });
 
+  command.manager.setActivePlacementMessage("review-message");
   for (const userId of ["u1", "u1", "u2", "u3"]) {
     await command.handleButtonPress({
       customId: "tierlist:placement-rerate",
       guild: {},
       user: { id: userId, bot: false },
+      message: { id: "review-message" },
       showModal: async () => {},
       reply: async () => {},
     } as any);
@@ -2553,6 +2654,53 @@ test("Tier-list no-community-input mode rejects stale rerate buttons", async () 
   );
 });
 
+test("Tier-list rerate forms reject foreign users, replay and replaced placements", async () => {
+  const command = new TierListCommand() as any;
+  const dossiers = buildAllSeasonTierDossiers(fixture()).slice(0, 1);
+  const startReview = () => {
+    const state = command.manager.start(dossiers);
+    command.manager.commitPlacement({
+      playerId: dossiers[0].playerId,
+      displayName: dossiers[0].displayName,
+      tier: "B",
+      position: "mid",
+      reasoning: "test",
+      confidence: "medium",
+      score: dossiers[0].score,
+    });
+    command.manager.setActivePlacementMessage("review-message");
+    command.manager.recordRerateVote("u1", false, 10);
+    return state.activePlacementReview;
+  };
+  const review = startReview();
+  const customId = `tierlist:rerate-modal:${review.placementId}:u1`;
+  const submit = (userId: string, messageId = "review-message") =>
+    command.handleModalSubmit({
+      customId,
+      user: { id: userId },
+      message: { id: messageId },
+      fields: { getTextInputValue: () => "Valid evidence about team impact." },
+      reply: async () => {},
+    });
+  await submit("u2");
+  await submit("u1", "foreign-message");
+  assert(review.justifications.length === 0, "Foreign forms must not write");
+  await submit("u1");
+  await submit("u1");
+  assert(review.justifications.length === 1, "Form may be consumed once");
+  const replacement = startReview();
+  assert(
+    replacement.placementId !== review.placementId,
+    "Replacement review needs a distinct identity"
+  );
+  await submit("u1");
+  assert(
+    replacement.justifications.length === 0,
+    "Old forms must not modify replacement reviews"
+  );
+  command.manager.reset();
+});
+
 test("Tier-list successful rerate updates existing placement", async () => {
   const command = new TierListCommand() as any;
   const dossiers = buildAllSeasonTierDossiers(fixture()).slice(0, 1);
@@ -2566,6 +2714,7 @@ test("Tier-list successful rerate updates existing placement", async () => {
     confidence: "medium",
     score: dossiers[0].score,
   });
+  command.manager.setActivePlacementMessage("review-message");
   command.manager.recordRerateVote("u1", false, 1);
   command.tierJudge = {
     judge: async () => ({
@@ -2580,7 +2729,9 @@ test("Tier-list successful rerate updates existing placement", async () => {
   };
 
   await command.handleModalSubmit({
-    customId: "tierlist:rerate-modal:test",
+    customId: `tierlist:rerate-modal:${state.activePlacementReview?.placementId}:u1`,
+    user: { id: "u1" },
+    message: { id: "review-message" },
     fields: { getTextInputValue: () => "Stronger value against placed peers." },
     reply: async () => {},
     channel: { isTextBased: () => false },
@@ -2606,13 +2757,16 @@ test("Tier-list failed rerate leaves placement unchanged", async () => {
     confidence: "medium",
     score: dossiers[0].score,
   });
+  command.manager.setActivePlacementMessage("review-message");
   command.manager.recordRerateVote("u1", false, 1);
   command.tierJudge = {
     judge: async () => ({ source: "fallback", reason: "offline" }),
   };
 
   await command.handleModalSubmit({
-    customId: "tierlist:rerate-modal:test",
+    customId: `tierlist:rerate-modal:${state.activePlacementReview?.placementId}:u1`,
+    user: { id: "u1" },
+    message: { id: "review-message" },
     fields: { getTextInputValue: () => "Please review their team impact." },
     reply: async () => {},
     channel: { isTextBased: () => false },

@@ -13,14 +13,45 @@ import { CurrentGameManager } from "../logic/CurrentGameManager";
 import { PermissionsUtil } from "../util/PermissionsUtil";
 import { DiscordUtil } from "../util/DiscordUtil";
 import { escapeIgn } from "../util/Utils";
+import { Channels } from "../Channels";
+import { fetchGuildMember } from "../util/DiscordFailures";
+
+export const WINNER_RED_ROUTE = "ux:fwwinner:red:";
+export const WINNER_BLUE_ROUTE = "ux:fwwinner:blue:";
+
+export function winnerSelectionRow(token: string) {
+  return new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(WINNER_RED_ROUTE + token)
+      .setLabel("Red wins")
+      .setStyle(ButtonStyle.Danger),
+    new ButtonBuilder()
+      .setCustomId(WINNER_BLUE_ROUTE + token)
+      .setLabel("Blue wins")
+      .setStyle(ButtonStyle.Primary)
+  );
+}
 
 export default class WinnerCommand implements Command {
   name = "winner";
   description = "Sets the winning team.";
-  buttonIds = ["winner_confirm_yes", "winner_confirm_no"];
+  interactionNamespace = "ux:fwwinner:" as const;
+  buttonIds = [
+    "winner_confirm_yes",
+    "winner_confirm_no",
+    WINNER_RED_ROUTE,
+    WINNER_BLUE_ROUTE,
+  ];
   private pendingConfirmations = new Map<
     string,
-    { userId: string; team: "RED" | "BLUE"; lifecycleToken: string }
+    {
+      userId: string;
+      team: "RED" | "BLUE";
+      lifecycleToken: string;
+      guildId: string | null;
+      channelId: string;
+      expiresAt: number;
+    }
   >();
 
   data = new SlashCommandBuilder()
@@ -43,6 +74,7 @@ export default class WinnerCommand implements Command {
     );
 
   async execute(interaction: ChatInputCommandInteraction) {
+    const token = CurrentGameManager.getCurrentGame().getLifecycleToken();
     const isAuthorized = await PermissionsUtil.isUserAuthorised(interaction);
     if (!isAuthorized) return;
 
@@ -56,9 +88,21 @@ export default class WinnerCommand implements Command {
       return;
     }
 
+    await this.openConfirmation(interaction, team, token);
+  }
+
+  private async openConfirmation(
+    interaction: ChatInputCommandInteraction | ButtonInteraction,
+    team: "RED" | "BLUE",
+    token: string
+  ) {
     try {
       const game = CurrentGameManager.getCurrentGame();
-      if (!game.announced || game.isRestarting) {
+      if (
+        game.getLifecycleToken() !== token ||
+        !game.announced ||
+        game.isRestarting
+      ) {
         await interaction.reply({
           content: "No active game can accept a winner right now.",
           flags: MessageFlags.Ephemeral,
@@ -128,10 +172,22 @@ export default class WinnerCommand implements Command {
         console.error("Failed to capture winner confirmation message.");
         return;
       }
+      if (game.getLifecycleToken() !== token || game.isRestarting) return;
+      const now = Date.now();
+      for (const [id, pending] of this.pendingConfirmations)
+        if (pending.expiresAt <= now) this.pendingConfirmations.delete(id);
+      while (this.pendingConfirmations.size >= 512) {
+        const oldest = this.pendingConfirmations.keys().next().value;
+        if (oldest === undefined) break;
+        this.pendingConfirmations.delete(oldest);
+      }
       this.pendingConfirmations.set(message.id, {
         userId: interaction.user.id,
-        team: team as "RED" | "BLUE",
-        lifecycleToken: game.getLifecycleToken(),
+        team,
+        lifecycleToken: token,
+        guildId: interaction.guildId,
+        channelId: interaction.channelId,
+        expiresAt: now + 15 * 60_000,
       });
     } catch (error) {
       console.error("Failed to set game winner: ", error);
@@ -142,8 +198,36 @@ export default class WinnerCommand implements Command {
   }
 
   async handleButtonPress(interaction: ButtonInteraction): Promise<void> {
+    const game = CurrentGameManager.getCurrentGame();
+    const token = game.getLifecycleToken();
+    if (
+      interaction.customId === WINNER_RED_ROUTE + token ||
+      interaction.customId === WINNER_BLUE_ROUTE + token
+    ) {
+      if (
+        !interaction.guild ||
+        interaction.guild.id !== Channels.gameFeed?.guild?.id ||
+        !PermissionsUtil.hasRole(
+          interaction.guild.members.cache.get(interaction.user.id),
+          "organiserRole"
+        )
+      ) {
+        await interaction.reply({
+          content:
+            "Only organisers can select a winner in the current game server.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await this.openConfirmation(
+        interaction,
+        interaction.customId === WINNER_RED_ROUTE + token ? "RED" : "BLUE",
+        token
+      );
+      return;
+    }
     const pending = this.pendingConfirmations.get(interaction.message.id);
-    if (!pending) {
+    if (!pending || pending.expiresAt <= Date.now()) {
       await interaction.reply({
         content: "This confirmation has expired.",
         flags: MessageFlags.Ephemeral,
@@ -158,8 +242,9 @@ export default class WinnerCommand implements Command {
       return;
     }
 
-    const game = CurrentGameManager.getCurrentGame();
     if (
+      interaction.guildId !== pending.guildId ||
+      interaction.channelId !== pending.channelId ||
       game.getLifecycleToken() !== pending.lifecycleToken ||
       !game.announced ||
       game.isRestarting
@@ -181,6 +266,26 @@ export default class WinnerCommand implements Command {
         content: "Winner set cancelled.",
         embeds: [],
         components: [],
+      });
+      return;
+    }
+
+    const member = interaction.guild
+      ? await fetchGuildMember(interaction.guild, interaction.user.id).catch(
+          () => null
+        )
+      : null;
+    if (
+      !member ||
+      !PermissionsUtil.hasRole(member, "organiserRole") ||
+      game.getLifecycleToken() !== pending.lifecycleToken ||
+      game.isRestarting ||
+      !game.announced
+    ) {
+      await interaction.reply({
+        content:
+          "The game changed or you no longer have permission to set its winner.",
+        flags: MessageFlags.Ephemeral,
       });
       return;
     }

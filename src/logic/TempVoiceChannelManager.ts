@@ -46,7 +46,7 @@ export type CreateTempVoiceOptions = {
 export type CreateTempVoiceResult =
   | { ok: true; record: TemporaryVoiceChannelRecord; channel: VoiceChannel }
   | { ok: false; reason: "exists"; record: TemporaryVoiceChannelRecord }
-  | { ok: false; reason: "missing_category" };
+  | { ok: false; reason: "missing_category" | "creation_unverified" };
 
 const EXPIRY_MS = 12 * 60 * 60 * 1000;
 
@@ -57,6 +57,7 @@ export class TempVoiceChannelManager {
   private readonly autoLockTimers = new Map<string, NodeJS.Timeout>();
   private readonly scheduledExpiryDelays = new Map<string, number>();
   private readonly mutationTails = new Map<string, Promise<void>>();
+  private readonly uncertainCreations = new Map<string, string>();
 
   private async serialize<T>(
     guildId: string,
@@ -93,8 +94,25 @@ export class TempVoiceChannelManager {
       ConfigManager.getConfig().channels.temporaryVoiceCategory;
     if (!categoryId) return { ok: false, reason: "missing_category" };
 
+    const ownerKey = `${options.guild.id}:${options.ownerId}`;
     const existing = await this.findByOwner(options.guild.id, options.ownerId);
-    if (existing) return { ok: false, reason: "exists", record: existing };
+    const uncertainChannelId = this.uncertainCreations.get(ownerKey);
+    if (existing) {
+      if (uncertainChannelId === existing.channelId) {
+        this.uncertainCreations.delete(ownerKey);
+        this.schedule(existing, options.guild);
+      }
+      return { ok: false, reason: "exists", record: existing };
+    }
+    if (uncertainChannelId) {
+      try {
+        if (await this.fetchVoiceChannel(options.guild, uncertainChannelId))
+          return { ok: false, reason: "creation_unverified" };
+      } catch {
+        return { ok: false, reason: "creation_unverified" };
+      }
+      this.uncertainCreations.delete(ownerKey);
+    }
 
     const now = options.now ?? new Date();
     const expiresAt = new Date(now.getTime() + EXPIRY_MS);
@@ -144,11 +162,11 @@ export class TempVoiceChannelManager {
     } catch (error) {
       // A failed acknowledgement cannot prove the DB record wasn't created.
       // Preserve the Discord channel and identify the orphan for operator review.
+      this.uncertainCreations.set(ownerKey, channel.id);
       console.error(
-        `[temp-voice] record creation uncertain guild=${options.guild.id} channel=${channel.id}; inspect before manual cleanup`,
-        error
+        `[temp-voice] record creation uncertain guild=${options.guild.id} channel=${channel.id} code=${discordErrorCode(error) ?? "other"}; inspect before manual cleanup`
       );
-      throw error;
+      return { ok: false, reason: "creation_unverified" };
     }
 
     this.schedule(record, options.guild);
@@ -454,23 +472,41 @@ export class TempVoiceChannelManager {
     const previous = this.timers.get(record.channelId);
     if (previous) clearTimeout(previous);
     const timer = setTimeout(() => {
-      void this.deleteExact(record, guild)
-        .then((deleted) => {
-          if (!deleted && this.timers.get(record.channelId) === timer)
-            this.clearTimers(record.channelId);
-        })
-        .catch((error) => {
-          console.error(
-            `[temp-voice] expiry deletion unverified channel=${record.channelId} code=${discordErrorCode(error) ?? "other"}`
-          );
-          // Every retry performs a fresh exact-record and Discord verification first.
-          if (this.timers.get(record.channelId) === timer)
-            this.scheduleExpiry(record, guild, 60_000);
-        });
+      void this.expireIfDue(record, guild, timer).catch((error) => {
+        console.error(
+          `[temp-voice] expiry deletion unverified channel=${record.channelId} code=${discordErrorCode(error) ?? "other"}`
+        );
+        // Every retry performs a fresh exact-record and Discord verification first.
+        if (this.timers.get(record.channelId) === timer)
+          this.scheduleExpiry(record, guild, 60_000);
+      });
     }, delay);
     timer.unref?.();
     this.timers.set(record.channelId, timer);
     this.scheduledExpiryDelays.set(record.channelId, delay);
+  }
+
+  /** Timer callbacks must revalidate expiry and generation after queue admission. */
+  private async expireIfDue(
+    record: TemporaryVoiceChannelRecord,
+    guild: Guild,
+    timer: NodeJS.Timeout
+  ): Promise<void> {
+    await this.serialize(guild.id, record.ownerId, async () => {
+      if (this.timers.get(record.channelId) !== timer) return;
+      const latest = await this.findExact(guild.id, record.channelId);
+      if (this.timers.get(record.channelId) !== timer) return;
+      if (!latest || latest.ownerId !== record.ownerId) {
+        this.clearTimers(record.channelId);
+        return;
+      }
+      const remaining = latest.expiresAt.getTime() - Date.now();
+      if (remaining > 0) {
+        this.scheduleExpiry(latest, guild, remaining);
+        return;
+      }
+      await this.deleteRecordUnlocked(latest, guild);
+    });
   }
 
   private async autoLockIfDue(

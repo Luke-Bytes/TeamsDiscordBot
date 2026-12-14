@@ -154,6 +154,7 @@ export interface GuildResources {
   organiser: Role | null;
   gameRoomRoles: Map<string, Set<string>>;
   gameRoomChannelIds: Set<string>;
+  gameRoomChannelClaims: Map<string, number>;
 }
 
 export async function loadGuildResources(
@@ -176,11 +177,15 @@ export async function loadGuildResources(
   const category = channels.get(config.channels.eventCategory || "");
   const gameRoomRoles = new Map<string, Set<string>>();
   const rooms = games.flatMap(gameRooms);
+  const gameRoomChannelClaims = new Map<string, number>();
+  for (const room of rooms)
+    if (room.channelId)
+      gameRoomChannelClaims.set(
+        room.channelId,
+        (gameRoomChannelClaims.get(room.channelId) ?? 0) + 1
+      );
   for (const room of rooms) {
-    if (
-      !room.channelId ||
-      rooms.filter((r) => r.channelId === room.channelId).length !== 1
-    )
+    if (!room.channelId || gameRoomChannelClaims.get(room.channelId) !== 1)
       continue;
     const channel = channels.get(room.channelId);
     if (
@@ -212,9 +217,8 @@ export async function loadGuildResources(
         : null,
     organiser: roles.get(config.roles.organiserRole) || null,
     gameRoomRoles,
-    gameRoomChannelIds: new Set(
-      rooms.flatMap((room) => (room.channelId ? [room.channelId] : []))
-    ),
+    gameRoomChannelIds: new Set(gameRoomChannelClaims.keys()),
+    gameRoomChannelClaims,
   };
 }
 

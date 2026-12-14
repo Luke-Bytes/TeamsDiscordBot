@@ -12,7 +12,7 @@ npx esbuild tests/temporary/run-recover-game.ts --bundle --platform=node --targe
 node dist/tests/recover-game-temporary.js
 ```
 
-As of 21 November 2026 the suite covers **129 scenarios (129/129 passing)**:
+The 14 December 2026 offline run passed **134/134** cases, including component MVP confirmations with a verified target marker, rejection of mismatched markers and rejection of missing markers. As of 21 November 2026 the suite covered **129 scenarios (129/129 passing)**:
 the original 75 (previously 68 passing and 7 failing), plus 30 additional
 adversarial cases, four post-game recovery guards, four IGN/UUID identity guards,
 twelve MVP-vote recovery guards and four in-place repair guards.

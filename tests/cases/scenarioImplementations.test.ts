@@ -1264,6 +1264,177 @@ test("Captain's Wildcards veto restrictions and Switcheroo preserve team size an
   );
   assert(!!captainsWildcards.publicResult, "credit and history are auditable");
 });
+test("Cursed Classes real coordinator journey reveals only after both submissions and preserves completed recovery", async () => {
+  const { game, players, sides } = fixture(8, true);
+  const previousTeam = TeamCommand.instance;
+  const previousFeed = Channels.gameFeed;
+  const previousPicking = Channels.teamPicking;
+  const previousSend = DiscordUtil.sendMessage;
+  const messages: string[] = [];
+  const privateMessages: Array<{ user: string; content: string }> = [];
+  const client = {
+    users: {
+      fetch: async (user: string) => ({
+        send: async (payload: any) => {
+          privateMessages.push({ user, content: payload.content });
+        },
+      }),
+    },
+  };
+  const sc = new ScenarioCoordinator(game);
+  Object.assign(game, {
+    scenarios: sc,
+    startTime: new Date(Date.now() + 30 * 60_000),
+  });
+  try {
+    TeamCommand.instance = undefined;
+    Channels.gameFeed = { client } as any;
+    Channels.teamPicking = { client } as any;
+    (DiscordUtil as any).sendMessage = async (
+      _channel: string,
+      payload: any
+    ) => {
+      messages.push(typeof payload === "string" ? payload : payload.content);
+    };
+    sides.RED.push(players[2], players[4], players[6]);
+    sides.BLUE.push(players[3], players[5], players[7]);
+    sides.UNDECIDED.length = 0;
+    sc.configure("class-hex");
+    game.announced = true;
+    sc.confirmAnnouncement();
+    configureHexPool(game, "civilian,farmer,tinkerer,bard", "organiser");
+    await sc.activateTrigger("hex");
+    assert(sc.startBlock() !== null, "Unsubmitted assignments block start");
+    assert(
+      messages.length === 1 && !messages[0].includes("all six curses revealed"),
+      "No premature reveal"
+    );
+    const current = async (owner: string) => {
+      const prompt = await sc.reopenAction(owner);
+      assert(
+        !!prompt?.components?.length,
+        "Private editor available to captain " +
+          owner +
+          " phase=" +
+          sc.phase +
+          " state=" +
+          JSON.stringify(sc.snapshot())
+      );
+      return (prompt!.components![0] as any).toJSON().components[0]
+        .custom_id as string;
+    };
+    const reject = async (task: () => Promise<unknown>, reason: string) => {
+      let denied = false;
+      try {
+        await task();
+      } catch {
+        denied = true;
+      }
+      assert(denied, reason);
+    };
+    const red = players[0].discordSnowflake;
+    const blue = players[1].discordSnowflake;
+    const first = await current(red);
+    await reject(
+      () => sc.applyAction(first, blue, [players[3].discordSnowflake]),
+      "Foreign captain denied"
+    );
+    await reject(
+      () => sc.applyAction(first, red, [players[2].discordSnowflake]),
+      "Own team target denied"
+    );
+    await reject(
+      () => sc.applyAction(first, red, ["submit"]),
+      "Incomplete submission denied"
+    );
+    await sc.applyAction(first, red, [players[3].discordSnowflake]);
+    await reject(
+      () => sc.applyAction(first, red, [players[5].discordSnowflake]),
+      "Previous editor step denied"
+    );
+    assert(
+      !(await sc.reopenAction(players[2].discordSnowflake)),
+      "Non-captain cannot reopen editor"
+    );
+    for (const id of [players[5].discordSnowflake, players[7].discordSnowflake])
+      await sc.applyAction(await current(red), red, [id]);
+    await sc.applyAction(await current(red), red, ["submit"]);
+    assert(
+      !messages.some((message) => message.includes("all six curses revealed")),
+      "First submission remains private"
+    );
+    assert(sc.startBlock() !== null, "Second captain still required");
+    for (const id of [
+      players[2].discordSnowflake,
+      players[4].discordSnowflake,
+      players[6].discordSnowflake,
+    ])
+      await sc.applyAction(await current(blue), blue, [id]);
+    await sc.applyAction(await current(blue), blue, ["submit"]);
+    assertEqual(
+      sc.phase,
+      "completed",
+      "Both valid submissions complete scenario"
+    );
+    assertEqual(
+      messages.filter((message) => message.includes("all six curses revealed"))
+        .length,
+      1,
+      "Exactly one public reveal"
+    );
+    assertEqual(
+      privateMessages.filter((message) =>
+        message.content.includes("You were assigned")
+      ).length,
+      6,
+      "Each target receives only their assignment"
+    );
+    assertEqual(
+      sc.startBlock(),
+      null,
+      "Valid completed assignments permit start"
+    );
+    const snapshot = sc.snapshot()!;
+    const restored = new ScenarioCoordinator(game);
+    Object.assign(game, { scenarios: restored });
+    restored.restore(snapshot, game.getLifecycleToken());
+    assertEqual(
+      restored.phase,
+      "completed",
+      "Completed assignment recovery preserves state"
+    );
+    assertEqual(
+      restored.startBlock(),
+      null,
+      "Recovered assignments remain valid"
+    );
+    assertEqual(
+      messages.filter((message) => message.includes("all six curses revealed"))
+        .length,
+      1,
+      "Recovery does not replay reveal"
+    );
+    reportUnavailableClass(game, players[3].discordSnowflake);
+    assert(
+      !!restored.startBlock(),
+      "Affected player's access report blocks start"
+    );
+    await restored.cancel();
+    assertEqual(
+      restored.selectedId,
+      null,
+      "Cancellation releases scenario without replacing teams"
+    );
+    assertEqual(sides.RED.length + sides.BLUE.length, 8, "Teams preserved");
+  } finally {
+    await sc.cancel();
+    TeamCommand.instance = previousTeam;
+    Channels.gameFeed = previousFeed;
+    Channels.teamPicking = previousPicking;
+    DiscordUtil.sendMessage = previousSend;
+  }
+});
+
 test("Class Hex rejects banned/invalid classes and duplicate or same-team targets", () => {
   const { game, players, sides, setScenario, data, setPhase, reviewed } =
     fixture(8, true);

@@ -154,7 +154,11 @@ export interface ScenarioImplementation {
   /** Explicit opt-in: live/post-game state is not part of preparation actions. */
   createRuntime?(game: GameInstance, guild: Guild): ScenarioRuntimeSession;
   /** Authenticated organiser confirmation runs outside the activation roster lock. */
-  approveResult?(game: GameInstance, guild: Guild): Promise<void>;
+  approveResult?(
+    game: GameInstance,
+    guild: Guild,
+    actorId?: string
+  ): Promise<void>;
   validateAction?(
     game: GameInstance,
     action: ScenarioAction,

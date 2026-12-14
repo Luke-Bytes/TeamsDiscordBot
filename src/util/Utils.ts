@@ -232,7 +232,7 @@ function escapeDelimitedSections(text: string, delimiter: string) {
     .join("");
 
   return text.replace(pairPattern, (match) =>
-    match.replace(new RegExp(escapedDelimiter, "g"), replacement)
+    match.replace(new RegExp(`(?<!\\\\)${escapedDelimiter}`, "g"), replacement)
   );
 }
 

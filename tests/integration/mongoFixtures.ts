@@ -26,9 +26,16 @@ export const cases: {
   name: string;
   run: () => Promise<void>;
   eventTeam?: true;
+  identityMaintenance?: true;
 }[] = [];
 export function test(name: string, run: () => Promise<void>) {
   cases.push({ name, run });
+}
+export function identityMaintenanceTest(
+  name: string,
+  run: () => Promise<void>
+) {
+  cases.push({ name, run, identityMaintenance: true });
 }
 export function eventTeamTest(name: string, run: () => Promise<void>) {
   cases.push({ name, run, eventTeam: true });

@@ -85,14 +85,15 @@ test("event rosters use the linked identity for active applications but retain f
   const live = await service.roster("guild", "event");
   assertEqual(
     live[0].minecraftUUID,
-    replacement,
-    "active roster sees new UUID"
+    primary,
+    "active roster retains conflicting signup UUID"
   );
   assertEqual(
     live[0].minecraftUsername,
-    "CurrentName",
-    "active roster sees new IGN"
+    "BeforeUpdate",
+    "active roster does not silently adopt a different account"
   );
+  assertEqual(live[0].identityIssue, "conflict", "conflict is explicit");
   assertEqual(
     live[1].minecraftUsername,
     "ReserveName",
@@ -113,8 +114,8 @@ test("event rosters use the linked identity for active applications but retain f
   const closed = await service.roster("guild", "event");
   assertEqual(
     closed[0].minecraftUsername,
-    "CurrentName",
-    "closed current event still follows identity"
+    "BeforeUpdate",
+    "closed current event also preserves conflicting evidence"
   );
 
   event.state = "FINISHED";
@@ -172,8 +173,17 @@ test("event signup and editing refresh a linked UUID using verified current name
       updateMany: async () => ({ count: 1 }),
     },
     eventGuildState: { findUnique: async () => ({ currentEventId: "event" }) },
+    eventDraft: { findUnique: async () => null },
+    eventTeamMembership: {
+      findUnique: async () => null,
+      deleteMany: async () => ({ count: 0 }),
+    },
     eventSignup: {
       findUnique: async () => signup,
+      update: async ({ data }: any) => {
+        Object.assign(signup, data);
+        return { ...signup };
+      },
       findMany: async ({ where }: any) =>
         signup &&
         (typeof where.status === "string"
@@ -327,6 +337,32 @@ test("event signup and editing refresh a linked UUID using verified current name
       signup.minecraftUsername,
       "RenamedAgain",
       "outage uses prior verified name"
+    );
+    const editToken = signup.updatedAt;
+    await service.withdraw("guild", "event", "user", {
+      signupId: signup.id,
+      updatedAt: editToken,
+    });
+    assertEqual(signup.status, "WITHDRAWN", "Withdrawal is committed");
+    const withdrawn = JSON.stringify(signup);
+    let staleEditRejected = false;
+    try {
+      await service.signup("guild", "event", "user", {
+        ...app,
+        editing: true,
+        expectedSignupUpdatedAt: editToken,
+      });
+    } catch (error) {
+      staleEditRejected = /changed while editing/.test(String(error));
+    }
+    assert(
+      staleEditRejected,
+      "An edit cannot resurrect a withdrawn application"
+    );
+    assertEqual(
+      JSON.stringify(signup),
+      withdrawn,
+      "Withdrawn history is intact"
     );
   } finally {
     MojangAPI.usernameToUUID = originalForward;
@@ -923,7 +959,10 @@ test("repair preview never writes and only commits reviewed same-UUID correction
     player: {
       findMany: async () => structuredClone([player, other]),
       findUnique: async () => structuredClone(player),
-      findRaw: async () => [],
+      findRaw: async () =>
+        other.minecraftAccounts.some((value) => value.toLowerCase() === primary)
+          ? [{ _id: other.id }]
+          : [],
       updateMany: async ({ data }: any) => {
         writes++;
         Object.assign(player, data);
@@ -1062,6 +1101,22 @@ test("global IGN maintenance previews and applies only verified same-account nam
   for (const args of [
     ["--apply"],
     ["--apply", "--maintenance-confirmed", "--database", "wrong"],
+    ["--maintenance-confirmed"],
+    [
+      "--database",
+      previewOptions.database,
+      "--database",
+      previewOptions.database,
+    ],
+    [
+      "--apply",
+      "--apply",
+      "--database",
+      previewOptions.database,
+      "--maintenance-confirmed",
+    ],
+    ["--identify-database", "--apply"],
+    ["--unknown"],
   ]) {
     let rejected = false;
     try {
@@ -1084,6 +1139,20 @@ test("global IGN maintenance previews and applies only verified same-account nam
     "Confirmed target accepted"
   );
 
+  const replica =
+    "mongodb://u:p%40ss@host1:27017,host2:27018/test?replicaSet=rs0";
+  const replicaOptions = bulkIGNRefreshOptions([], replica);
+  assertEqual(
+    bulkIGNRefreshOptions(["--database", replicaOptions.database], replica)
+      .database,
+    replicaOptions.database,
+    "Multi-host preview target accepted"
+  );
+  assert(
+    replicaOptions.database !==
+      bulkIGNRefreshOptions([], replica.replace("rs0", "rs1")).database,
+    "Replica set affects target fingerprint"
+  );
   const linked = {
     id: "a",
     discordSnowflake: "member",
@@ -1133,7 +1202,8 @@ test("global IGN maintenance previews and applies only verified same-account nam
       },
     },
     eventSignup: {
-      findMany: async () => [structuredClone(signup)],
+      findMany: async ({ where }: any) =>
+        where.discordUserId === "member" ? [structuredClone(signup)] : [],
       updateMany: async ({ data }: any) => {
         writes++;
         Object.assign(signup, data);
@@ -1172,21 +1242,21 @@ test("global IGN maintenance previews and applies only verified same-account nam
   );
   conflict = true;
   assertEqual(
-    (await run(true)).counts["review-required"],
+    (await run(true)).counts["ownership-conflict"],
     1,
     "Ownership conflict blocks apply"
   );
   conflict = false;
   recovering = true;
   assertEqual(
-    (await run(true)).counts["review-required"],
+    (await run(true)).counts["recovery-blocked"],
     1,
     "Recovery blocks apply"
   );
   recovering = false;
   stale = true;
   assertEqual(
-    (await run(true)).counts.unconfirmed,
+    (await run(true)).counts["stale-evidence"],
     1,
     "Stale evidence cannot overwrite concurrent change"
   );

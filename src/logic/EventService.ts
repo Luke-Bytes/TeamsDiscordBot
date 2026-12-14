@@ -13,7 +13,7 @@ import {
   queueTeamRoleSync,
 } from "./EventTeamService";
 import { withdrawFromEventDraftLocked } from "./EventDraftService";
-import { Prisma, StandaloneEvent, EventSignup } from "@prisma/client";
+import { Prisma, StandaloneEvent } from "@prisma/client";
 import { prismaClient } from "../database/prismaClient";
 import { RegistrationIdentity } from "../database/RegistrationIdentity";
 import { MojangAPI } from "../api/MojangAPI";
@@ -437,7 +437,7 @@ export class EventService {
   async finish(guildId: string, eventId: string, expectedRevision?: number) {
     return this.transition(guildId, eventId, "FINISHED", expectedRevision);
   }
-  async roster(guildId: string, eventId?: string): Promise<EventSignup[]> {
+  async roster(guildId: string, eventId?: string) {
     const event = await this.get(guildId, eventId);
     const rows = await this.db.eventSignup.findMany({
       where: { eventId: event.id },

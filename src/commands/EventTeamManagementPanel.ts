@@ -311,6 +311,7 @@ export class EventTeamManagementPanel {
       if (r.status !== "CONFIRMED") return false;
       const m = memberships.get(r.id);
       if (mode === "remove") return m?.team.id === teamId;
+      if (r.identityIssue) return false;
       if (mode.startsWith("captain")) return !m || m.team.id === teamId;
       return (
         !m ||
@@ -345,7 +346,9 @@ export class EventTeamManagementPanel {
         .setMaxValues(bulk ? shown.length : 1)
         .addOptions(
           shown.map((r) => ({
-            label: r.minecraftUsername.slice(0, 100),
+            label: (
+              r.minecraftUsername + (r.identityIssue ? " — account review" : "")
+            ).slice(0, 100),
             value: r.id,
             description: (
               memberships.get(r.id)?.team.name ?? "Unassigned"

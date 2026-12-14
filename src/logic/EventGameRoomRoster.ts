@@ -1,4 +1,6 @@
 import { createHash } from "crypto";
+import type { EventDatabase } from "./EventTransaction";
+import { currentRosterEligibility } from "./EventGameRoster";
 import type { EventGame } from "@prisma/client";
 import { AttachmentBuilder, type Message, type TextChannel } from "discord.js";
 import { presentationText } from "../util/DiscordPresentation";
@@ -6,6 +8,7 @@ import { EventRequestError } from "./EventRequestError";
 import { definitiveCreateFailure } from "./EventTeamDiscordResources";
 import {
   effectiveRoster,
+  currentRosterNames,
   rosterLocked,
   verifiedRosterTeam,
 } from "./EventGameRosterState";
@@ -18,7 +21,8 @@ export function sideRosterPayload(
   side: EventGame["sides"][number],
   roleIds: string[],
   marker?: string,
-  memberIds: string[] = []
+  memberIds: string[] = [],
+  displayPlayers = effectiveRoster(game)
 ) {
   if (roleIds.length > 100)
     throw new EventRequestError("The side has too many roles to notify.");
@@ -32,7 +36,7 @@ export function sideRosterPayload(
       side.colour[0] +
       side.colour.slice(1).toLowerCase()
     : presentationText(side.label);
-  const players = effectiveRoster(game).filter((p) => p.sideId === side.id);
+  const players = displayPlayers.filter((p) => p.sideId === side.id);
   const names = players
     .map((p) => p.minecraftUsername)
     .filter((name) => /^[a-zA-Z0-9_]{1,16}$/.test(name));
@@ -90,13 +94,14 @@ export async function syncRoomRoster(
   initial: EventGame,
   room: GameRoom,
   save: (next: GameRoom, expected: GameRoom) => Promise<EventGame>,
-  reload: () => Promise<EventGame>
+  reload: () => Promise<EventGame>,
+  db: EventDatabase
 ) {
   const marker = markerFor(channel, room);
   const matches = (message: Message) =>
     message.author.id === room.botId &&
     message.content.includes(`](${marker})`);
-  const payloadFor = (game: EventGame) => {
+  const payloadFor = async (game: EventGame) => {
     const side = game.sides.find((s) => room.key === s.id + ":text");
     const currentRoom = gameRooms(game).find((r) => r.key === room.key);
     if (
@@ -109,7 +114,18 @@ export async function syncRoomRoster(
       throw new EventRequestError(
         "The game or side room changed. Retry the room command."
       );
-    return sideRosterPayload(game, side, room.roleIds, marker, room.memberIds);
+    const rows = await currentRosterEligibility(db, game);
+    return sideRosterPayload(
+      game,
+      side,
+      room.roleIds,
+      marker,
+      room.memberIds,
+      currentRosterNames(
+        effectiveRoster(game),
+        rows.flatMap((r) => r.eligible)
+      )
+    );
   };
 
   let game = initial;
@@ -131,14 +147,14 @@ export async function syncRoomRoster(
         "The saved roster message has unexpected ownership."
       );
   } else {
-    payloadFor(game);
+    await payloadFor(game);
     const claimed = { ...room, rosterMessageId: null };
     game = await save(claimed, room);
     // Do not send stale roster data if a swap raced with the durable claim.
-    let freshPayload: ReturnType<typeof payloadFor>;
+    let freshPayload: Awaited<ReturnType<typeof payloadFor>>;
     try {
       game = await reload();
-      freshPayload = payloadFor(game);
+      freshPayload = await payloadFor(game);
     } catch (error) {
       await save({ ...room, rosterMessageId: undefined }, claimed);
       throw error;
@@ -168,7 +184,7 @@ export async function syncRoomRoster(
   // after editing so an older operation cannot silently leave a stale roster.
   for (let attempt = 0; attempt < 3; attempt++) {
     game = await reload();
-    const payload = payloadFor(game);
+    const payload = await payloadFor(game);
     if (
       message.content !== payload.content ||
       payload.files.length ||

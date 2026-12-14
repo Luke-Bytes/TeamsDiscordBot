@@ -8,6 +8,8 @@ import {
   EmbedBuilder,
   SlashCommandBuilder,
   MessageFlags,
+  StringSelectMenuInteraction,
+  StringSelectMenuBuilder,
 } from "discord.js";
 import { Command } from "./CommandInterface";
 import { PermissionsUtil } from "../util/PermissionsUtil";
@@ -35,6 +37,24 @@ type PlanPreview = {
 };
 
 const namespace = "ux:fwplan:" as const;
+export const PLAN_OPEN_ROUTE = namespace + "open:";
+const PLAN_SELECT_ROUTE = namespace + "select:";
+const roles = ["Bunker", "Gold miner", "Farmer"] as const;
+type PlanSelection = {
+  team: Side;
+  lifecycle: string;
+  roster: string;
+  selected: string[];
+  page: number;
+  choices: string[];
+};
+
+export function planPreparationButton(token: string) {
+  return new ButtonBuilder()
+    .setCustomId(PLAN_OPEN_ROUTE + token)
+    .setLabel("Prepare Plan")
+    .setStyle(ButtonStyle.Primary);
+}
 const actions = ["confirm", "randomise", "reset"] as const;
 const stale =
   "That plan preview is no longer available. Use /plan make in your team chat.";
@@ -47,7 +67,10 @@ const JOBS: { name: string; max: number }[] = [
 ];
 
 function teamContext(
-  interaction: ChatInputCommandInteraction | ButtonInteraction
+  interaction:
+    | ChatInputCommandInteraction
+    | ButtonInteraction
+    | StringSelectMenuInteraction
 ): Side | undefined {
   const guild = interaction.guild;
   if (!guild) return;
@@ -108,12 +131,16 @@ export default class PlanCommand implements Command {
     );
 
   private readonly previews = new OwnedInteractionSessions<PlanPreview>();
+  private readonly selections = new OwnedInteractionSessions<PlanSelection>();
+  private readonly confirming = new Set<Side>();
   private readonly latest: Partial<Record<Side, string>> = {};
 
   public name = "plan";
   public description = "Automatically manage team plans.";
   readonly interactionNamespace = namespace;
+  readonly selectMenuIds = [PLAN_SELECT_ROUTE];
   readonly buttonIds = [
+    PLAN_OPEN_ROUTE,
     ...actions.map((action) => namespace + action + ":"),
     // Retain acknowledgement for legacy controls, but never adopt a new plan.
     "plan_confirm",
@@ -141,14 +168,29 @@ export default class PlanCommand implements Command {
       return;
     }
 
-    const lifecycle = game.getLifecycleToken();
-    const roster = rosterKey(game, team);
+    await this.preparePreview(
+      interaction,
+      team,
+      game.getLifecycleToken(),
+      rosterKey(game, team),
+      ["bunker", "gold", "farmer"].map((role) =>
+        interaction.options.getString(role, true)
+      )
+    );
+  }
+
+  private async preparePreview(
+    interaction: ChatInputCommandInteraction | StringSelectMenuInteraction,
+    team: Side,
+    lifecycle: string,
+    roster: string,
+    selected: string[]
+  ) {
+    const game = GameInstance.getInstance();
+    const guild = interaction.guild!;
     const teamPlayers = game
       .getPlayersOfTeam(team)
       .flatMap((p) => (p.ignUsed ? [p.ignUsed] : []));
-    const selected = ["bunker", "gold", "farmer"].map((role) =>
-      interaction.options.getString(role, true)
-    );
     const names = selected.map((name) => name.toLowerCase());
     if (new Set(names).size !== names.length) {
       await interaction.reply({
@@ -175,6 +217,7 @@ export default class PlanCommand implements Command {
     );
     if (
       !canEdit(game, team, member ?? undefined) ||
+      this.confirming.has(team) ||
       teamContext(interaction) !== team ||
       lifecycle !== game.getLifecycleToken() ||
       roster !== rosterKey(game, team)
@@ -217,15 +260,44 @@ export default class PlanCommand implements Command {
         .setLabel("Reset")
         .setStyle(ButtonStyle.Danger)
     );
-    const message = await interaction.editReply({
-      embeds: [preview.embed],
-      components: [buttons],
-      allowedMentions: { parse: [] },
-    });
-    preview.messageId = message.id;
+    const owner = {
+      userId: interaction.user.id,
+      guildId: guild.id,
+      channelId: interaction.channelId,
+    };
+    try {
+      const message = await interaction.editReply({
+        embeds: [preview.embed],
+        components: [buttons],
+        allowedMentions: { parse: [] },
+      });
+      if (
+        this.latest[team] === token &&
+        lifecycle === game.getLifecycleToken() &&
+        roster === rosterKey(game, team)
+      ) {
+        preview.messageId = message.id;
+      } else {
+        this.previews.consume(token, owner);
+        if (this.latest[team] === token) delete this.latest[team];
+        await interaction.editReply({
+          content: "This plan preview was replaced or the game changed.",
+          embeds: [],
+          components: [],
+        });
+      }
+    } catch (error) {
+      this.previews.consume(token, owner);
+      if (this.latest[team] === token) delete this.latest[team];
+      throw error;
+    }
   }
 
   async handleButtonPress(interaction: ButtonInteraction): Promise<void> {
+    if (interaction.customId.startsWith(PLAN_OPEN_ROUTE)) {
+      await this.openSelection(interaction);
+      return;
+    }
     const parsed = parseInteractionId(interaction.customId, namespace);
     const guild = interaction.guild;
     const team = teamContext(interaction);
@@ -270,6 +342,7 @@ export default class PlanCommand implements Command {
       return;
     }
     preview.busy = true;
+    let confirming = false;
     try {
       await interaction.deferUpdate();
       const member = await fetchGuildMember(guild, owner.userId).catch(
@@ -296,6 +369,8 @@ export default class PlanCommand implements Command {
       }
 
       if (!this.previews.consume(parsed.token, owner)) return;
+      this.confirming.add(team);
+      confirming = true;
       delete this.latest[team];
       if (parsed.action === "reset") {
         await interaction.editReply({
@@ -321,8 +396,181 @@ export default class PlanCommand implements Command {
       );
       throw error;
     } finally {
+      if (confirming) this.confirming.delete(team);
       preview.busy = false;
     }
+  }
+
+  private selectionView(
+    interaction: ButtonInteraction | StringSelectMenuInteraction,
+    selection: Omit<PlanSelection, "choices">
+  ) {
+    const game = GameInstance.getInstance();
+    const available = game
+      .getPlayersOfTeam(selection.team)
+      .filter(
+        (player) =>
+          player.ignUsed &&
+          !selection.selected.includes(player.discordSnowflake)
+      );
+    const pages = Math.ceil(available.length / 23);
+    const page = Math.max(0, Math.min(selection.page, pages - 1));
+    const options = available
+      .slice(page * 23, (page + 1) * 23)
+      .map((player) => ({
+        label: player.ignUsed!,
+        value: player.discordSnowflake,
+      }));
+    const choices = options.map((option) => option.value);
+    if (page > 0) options.push({ label: "Previous page", value: "page:prev" });
+    if (page + 1 < pages)
+      options.push({ label: "Next page", value: "page:next" });
+    const token = this.selections.create(
+      {
+        userId: interaction.user.id,
+        guildId: interaction.guildId!,
+        channelId: interaction.channelId,
+      },
+      { ...selection, page, choices }
+    );
+    return {
+      content: `Choose the ${roles[selection.selected.length]} (${selection.selected.length + 1}/3, page ${page + 1}/${pages}).`,
+      components: [
+        new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+          new StringSelectMenuBuilder()
+            .setCustomId(PLAN_SELECT_ROUTE + token)
+            .addOptions(options)
+        ),
+      ],
+      allowedMentions: { parse: [] as [] },
+    };
+  }
+
+  private async openSelection(interaction: ButtonInteraction) {
+    const game = GameInstance.getInstance();
+    const team = teamContext(interaction);
+    const guild = interaction.guild;
+    const lifecycle = game.getLifecycleToken();
+    if (
+      !team ||
+      !guild ||
+      interaction.customId !== PLAN_OPEN_ROUTE + lifecycle
+    ) {
+      await interaction.reply({
+        content: stale,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const roster = rosterKey(game, team);
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const member = await fetchGuildMember(guild, interaction.user.id).catch(
+      () => null
+    );
+    if (
+      !canEdit(game, team, member ?? undefined) ||
+      lifecycle !== game.getLifecycleToken() ||
+      roster !== rosterKey(game, team) ||
+      game.getPlayersOfTeam(team).filter((player) => player.ignUsed).length < 3
+    ) {
+      await interaction.editReply(
+        "A current captain or organiser and three eligible teammates are required."
+      );
+      return;
+    }
+    await interaction.editReply(
+      this.selectionView(interaction, {
+        team,
+        lifecycle,
+        roster,
+        selected: [],
+        page: 0,
+      })
+    );
+  }
+
+  async handleSelectMenu(interaction: StringSelectMenuInteraction) {
+    const parsed = parseInteractionId(interaction.customId, namespace);
+    const guild = interaction.guild;
+    const team = teamContext(interaction);
+    const game = GameInstance.getInstance();
+    const selection =
+      parsed?.action === "select" && guild
+        ? this.selections.consume(parsed.token, {
+            userId: interaction.user.id,
+            guildId: guild.id,
+            channelId: interaction.channelId,
+          })
+        : undefined;
+    const value = interaction.values[0];
+    if (
+      !selection ||
+      !guild ||
+      !team ||
+      selection.team !== team ||
+      selection.lifecycle !== game.getLifecycleToken() ||
+      selection.roster !== rosterKey(game, team) ||
+      interaction.values.length !== 1 ||
+      (!selection.choices.includes(value) &&
+        value !== "page:next" &&
+        value !== "page:prev")
+    ) {
+      await interaction.reply({
+        content: stale,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const selected = value.startsWith("page:")
+      ? selection.selected
+      : [...selection.selected, value];
+    if (selected.length === 3) {
+      const names = selected.map(
+        (id) =>
+          game
+            .getPlayersOfTeam(team)
+            .find((player) => player.discordSnowflake === id)?.ignUsed
+      );
+      if (!names.every((name): name is string => !!name)) {
+        await interaction.reply({
+          content: stale,
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await this.preparePreview(
+        interaction,
+        team,
+        selection.lifecycle,
+        selection.roster,
+        names
+      );
+      return;
+    }
+    await interaction.deferUpdate();
+    const member = await fetchGuildMember(guild, interaction.user.id).catch(
+      () => null
+    );
+    if (
+      !canEdit(game, team, member ?? undefined) ||
+      selection.lifecycle !== game.getLifecycleToken() ||
+      selection.roster !== rosterKey(game, team)
+    ) {
+      await interaction.editReply({ content: stale, components: [] });
+      return;
+    }
+    await interaction.editReply(
+      this.selectionView(interaction, {
+        ...selection,
+        selected,
+        page:
+          value === "page:next"
+            ? selection.page + 1
+            : value === "page:prev"
+              ? selection.page - 1
+              : 0,
+      })
+    );
   }
 
   private planEmbed(team: Side, plan: TeamPlan, players: string[]) {

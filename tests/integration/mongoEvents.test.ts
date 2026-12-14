@@ -1,6 +1,7 @@
 import {
   db,
   test,
+  identityMaintenanceTest,
   check,
   equal,
   player,
@@ -298,54 +299,57 @@ test("manual reserve promotion expands finite capacity atomically and first-time
   }
 });
 
-test("raw identity ownership matches mixed-case legacy UUIDs with transactional string-ID exclusion", async () => {
-  const account = "ab12".repeat(8);
-  const owner = await db.player.create({
-    data: {
-      discordSnowflake: "identity-raw-owner",
-      primaryMinecraftAccount: account.toUpperCase(),
-      latestIGN: "RawOwner",
-      minecraftAccounts: [account, "RawOwner"],
-    },
-  });
-  await db.$transaction((tx) => assertUUIDOwner(tx, account, owner.id));
-  await rejects(
-    db.$transaction(async (tx) => {
-      await tx.player.create({
-        data: {
-          discordSnowflake: "identity-raw-conflict",
-          minecraftAccounts: ["RawOwner", "aB12".repeat(8)],
-        },
-      });
-      await assertUUIDOwner(tx, account, owner.id);
-    }),
-    /already linked/
-  );
-  equal(
-    await db.player.count({
-      where: { discordSnowflake: "identity-raw-conflict" },
-    }),
-    0,
-    "Conflicting transaction rolled back"
-  );
-  await db.player.create({
-    data: {
-      discordSnowflake: "identity-raw-name-only",
-      minecraftAccounts: ["RawOwner"],
-    },
-  });
-  await db.$transaction((tx) => assertUUIDOwner(tx, account, owner.id));
-  await db.player.create({
-    data: {
-      discordSnowflake: "identity-raw-legacy",
-      minecraftAccounts: ["aB12".repeat(8)],
-    },
-  });
-  await rejects(
-    db.$transaction((tx) => assertUUIDOwner(tx, account, owner.id)),
-    /already linked/
-  );
-});
+identityMaintenanceTest(
+  "raw identity ownership matches mixed-case legacy UUIDs with transactional string-ID exclusion",
+  async () => {
+    const account = "ab12".repeat(8);
+    const owner = await db.player.create({
+      data: {
+        discordSnowflake: "identity-raw-owner",
+        primaryMinecraftAccount: account.toUpperCase(),
+        latestIGN: "RawOwner",
+        minecraftAccounts: [account, "RawOwner"],
+      },
+    });
+    await db.$transaction((tx) => assertUUIDOwner(tx, account, owner.id));
+    await rejects(
+      db.$transaction(async (tx) => {
+        await tx.player.create({
+          data: {
+            discordSnowflake: "identity-raw-conflict",
+            minecraftAccounts: ["RawOwner", "aB12".repeat(8)],
+          },
+        });
+        await assertUUIDOwner(tx, account, owner.id);
+      }),
+      /already linked/
+    );
+    equal(
+      await db.player.count({
+        where: { discordSnowflake: "identity-raw-conflict" },
+      }),
+      0,
+      "Conflicting transaction rolled back"
+    );
+    await db.player.create({
+      data: {
+        discordSnowflake: "identity-raw-name-only",
+        minecraftAccounts: ["RawOwner"],
+      },
+    });
+    await db.$transaction((tx) => assertUUIDOwner(tx, account, owner.id));
+    await db.player.create({
+      data: {
+        discordSnowflake: "identity-raw-legacy",
+        minecraftAccounts: ["aB12".repeat(8)],
+      },
+    });
+    await rejects(
+      db.$transaction((tx) => assertUUIDOwner(tx, account, owner.id)),
+      /already linked/
+    );
+  }
+);
 
 test("event identity mutation atomically updates active applications and rejects owners", async () => {
   const p = await player(210),

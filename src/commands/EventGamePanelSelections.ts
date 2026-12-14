@@ -8,9 +8,11 @@ import { prismaClient } from "../database/prismaClient";
 import { currentRosterEligibility, liveRoster } from "../logic/EventGameRoster";
 import {
   effectiveRoster,
+  currentRosterNames,
   guestRoster,
   overlaps,
   participantTeams,
+  participantChoices,
   sameRosterIdentity,
   verifiedRosterTeam,
 } from "../logic/EventGameRosterState";
@@ -172,12 +174,19 @@ export async function beginGameSelection(
       });
     }
     case "swap":
-      return selectionState(target, { mode: "swap-out", players: roster });
-    case "guest":
-      return selectionState(target, {
-        mode: "guest",
-        players: roster.filter((p) => !g.teamIds.includes(p.teamId)),
-      });
+    case "guest": {
+      const rows = await currentRosterEligibility(prismaClient, g);
+      const current = currentRosterNames(
+        roster,
+        rows.flatMap((r) => r.eligible)
+      );
+      return action === "swap"
+        ? selectionState(target, { mode: "swap-out", players: current })
+        : selectionState(target, {
+            mode: "guest",
+            players: current.filter((p) => !g.teamIds.includes(p.teamId)),
+          });
+    }
     case "sides":
       return selectionState(target, { mode: "side-team", assignment: {} });
     case "result":
@@ -343,14 +352,9 @@ export async function chooseGameSelection(
       return selectionState(target, {
         mode: "participant-player",
         team: value,
-        players,
-        selected: players
-          .filter((p) =>
-            g.participants.some(
-              (record) =>
-                sameRosterIdentity(p, record) && record.teamId === value
-            )
-          )
+        players: participantChoices(g, value, players),
+        selected: g.participants
+          .filter((p) => p.teamId === value)
           .map((p) => p.signupId),
       });
     }

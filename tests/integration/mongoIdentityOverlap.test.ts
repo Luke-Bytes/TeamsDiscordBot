@@ -1,6 +1,6 @@
 import {
   db,
-  test,
+  identityMaintenanceTest as test,
   equal,
   check,
   player,
@@ -11,6 +11,8 @@ import {
   mockMinecraft,
   restoreMinecraft,
 } from "./mongoFixtures";
+import { bulkRefreshIGNs } from "../../src/logic/BulkIGNRefresh";
+import type { EventTransaction } from "../../src/logic/EventTransaction";
 import { eventService as events } from "../../src/logic/EventService";
 import { updatePlayerIdentityAndEventSignups } from "../../src/logic/EventIdentitySync";
 import { RegistrationIdentity } from "../../src/database/RegistrationIdentity";
@@ -453,6 +455,10 @@ test("event identity repair previews rejects stale evidence repairs atomically a
   );
   equal(result.failed, 0, "Safe repair commits");
   check(result.protectedUnchanged, "No protected records changed");
+  check(
+    result.permittedChangesMatch,
+    "Exact reviewed identity fields verified"
+  );
   equal(
     result.unresolved.map((entry) => entry.classification),
     ["ownership-conflict"],
@@ -490,5 +496,392 @@ test("event identity repair previews rejects stale evidence repairs atomically a
   await rejects(
     planEventIdentityRepair({ ...target, guildId: otherGuild }, db, lookup),
     /absent/
+  );
+});
+
+test("bulk IGN maintenance is read-only in preview and preserves frozen identity evidence on apply", async () => {
+  const linked = await player(1290);
+  const blank = await player(1291, false);
+  const legacy = await player(1292, false);
+  const invalid = await player(1293, false);
+  const conflict = await player(1294);
+  const duplicateA = await player(1295);
+  const duplicateB = await player(1296);
+  const unavailable = await player(1297);
+  await db.player.update({
+    where: { id: legacy.id },
+    data: { minecraftAccounts: ["LegacyOnly"] },
+  });
+  await db.player.update({
+    where: { id: invalid.id },
+    data: { primaryMinecraftAccount: "Malformed" },
+  });
+  await db.player.update({
+    where: { id: blank.id },
+    data: { latestIGN: null, primaryMinecraftAccount: null },
+  });
+  await db.player.update({
+    where: { id: legacy.id },
+    data: { minecraftAccounts: { push: uuid(1294).toUpperCase() } },
+  });
+  const guild = "bulk-identity-test";
+  const event = await events.create(guild, linked.discordSnowflake, {
+    title: "Bulk identity",
+    description: "Synthetic",
+    terms: "Agree",
+  });
+  await events.open(guild, event.id);
+  const signup = await events.signup(guild, event.id, linked.discordSnowflake, {
+    answers: {},
+    acceptedTerms: true,
+    formRevision: (await events.get(guild, event.id)).formRevision,
+  });
+  const snapshot = {
+    signupId: signup.id,
+    discordUserId: linked.discordSnowflake,
+    minecraftUUID: uuid(1290),
+    minecraftUsername: "Player1290",
+    teamId: "synthetic-team",
+    sideId: "synthetic-side",
+  };
+  const game = await db.eventGame.create({
+    data: {
+      eventId: event.id,
+      number: 1,
+      requestId: "bulk-frozen-identity",
+      title: "Synthetic frozen match",
+      type: "PRACTICE",
+      availabilityStatus: "CLOSED",
+      scheduledAt: new Date("2026-01-01"),
+      map: "Synthetic",
+      settings: "",
+      sides: [],
+      invitedTeams: [],
+      teamIds: [],
+      deliveries: [],
+      availability: [
+        {
+          teamId: snapshot.teamId,
+          verified: true,
+          eligible: [snapshot],
+          available: [snapshot],
+        },
+      ],
+      participants: [],
+      recordedTeamIds: [],
+      audit: [],
+      createdBy: linked.discordSnowflake,
+    },
+  });
+  const names = new Map([
+    [uuid(1290), "Renamed1290"],
+    [uuid(1294), "Renamed1294"],
+    [uuid(1295), "SameName"],
+    [uuid(1296), "samename"],
+  ]);
+  const lookup = async (id: string) => names.get(id) ?? null;
+  const before = await db.player.findMany({ orderBy: { id: "asc" } });
+  const outcomes = new Map<string, string>();
+  const run = (apply: boolean) =>
+    bulkRefreshIGNs(
+      db,
+      apply,
+      (result) => outcomes.set(result.playerId, result.outcome),
+      lookup,
+      async () => undefined
+    );
+  const preview = await run(false);
+  equal(preview.counts.proposed, 1, "Only verified unambiguous name proposed");
+  equal(
+    outcomes.get(legacy.id),
+    "incomplete-identity",
+    "Legacy claim classified"
+  );
+  equal(
+    outcomes.get(invalid.id),
+    "invalid-identity",
+    "Malformed UUID classified"
+  );
+  equal(
+    outcomes.get(conflict.id),
+    "ownership-conflict",
+    "Legacy ownership blocks refresh"
+  );
+  equal(
+    outcomes.get(duplicateA.id),
+    "ambiguous-verified-name",
+    "Duplicate name blocks first owner"
+  );
+  equal(
+    outcomes.get(duplicateB.id),
+    "ambiguous-verified-name",
+    "Duplicate name blocks second owner"
+  );
+  equal(
+    outcomes.get(unavailable.id),
+    "provider-unavailable",
+    "Outage is inconclusive"
+  );
+  check(preview.counts.unlinked > 0, "Unlinked profiles skipped");
+  equal(
+    await db.player.findMany({ orderBy: { id: "asc" } }),
+    before,
+    "Preview writes no Player records"
+  );
+  equal(
+    await db.eventSignup.findUnique({ where: { id: signup.id } }),
+    signup,
+    "Preview writes no signup"
+  );
+  const applied = await run(true);
+  equal(
+    applied.counts.updated,
+    1,
+    "Only compatible same-account change applied"
+  );
+  equal(applied.signupWrites, 1, "Exactly one compatibility update");
+  const updated = await db.player.findUniqueOrThrow({
+    where: { id: linked.id },
+  });
+  equal(
+    [
+      updated.primaryMinecraftAccount,
+      updated.latestIGN,
+      updated.minecraftAccounts,
+    ],
+    [
+      linked.primaryMinecraftAccount,
+      "Renamed1290",
+      [...linked.minecraftAccounts, "Renamed1290"],
+    ],
+    "Verified name recorded without changing account"
+  );
+  equal(
+    await db.eventSignup.findUnique({ where: { id: signup.id } }),
+    { ...signup, minecraftUsername: "Renamed1290" },
+    "Application edit token and nonidentity fields retained"
+  );
+  equal(
+    await db.eventGame.findUnique({ where: { id: game.id } }),
+    game,
+    "Frozen game unchanged"
+  );
+  equal(
+    (await db.player.findMany({ orderBy: { id: "asc" } })).filter(
+      (p) => p.id !== linked.id
+    ),
+    before.filter((p) => p.id !== linked.id),
+    "All unrelated Player records unchanged"
+  );
+  const repeated = await run(true);
+  equal(
+    repeated.playerWrites + repeated.signupWrites,
+    0,
+    "Repeated apply has no writes"
+  );
+});
+
+test("event repair stops after lost commit acknowledgement and resumes without changing frozen history", async () => {
+  const a = await player(1300);
+  const b = await player(1301);
+  const historical = await player(1302);
+  const guild = "repair-resumption-guild";
+  const event = await events.create(guild, a.discordSnowflake, {
+    title: "Repair resumption",
+    description: "Synthetic",
+    terms: "Agree",
+  });
+  await events.open(guild, event.id);
+  const form = {
+    answers: {},
+    acceptedTerms: true,
+    formRevision: (await events.get(guild, event.id)).formRevision,
+  };
+  const signup = await events.signup(guild, event.id, a.discordSnowflake, form);
+  const second = await events.signup(guild, event.id, b.discordSnowflake, form);
+  const former = await events.signup(
+    guild,
+    event.id,
+    historical.discordSnowflake,
+    form
+  );
+  await events.withdraw(guild, event.id, historical.discordSnowflake);
+  const withdrawn = await db.eventSignup.findUniqueOrThrow({
+    where: { id: former.id },
+  });
+  const team = await db.eventTeam.create({
+    data: {
+      eventId: event.id,
+      name: "Synthetic Alpha",
+      nameKey: "synthetic alpha",
+      discordRoleId: "synthetic-role",
+      discordTextChannelId: "synthetic-text",
+      discordVoiceChannelId: "synthetic-voice",
+    },
+  });
+  const otherTeam = await db.eventTeam.create({
+    data: {
+      eventId: event.id,
+      name: "Synthetic Beta",
+      nameKey: "synthetic beta",
+    },
+  });
+  const membership = await db.eventTeamMembership.create({
+    data: {
+      eventId: event.id,
+      teamId: team.id,
+      signupId: signup.id,
+      kind: "PLAYING_CAPTAIN",
+    },
+  });
+  const draft = await db.eventDraft.create({
+    data: {
+      eventId: event.id,
+      runId: "repair-resumption-draft",
+      status: "ACTIVE",
+      orderedTeamIds: [team.id, otherTeam.id],
+      initialEligibleSignupIds: [second.id],
+      pickingChannelId: "synthetic-picking",
+      displayMessageIds: ["synthetic-message"],
+    },
+  });
+  const snapshot = {
+    signupId: signup.id,
+    discordUserId: a.discordSnowflake,
+    minecraftUUID: uuid(1300),
+    minecraftUsername: "Player1300",
+    teamId: "synthetic-team",
+    sideId: "synthetic-side",
+  };
+  const game = await db.eventGame.create({
+    data: {
+      eventId: event.id,
+      number: 1,
+      requestId: "repair-resumption-frozen",
+      title: "Synthetic frozen match",
+      type: "PRACTICE",
+      availabilityStatus: "CLOSING",
+      scheduledAt: new Date("2026-01-01"),
+      map: "Synthetic",
+      settings: "",
+      sides: [],
+      invitedTeams: [],
+      teamIds: [],
+      deliveries: [],
+      availability: [
+        {
+          teamId: snapshot.teamId,
+          verified: true,
+          eligible: [snapshot],
+          available: [snapshot],
+        },
+      ],
+      participants: [],
+      recordedTeamIds: [],
+      audit: [],
+      createdBy: a.discordSnowflake,
+    },
+  });
+  const target = {
+    guildId: guild,
+    eventId: event.id,
+    database: "isolated-test",
+  };
+  const lookup = async (id: string) =>
+    id === uuid(1300) ? "Renamed1300" : "Renamed1301";
+  await rejects(planEventIdentityRepair(target, db, lookup), /recovery/);
+  const frozen = await db.eventGame.update({
+    where: { id: game.id },
+    data: { availabilityStatus: "CLOSED" },
+  });
+  const plan = await planEventIdentityRepair(target, db, lookup);
+  equal(plan.plannedPlayerWrites, 2, "Two independent repairs reviewed");
+  let transactions = 0;
+  // Use real Prisma transactions; inject acknowledgement loss only after
+  // the first actual commit has completed.
+  const lostAck = new Proxy(db, {
+    get(client, property) {
+      if (property === "$transaction")
+        return async (work: (tx: EventTransaction) => Promise<unknown>) => {
+          await db.$transaction(work);
+          transactions++;
+          throw new Error("Synthetic lost acknowledgement");
+        };
+      return Reflect.get(client, property);
+    },
+  });
+  const interrupted = await applyEventIdentityRepair(
+    target,
+    plan.fingerprint,
+    () => undefined,
+    lostAck,
+    lookup
+  );
+  equal(transactions, 1, "No further writes after unconfirmed commit");
+  equal(
+    interrupted.committed,
+    0,
+    "Lost acknowledgement is not counted as confirmed"
+  );
+  equal(interrupted.unconfirmed, 1, "Unknown outcome reported");
+  equal(interrupted.notAttempted, 1, "Remaining repair not attempted");
+  check(
+    interrupted.protectedUnchanged && interrupted.permittedChangesMatch,
+    "Actual changes match one atomic repair"
+  );
+  await rejects(
+    applyEventIdentityRepair(
+      target,
+      plan.fingerprint,
+      () => undefined,
+      db,
+      lookup
+    ),
+    /stale/
+  );
+  const remaining = await planEventIdentityRepair(target, db, lookup);
+  equal(remaining.plannedPlayerWrites, 1, "Resume only the remaining change");
+  const resumed = await applyEventIdentityRepair(
+    target,
+    remaining.fingerprint,
+    () => undefined,
+    db,
+    lookup
+  );
+  equal(resumed.committed, 1, "Remaining repair confirmed");
+  equal(resumed.unresolved.length, 0, "No discrepancies remain");
+  check(
+    resumed.protectedUnchanged && resumed.permittedChangesMatch,
+    "Resumption preserves reviewed evidence"
+  );
+  equal(
+    await db.eventGame.findUnique({ where: { id: game.id } }),
+    frozen,
+    "Frozen game remains identical"
+  );
+  equal(
+    await db.eventSignup.findUnique({ where: { id: former.id } }),
+    withdrawn,
+    "Withdrawn application remains identical"
+  );
+  equal(
+    await db.eventTeam.findUnique({ where: { id: team.id } }),
+    team,
+    "Team and resource references unchanged"
+  );
+  equal(
+    await db.eventTeam.findUnique({ where: { id: otherTeam.id } }),
+    otherTeam,
+    "Other team unchanged"
+  );
+  equal(
+    await db.eventTeamMembership.findUnique({ where: { id: membership.id } }),
+    membership,
+    "Captain assignment unchanged"
+  );
+  equal(
+    await db.eventDraft.findUnique({ where: { id: draft.id } }),
+    draft,
+    "Active draft state unchanged"
   );
 });

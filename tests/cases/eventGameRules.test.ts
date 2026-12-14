@@ -1118,6 +1118,9 @@ test("event game side rooms are private, persisted, retryable and cleaned up wit
   const db = {
     eventGame: { findMany: async () => [game] },
     eventTeam: { findMany: async () => rows },
+    eventSignup: { findMany: async () => [] },
+    eventTeamMembership: { findMany: async () => [] },
+    player: { findMany: async () => [] },
   } as any;
   const service = {
     get: async () => game,

@@ -710,6 +710,115 @@ test("VC delete confirmation cannot delete a replacement room and expiry cleanup
   }
 });
 
+test("VC expiry revalidates timer generation, current deadline and Discord failure before deletion", async () => {
+  configureChannels();
+  const store = setupTempStore();
+  const guild = new FakeGuild() as any;
+  const manager = new TempVoiceChannelManager();
+  const originalTimeout = global.setTimeout;
+  const originalClear = global.clearTimeout;
+  const originalNow = Date.now;
+  let now = originalNow();
+  const timers: Array<{ fire: () => void; unref: () => void }> = [];
+  global.setTimeout = ((fire: () => void) => {
+    const timer = { fire, unref: () => {} };
+    timers.push(timer);
+    return timer;
+  }) as unknown as typeof setTimeout;
+  global.clearTimeout = (() => {}) as typeof clearTimeout;
+  Date.now = () => now;
+  const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
+  try {
+    const created = await manager.create({
+      guild,
+      ownerId: OWNER,
+      name: "expiry",
+      now: new Date(now),
+    });
+    if (!created.ok) throw new Error("Creation failed");
+    const id = created.record.channelId;
+    const initialTimer = timers.at(-1)!;
+    initialTimer.fire();
+    await drain();
+    assert(store.records.has(id), "Early expiry cannot delete active room");
+    const currentTimer = timers.at(-1)!;
+    assert(currentTimer !== initialTimer, "Early callback rescheduled");
+    now = created.record.expiresAt.getTime();
+    initialTimer.fire();
+    await drain();
+    assert(store.records.has(id), "Superseded timer cannot delete room");
+    const fetch = guild.channels.fetch;
+    guild.channels.fetch = async () => {
+      throw Object.assign(new Error("Forbidden"), { code: 50013 });
+    };
+    currentTimer.fire();
+    await drain();
+    assert(store.records.has(id), "Unverified Discord resource retained");
+    const retry = timers.at(-1)!;
+    assert(retry !== currentTimer, "Uncertain deletion retries");
+    guild.channels.fetch = fetch;
+    retry.fire();
+    await drain();
+    assert(!store.records.has(id), "Verified expiry deletes record");
+    assert(
+      !(await guild.channels.fetch(id)),
+      "Verified expiry deletes Discord room"
+    );
+    const next = await manager.create({
+      guild,
+      ownerId: OWNER,
+      name: "replacement",
+      now: new Date(now),
+    });
+    if (!next.ok) throw new Error("Replacement failed");
+    retry.fire();
+    await drain();
+    assert(
+      store.records.has(next.record.channelId),
+      "Old callback cannot remove replacement room"
+    );
+  } finally {
+    global.setTimeout = originalTimeout;
+    global.clearTimeout = originalClear;
+    Date.now = originalNow;
+    store.restore();
+  }
+});
+
+test("VC creation with an uncertain database acknowledgement never creates another room on retry", async () => {
+  configureChannels();
+  const store = setupTempStore();
+  const guild = new FakeGuild() as any;
+  const manager = new TempVoiceChannelManager();
+  const delegate = (prismaClient as any).temporaryVoiceChannel;
+  const create = delegate.create;
+  const options = { guild, ownerId: OWNER, name: "room" };
+  try {
+    delegate.create = async () => {
+      throw new Error("write unverified");
+    };
+    const first = await manager.create(options);
+    assert(
+      !first.ok && first.reason === "creation_unverified",
+      "Creation is reported as uncertain"
+    );
+    const originalRoom = await guild.channels.fetch("vc-1");
+    assert(!!originalRoom, "Unverified channel preserved");
+    delegate.create = create;
+    const retry = await manager.create(options);
+    assert(
+      !retry.ok && retry.reason === "creation_unverified",
+      "Retry blocked until absence or record verified"
+    );
+    assert(!(await guild.channels.fetch("vc-2")), "No duplicate Discord room");
+    await originalRoom.delete();
+    const recreated = await manager.create(options);
+    assert(recreated.ok, "Confirmed channel deletion releases owner guard");
+  } finally {
+    store.restore();
+  }
+});
+
 test("VC unknown Discord resource retains record; organiser override remains limited to slash info/delete", async () => {
   configureChannels();
   const store = setupTempStore();

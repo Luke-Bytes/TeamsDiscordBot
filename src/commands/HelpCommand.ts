@@ -1,5 +1,6 @@
 import {
   ActionRowBuilder,
+  type APIApplicationCommandOption,
   ApplicationCommandType,
   ApplicationCommandOptionType,
   ChatInputCommandInteraction,
@@ -143,7 +144,17 @@ const USER_PATHS: ReadonlySet<string> = new Set([
 ]);
 const MIXED_ROOTS = new Set(["team", "season", "game", "event", "event-game"]);
 
-type HelpEntry = Pick<Command, "name" | "description">;
+type HelpEntry = Pick<Command, "name" | "description"> & {
+  requiredOptions?: string[];
+};
+
+function requiredOptions(
+  options: readonly APIApplicationCommandOption[] = []
+): string[] {
+  return options
+    .filter((option) => "required" in option && option.required)
+    .map((option) => option.name);
+}
 
 function commandPaths(command: Command): HelpEntry[] {
   const data = command.data.toJSON?.();
@@ -154,18 +165,30 @@ function commandPaths(command: Command): HelpEntry[] {
         paths.push({
           name: `${command.name} ${option.name}`,
           description: option.description,
+          requiredOptions: requiredOptions(option.options),
         });
       } else if (option.type === ApplicationCommandOptionType.SubcommandGroup) {
         for (const sub of option.options ?? []) {
           paths.push({
             name: `${command.name} ${option.name} ${sub.name}`,
             description: sub.description,
+            requiredOptions: requiredOptions(sub.options),
           });
         }
       }
     }
   }
-  return paths.length ? paths : [command];
+  return paths.length
+    ? paths
+    : [
+        {
+          name: command.name,
+          description: command.description,
+          requiredOptions: requiredOptions(
+            data && "options" in data ? data.options : []
+          ),
+        },
+      ];
 }
 
 function formatCommand(command: HelpEntry, emphasise = false): string {
@@ -312,11 +335,13 @@ export default class HelpCommand implements Command {
 
     await interaction.reply({
       embeds: [pages[0]],
+      allowedMentions: { parse: [] },
       flags: MessageFlags.Ephemeral,
     });
     for (const page of pages.slice(1)) {
       await interaction.followUp({
         embeds: [page],
+        allowedMentions: { parse: [] },
         flags: MessageFlags.Ephemeral,
       });
     }
@@ -363,10 +388,10 @@ export default class HelpCommand implements Command {
   private journey(interaction: HelpInteraction, topic: string) {
     const entries = this.entries(interaction, "user");
     const organiser = this.canShow(interaction, "organiser");
-    const available = new Set(entries.map((entry) => entry.name));
+    const available = new Map(entries.map((entry) => [entry.name, entry]));
     if (organiser)
       for (const entry of this.entries(interaction, "organiser"))
-        available.add(entry.name);
+        available.set(entry.name, entry);
 
     const topics = HELP_TOPICS.filter(
       (item) =>
@@ -380,8 +405,18 @@ export default class HelpCommand implements Command {
     if (selected) {
       embed.setDescription(selected.label + "\n" + selected.intro);
       for (const [path, text] of selected.steps) {
-        if (available.has(path))
-          embed.addFields({ name: "/" + path, value: text });
+        const entry = available.get(path);
+        if (!entry) continue;
+        const options = entry.requiredOptions;
+        embed.addFields({
+          name: "/" + path,
+          value:
+            text +
+            (options?.length
+              ? "\nRequired slash options: " +
+                options.map((option) => `\`${option}\``).join(", ")
+              : ""),
+        });
       }
       if (
         selected.id === "profile" &&
@@ -398,7 +433,7 @@ export default class HelpCommand implements Command {
             "Right-click or long-press a member, then Apps → View player profile.",
         });
       if (
-        selected.id === "organise" &&
+        selected.id === "moderation" &&
         organiser &&
         this.getCommands().some(
           (cmd) =>

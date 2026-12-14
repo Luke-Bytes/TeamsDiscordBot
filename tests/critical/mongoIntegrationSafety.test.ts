@@ -6,6 +6,8 @@ import {
   isExactTarget,
   isolatedUrl,
   integrationSuite,
+  integrationBatch,
+  integrationBatchRange,
 } from "../integration/mongoTarget";
 import { createReportVerifier } from "../integration/mongoReport";
 import ConnectionString from "mongodb-connection-string-url";
@@ -23,6 +25,16 @@ test("live Mongo integration partition selection is explicit and fails closed", 
     "Explicit event-team partition"
   );
   assertEqual(
+    integrationSuite({ TEAMS_IT_PARTITION: "identity-maintenance" }),
+    "identity-maintenance",
+    "Explicit focused identity maintenance selection"
+  );
+  assertEqual(
+    integrationSuite({ TEAMS_IT_PARTITION: "query-plans" }),
+    "query-plans",
+    "Explicit query plan fixture selection"
+  );
+  assertEqual(
     integrationSuite({ TEAMS_IT_EXPLORATORY: "1" }),
     "exploratory",
     "Existing exploratory selection"
@@ -31,6 +43,9 @@ test("live Mongo integration partition selection is explicit and fails closed", 
     { TEAMS_IT_PARTITION: "typo" },
     { TEAMS_IT_PARTITION: "event-teams", TEAMS_IT_EXPLORATORY: "1" },
     { TEAMS_IT_PARTITION: "core", TEAMS_IT_EXPLORATORY: "1" },
+    { TEAMS_IT_PARTITION: "identity-maintenance", TEAMS_IT_EXPLORATORY: "1" },
+    { TEAMS_IT_PARTITION: "query-plans", TEAMS_IT_EXPLORATORY: "1" },
+    { TEAMS_IT_PARTITION: "query-plans", TEAMS_IT_BATCH: "1/2" },
   ]) {
     let rejected = false;
     try {
@@ -40,6 +55,46 @@ test("live Mongo integration partition selection is explicit and fails closed", 
     }
     assert(rejected, "Invalid selection cannot silently skip tests");
   }
+});
+
+test("live Mongo batches cover each selected case once and fail closed", () => {
+  const visited: number[] = [];
+  for (let index = 1; index <= 4; index++) {
+    const batch = integrationBatch({
+      TEAMS_IT_PARTITION: "core",
+      TEAMS_IT_BATCH: `${index}/4`,
+    })!;
+    const { start, end } = integrationBatchRange(13, batch);
+    for (let i = start; i < end; i++) visited.push(i);
+  }
+  assertEqual(
+    visited.join(","),
+    Array.from({ length: 13 }, (_, i) => i).join(","),
+    "No skipped or overlapping cases"
+  );
+  for (const value of ["", "0/4", "5/4", "1/1", "01/4", "1/0"]) {
+    let rejected = false;
+    try {
+      integrationSuite({ TEAMS_IT_PARTITION: "core", TEAMS_IT_BATCH: value });
+    } catch {
+      rejected = true;
+    }
+    assert(rejected, "Invalid batches fail closed");
+  }
+  let rejected = false;
+  try {
+    integrationSuite({ TEAMS_IT_BATCH: "1/2" });
+  } catch {
+    rejected = true;
+  }
+  assert(rejected, "Default full suite cannot silently become partial");
+  rejected = false;
+  try {
+    integrationBatchRange(2, { index: 1, count: 3 });
+  } catch {
+    rejected = true;
+  }
+  assert(rejected, "Empty batches rejected");
 });
 
 test("live Mongo target isolation rejects shared or unrelated database namespaces", () => {

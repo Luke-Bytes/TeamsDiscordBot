@@ -1,4 +1,7 @@
-import NeedCommand from "../../src/commands/NeedCommand";
+import NeedCommand, {
+  NEED_REQUEST_ROUTE,
+} from "../../src/commands/NeedCommand";
+import { ConfigManager } from "../../src/ConfigManager";
 import TeamCommand from "../../src/commands/TeamCommand";
 import { CurrentGameManager } from "../../src/logic/CurrentGameManager";
 import { Channels } from "../../src/Channels";
@@ -69,7 +72,21 @@ async function scenario(run: (h: any) => Promise<void>) {
       user: { id, username: id },
       member: { id, roles: { cache: { has: () => id === "organiser" } } },
       guildId: "guild",
-      guild: {},
+      guild: {
+        id: "guild",
+        members: {
+          fetch: async () => ({
+            id,
+            roles: {
+              cache: {
+                has: (role: string) =>
+                  id === "organiser" &&
+                  role === ConfigManager.getConfig().roles.organiserRole,
+              },
+            },
+          }),
+        },
+      },
       client: {},
       inGuild: () => true,
       options: {
@@ -106,8 +123,14 @@ async function scenario(run: (h: any) => Promise<void>) {
 
 test("/need shares one vacancy across both posts and accepts exactly one registered claimant", () =>
   scenario(async (h) => {
-    await h.command.execute(h.interaction());
-    assertEqual(h.posts.length, 2, "posts to both public channels");
+    const interactive = h.interaction();
+    interactive.customId = NEED_REQUEST_ROUTE + h.game.token;
+    await h.command.handleButtonPress(interactive);
+    assertEqual(h.posts.length, 2, "panel posts to both public channels");
+    assert(
+      h.posts.every((post: any) => !post.payload.allowedMentions.roles.length),
+      "Panel recruitment does not ping"
+    );
     await h.command.execute(h.interaction());
     assertEqual(h.posts.length, 2, "duplicate request does not repost");
     const outsider = await h.click("outsider");

@@ -40,6 +40,7 @@ function conditionalRecord(
 ): Prisma.PlayerPunishmentWhereUniqueInput {
   return {
     id: record.id,
+    playerId: record.playerId,
     reasons: { equals: record.reasons },
     punishmentDates: { equals: record.punishmentDates },
     strikeCount: record.strikeCount,

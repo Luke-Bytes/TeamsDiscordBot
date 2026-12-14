@@ -1,9 +1,12 @@
 import "dotenv/config";
-import { prismaClient } from "../src/database/prismaClient";
+import { MinecraftMaintenanceCooldown } from "../src/api/MojangAPI";
+import { createPrismaClient } from "../src/database/prismaClient";
 import {
   bulkIGNRefreshOptions,
   bulkRefreshIGNs,
 } from "../src/logic/BulkIGNRefresh";
+
+const prismaClient = createPrismaClient([]);
 
 async function main() {
   const options = bulkIGNRefreshOptions(
@@ -26,10 +29,12 @@ async function main() {
 }
 
 main()
-  .catch(() => {
+  .finally(() => prismaClient.$disconnect())
+  .catch((error: unknown) => {
     console.error(
-      "IGN refresh aborted or not confirmed. Check the database, arguments and maintenance state. Apply requires --apply --maintenance-confirmed --database <fingerprint>. Re-preview before retrying."
+      error instanceof MinecraftMaintenanceCooldown
+        ? error.message
+        : "IGN refresh aborted or not confirmed. Check the database, arguments and maintenance state. Apply requires --apply --maintenance-confirmed --database <fingerprint>. Re-preview before retrying."
     );
     process.exitCode = 1;
-  })
-  .finally(() => prismaClient.$disconnect());
+  });

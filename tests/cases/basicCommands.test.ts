@@ -1,6 +1,8 @@
 import { ChannelType } from "discord.js";
 import AnnouncementCommand from "../../src/commands/AnnouncementCommand";
-import MissingCommand from "../../src/commands/MissingCommand";
+import MissingCommand, {
+  MISSING_ATTENDANCE_ROUTE,
+} from "../../src/commands/MissingCommand";
 import CaptainCommand from "../../src/commands/CaptainCommand";
 import RegisterCommand from "../../src/commands/RegisterCommand";
 import TeamCommand from "../../src/commands/TeamCommand";
@@ -12,6 +14,7 @@ import { test } from "../framework/test";
 import { assert } from "../framework/assert";
 import {
   createChatInputInteraction,
+  createControlInteraction,
   FakeGuild,
   FakeGuildMember,
   FakeVoiceChannel,
@@ -121,6 +124,9 @@ test("/missing checks the actual channel team's roster, not players already in v
     ] as any;
     game.teams.BLUE = [{ discordSnowflake: "missing-blue" }] as any;
     const command = new MissingCommand();
+    guild.addMember(
+      new FakeGuildMember("organiser", [config.roles.organiserRole])
+    );
     for (const [channelId, expected, other] of [
       [config.channels.redTeamChat, "missing-red", "missing-blue"],
       [config.channels.blueTeamChat, "missing-blue", "missing-red"],
@@ -140,6 +146,40 @@ test("/missing checks the actual channel team's roster, not players already in v
         "Other-team and present players are not reported"
       );
     }
+    game.announced = true;
+    game.teams.RED[0].captain = true;
+    guild.addMember(new FakeGuildMember("present"));
+    const crossTeam = createChatInputInteraction("present", {
+      channelId: config.channels.redTeamChat,
+      guild: guild as any,
+      strings: { team: "BLUE" },
+    });
+    await command.execute(crossTeam);
+    assert(
+      !String(crossTeam.replies.at(-1).payload?.content).includes(
+        "missing-blue"
+      ),
+      "Other-team attendance is private"
+    );
+    const control = createControlInteraction(
+      "button",
+      MISSING_ATTENDANCE_ROUTE + game.getLifecycleToken(),
+      "present",
+      {
+        channelId: "game-feed",
+        guild: guild as any,
+      }
+    );
+    await command.handleButtonPress(control);
+    const attendance = control.replies.at(-1).payload;
+    assert(
+      attendance.content.includes("missing-red"),
+      "Captain panel checks own team"
+    );
+    assert(
+      attendance.allowedMentions.users.length === 0,
+      "Private attendance does not ping"
+    );
   } finally {
     game.reset();
   }

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Message } from "discord.js";
 import {
   applyLimitedSampleGuardrail,
@@ -39,6 +40,7 @@ export type TierListConsistencyMove = {
 };
 
 type ActiveQuestionSession = {
+  messageId?: string;
   playerId: string;
   channelId: string;
   question: string;
@@ -56,6 +58,7 @@ type ActiveQuestionSession = {
 };
 
 type ActiveAnchorSession = {
+  messageId?: string;
   playerId: string;
   channelId: string;
   votes: Map<string, AnchorTierVote>;
@@ -102,11 +105,13 @@ export class TierListEventManager {
   private activeQuestion: ActiveQuestionSession | null = null;
   private activeAnchor: ActiveAnchorSession | null = null;
   private pendingConsistencyMoves: TierListConsistencyMove[] = [];
+  private readonly submittedRerateNotes = new Set<string>();
 
   start(
     dossiers: PlayerTierDossier[],
     options: { fastMode?: boolean; noCommunityInput?: boolean } = {}
   ) {
+    this.reset();
     const noCommunityInput = options.noCommunityInput || options.fastMode;
     const prepared = noCommunityInput
       ? { dossiers, anchorPlayerIds: [] }
@@ -127,6 +132,7 @@ export class TierListEventManager {
     this.state = null;
     this.dossiers = [];
     this.pendingConsistencyMoves = [];
+    this.submittedRerateNotes.clear();
     this.closeAnchorPoll();
     this.closeQuestion("discard");
   }
@@ -233,13 +239,14 @@ export class TierListEventManager {
     commitTierPlacement(this.state, placement);
     const review = {
       playerId: placement.playerId,
-      placementId: `${placement.playerId}:${this.state.placementCount}`,
+      placementId: randomUUID(),
       voters: [],
       justifications: [],
       thresholdReached: false,
     };
     this.state.placementReviewsByPlayerId[placement.playerId] = review;
     this.state.activePlacementReview = review;
+    this.submittedRerateNotes.clear();
   }
 
   skipNext() {
@@ -294,7 +301,7 @@ export class TierListEventManager {
       this.state.placementHistory[historyIndex] = placement;
     this.state.placementReviewsByPlayerId[placement.playerId] ??= {
       playerId: placement.playerId,
-      placementId: `${placement.playerId}:${this.state.placementCount}`,
+      placementId: randomUUID(),
       voters: [],
       justifications: [],
       thresholdReached: false,
@@ -566,6 +573,21 @@ export class TierListEventManager {
       count: review.voters.length,
       thresholdReached: review.thresholdReached,
     };
+  }
+
+  claimRerateSubmission(placementId: string, userId: string) {
+    const review = this.state?.activePlacementReview;
+    if (
+      !review ||
+      this.state?.noCommunityInput ||
+      review.placementId !== placementId ||
+      !review.voters.includes(userId) ||
+      this.submittedRerateNotes.has(userId)
+    ) {
+      return false;
+    }
+    this.submittedRerateNotes.add(userId);
+    return true;
   }
 
   addRerateJustification(justification: string, maxLength: number) {
