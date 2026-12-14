@@ -1,6 +1,8 @@
 import { test } from "../framework/test";
 import {
   effectiveRoster,
+  guestRoster,
+  participantTeams,
   rosterAvailability,
   rosterLocked,
 } from "../../src/logic/EventGameRosterState";
@@ -10,6 +12,8 @@ import {
   attendanceReminderPayload,
 } from "../../src/logic/EventGameReminders";
 import { lockedRosterReport } from "../../src/logic/EventGameRosterReport";
+import { eventGameLockEmbeds } from "../../src/logic/EventGameLockPresentation";
+import { presentationColour } from "../../src/util/DiscordPresentation";
 import {
   ChannelType,
   Collection,
@@ -26,7 +30,7 @@ import {
 import type { EventDatabase } from "../../src/logic/EventTransaction";
 import { createEventDiscordFixture } from "../framework/eventTeamDiscordFixture";
 import { syncEventGameRooms } from "../../src/logic/EventGameRooms";
-import { gameRooms } from "../../src/logic/EventGameRoomState";
+import { gameRooms, roomOverwrites } from "../../src/logic/EventGameRoomState";
 import { loadGuildResources } from "../../src/logic/EventTeamDiscordResources";
 import { ownedIds, validRole } from "../../src/logic/EventTeamDiscordPreflight";
 import { assert, assertEqual } from "../framework/assert";
@@ -168,6 +172,174 @@ function savedRosterAudit(
 ): EventGame["audit"][number] {
   return { action, actor, at: new Date(0), reason, previous, next };
 }
+test("individual guests retain their team and receive only their selected side's access", () => {
+  const selected = parseGameSides("red=eggs|blue=wized", teams);
+  const a = { ...player("20000000000000001", teams[2].id, ""), minecraftUsername: "GuestOne" };
+  const b = { ...player("20000000000000002", teams[2].id, ""), minecraftUsername: "GuestTwo" };
+  const c = { ...player("20000000000000003", teams[2].id, ""), minecraftUsername: "GuestThree" };
+  const game = fixture({
+    sides: selected,
+    teamIds: selected.flatMap((side) => side.teams.map((team) => team.teamId)),
+    invitedTeams: teams.map((team) => ({ teamId: team.id, name: team.name })),
+    availability: [{ teamId: a.teamId, verified: true, eligible: [a, b, c], available: [a, b] }],
+    audit: [
+      savedRosterAudit("LOCK_ROSTER", "organiser"),
+      savedRosterAudit("ASSIGN_ROSTER_SIDE", "organiser", null, null, { player: a, sideId: selected[0].id }),
+      savedRosterAudit("ASSIGN_ROSTER_SIDE", "organiser", null, null, { player: b, sideId: selected[1].id }),
+    ],
+  });
+  assertEqual(guestRoster(game, selected[0].id)[0].signupId, a.signupId, "Red guest");
+  assertEqual(guestRoster(game, selected[1].id)[0].signupId, b.signupId, "Blue guest");
+  assertEqual(participantTeams(game).filter((team) => team.id === a.teamId).length, 1, "Original guest team recorded once");
+  const grants = roomOverwrites("guild", {
+    key: "red:voice", token: "token", kind: "voice", voiceAccess: "connect-only",
+    name: "eggs", categoryId: "category", roleIds: ["role-eggs"],
+    memberIds: [a.discordUserId], organiserId: "organiser", botId: "bot",
+    channelId: null, removed: false,
+  });
+  assertEqual(grants[0].deny, P.Connect, "Everyone denied only Connect");
+  assertEqual(grants.find((grant) => grant.id === a.discordUserId)?.allow, P.Connect, "Guest can connect");
+  assert(!grants.some((grant) => grant.id === b.discordUserId || grant.id === "role-meramii"), "Opposite guest and source team not granted access");
+  const swapped = { ...game, audit: [...game.audit, savedRosterAudit("SWAP_ROSTER", "organiser", null, a, c)] };
+  assertEqual(guestRoster(swapped, selected[0].id)[0].signupId, c.signupId, "Guest replacement inherits selected side");
+  const returned = { ...game, audit: [...game.audit, savedRosterAudit("ASSIGN_ROSTER_SIDE", "organiser", null, null, { player: a, sideId: "" })] };
+  assertEqual(guestRoster(returned).length, 1, "Returning to pool removes the assignment");
+  assertEqual(effectiveRoster(returned).length, 2, "Returning to pool preserves the roster");
+});
+
+test("lock confirmation uses structured roster fields, truthful status and bounded pages", () => {
+  const a = player("1", teams[0].id, sides[0].id);
+  const b = {
+    ...player("2", teams[0].id, sides[0].id),
+    minecraftUsername: "Other_IGN",
+  };
+  const rows = teams.map((team) => ({
+    teamId: team.id,
+    verified: true,
+    eligible: team.id === a.teamId ? [a, b] : [],
+    available: team.id === a.teamId ? [a] : [],
+  }));
+  const game = fixture({
+    status: "SCHEDULED",
+    result: null,
+    availabilityStatus: "CLOSED",
+    availability: rows,
+    audit: [savedRosterAudit("LOCK_ROSTER", "actor")],
+  });
+  const [embed] = eventGameLockEmbeds(game, "lock").map((p) => p.toJSON());
+  assertEqual(embed.title, "Rosters locked", "Specific success title");
+  assertEqual(embed.color, presentationColour.success, "Success colour");
+  assert(
+    embed.fields?.some(
+      (field) =>
+        field.name === "Locked players" && field.value === "1 / 2 eligible"
+    ),
+    "Summary count"
+  );
+  const team = embed.fields?.find((field) => field.name.startsWith("eggs —"));
+  assert(
+    team?.value.includes("IGN1") &&
+      team.value.includes("Other eligible at close"),
+    "Distinct roster sections"
+  );
+  assert(
+    embed.fields?.some((field) => field.name === "🟥 Red"),
+    "Side colour visible"
+  );
+  assert(
+    embed.footer?.text.includes("/event-game registered"),
+    "Copyable roster guidance"
+  );
+  const [pending] = eventGameLockEmbeds(
+    {
+      ...game,
+      availabilityStatus: "CLOSING",
+      audit: [],
+      availability: rows.map((row, i) =>
+        i === 0 ? { ...row, verified: false } : row
+      ),
+    },
+    "lock"
+  ).map((p) => p.toJSON());
+  assertEqual(
+    pending.color,
+    presentationColour.warning,
+    "Incomplete registration amber"
+  );
+  assert(
+    pending.title?.includes("pending") &&
+      pending.footer?.text.includes("Retry"),
+    "No false lock success"
+  );
+  assert(
+    pending.fields?.some((field) => field.value.includes("Unable to verify")),
+    "Unknown not treated as empty"
+  );
+  const [partial] = eventGameLockEmbeds(game, "lock", 1, {
+    message: "Retry /event-game rooms",
+    incomplete: true,
+  }).map((p) => p.toJSON());
+  assertEqual(
+    partial.color,
+    presentationColour.warning,
+    "Delivery failure amber"
+  );
+  assert(
+    partial.fields?.some((field) =>
+      field.name.includes("Announcement updates")
+    ),
+    "Announcement recovery preserved"
+  );
+  assert(
+    partial.fields?.some((field) =>
+      field.name.includes("Side rooms need attention")
+    ),
+    "Room recovery preserved"
+  );
+  const [legacy] = eventGameLockEmbeds({ ...game, audit: [] }, "close").map(
+    (p) => p.toJSON()
+  );
+  assertEqual(
+    legacy.title,
+    "Registration closed",
+    "Legacy close not labelled as roster lock"
+  );
+  const players = Array.from({ length: 600 }, (_, n) => ({
+    ...player(String(n + 100), teams[0].id, sides[0].id),
+    minecraftUsername: "Long_Name_" + String(n).padStart(6, "0"),
+  }));
+  const pages = eventGameLockEmbeds(
+    {
+      ...game,
+      availability: [
+        {
+          teamId: a.teamId,
+          verified: true,
+          eligible: players,
+          available: players,
+        },
+        ...rows.slice(1),
+      ],
+    },
+    "lock"
+  );
+  assert(pages.length > 1, "Large roster paginated");
+  assert(
+    pages.every(
+      (p) =>
+        p.length <= 6000 &&
+        p.toJSON().fields!.length <= 25 &&
+        p.toJSON().fields!.every((field) => field.value.length <= 1024)
+    ),
+    "Discord limits respected"
+  );
+  const text = pages
+    .flatMap((p) => p.toJSON().fields ?? [])
+    .map((f) => f.value)
+    .join("\n");
+  assert(text.includes("Long\\_Name\\_000599"), "Last roster name retained");
+});
+
 test("locked rosters preserve original evidence and derive live substitutes and withdrawals", () => {
   const a = player("1", teams[0].id, sides[0].id);
   const b = player("2", teams[0].id, sides[0].id);
@@ -232,6 +404,23 @@ test("locked rosters preserve original evidence and derive live substitutes and 
     "Original snapshot"
   );
   assertEqual(swapped.participants.length, 0, "Actual participation unchanged");
+  const added = {
+    ...locked,
+    audit: [
+      ...locked.audit,
+      savedRosterAudit("ADD_ROSTER", "actor", null, undefined, [b, c]),
+    ],
+  };
+  assertEqual(
+    effectiveRoster(added).map((p) => p.signupId).join(","),
+    [a, b, c].map((p) => p.signupId).join(","),
+    "Late additions do not replace starters"
+  );
+  assertEqual(added.availability[0].available.length, 1, "Frozen evidence retained");
+  rejects(() => effectiveRoster({
+    ...added,
+    audit: [...added.audit, savedRosterAudit("ADD_ROSTER", "actor", null, undefined, [b])],
+  }));
   const reconfirmed = rosterAvailability(
     swapped,
     a.teamId,
@@ -671,11 +860,15 @@ test("event game side rooms are private, persisted, retryable and cleaned up wit
       "eggs-meramii",
       "Channel named after allied teams"
     );
-    assert(
-      redChannel.permissionOverwrites.cache
-        .get(discord.guildId)
-        .deny.has(P.ViewChannel),
-      "Hidden from everyone"
+    assertEqual(
+      redChannel.permissionOverwrites.cache.get(discord.guildId).deny.bitfield,
+      P.Connect,
+      "Only Connect denied for everyone in new side VCs"
+    );
+    assertEqual(
+      redChannel.permissionOverwrites.cache.get("role-id0").allow.bitfield,
+      P.Connect,
+      "Only Connect granted to allied roles in new side VCs"
     );
     assert(
       redChannel.permissionOverwrites.cache
@@ -693,7 +886,10 @@ test("event game side rooms are private, persisted, retryable and cleaned up wit
       !redChannel.permissionOverwrites.cache.has("role-id1"),
       "Opponents not granted access"
     );
-    assert(report.includes(red.channelId!), "Channel links in room response");
+    assert(
+      report.message.includes(red.channelId!),
+      "Channel links in room response"
+    );
     const announcement = gameAnnouncement(
       game,
       game.deliveries[0],
@@ -772,7 +968,10 @@ test("event game side rooms are private, persisted, retryable and cleaned up wit
       audit: [...game.audit, savedRosterAudit("LOCK_ROSTER", "organiser")],
     };
     const partial = await run();
-    assert(partial.includes("need attention"), "Uncertain send reported");
+    assert(
+      partial.incomplete && partial.message.includes("need attention"),
+      "Uncertain send reported"
+    );
     assertEqual(sends.length, 2, "Other side notified despite uncertain send");
     assert(
       sends[0].content.includes("🟥 Red") &&
@@ -793,7 +992,8 @@ test("event game side rooms are private, persisted, retryable and cleaned up wit
     assert(sends[0].enforceNonce, "Transport deduplication enabled");
     const recovered = await run();
     assert(
-      recovered.includes("Locked roster messages synced: 2"),
+      !recovered.incomplete &&
+        recovered.message.includes("Locked roster messages synced: 2"),
       "Exact bot-authored message recovered"
     );
     assertEqual(sends.length, 2, "Retry never sends duplicate ping");
@@ -820,6 +1020,10 @@ test("event game side rooms are private, persisted, retryable and cleaned up wit
     );
     assertEqual(edits[0].allowedMentions.parse.length, 0, "No repeat mentions");
     game = { ...game, status: "COMPLETED" };
+    redChannel.members.set("present", {});
+    await failed(() => run());
+    assertEqual(gameRooms(game).length, 4, "Occupied voice prevents room cleanup");
+    redChannel.members.clear();
     discord.failDelete.add(red.channelId);
     await failed(() => run());
     assert(

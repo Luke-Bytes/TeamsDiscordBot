@@ -1,10 +1,25 @@
-import { TextChannel, EmbedBuilder, APIEmbed } from "discord.js";
+import {
+  TextChannel,
+  EmbedBuilder,
+  APIEmbed,
+  APIActionRowComponent,
+  APIMessageActionRowComponent,
+  ComponentType,
+} from "discord.js";
 import { isUnknownMessage } from "../../util/DiscordFailures";
+
+export type FeedPayload = {
+  embeds: EmbedBuilder[];
+  /** Omit for legacy embed-only feeds; [] explicitly removes owned controls. */
+  components?: APIActionRowComponent<APIMessageActionRowComponent>[];
+};
+
+type FeedUpdate = () => Promise<EmbedBuilder | FeedPayload | null>;
 
 type FeedMessage = {
   id?: string;
   type: string;
-  updateFn: () => Promise<EmbedBuilder>;
+  updateFn: FeedUpdate;
   /** Last successful Discord publication; scoped to this in-memory feed entry. */
   published?: string;
 };
@@ -39,6 +54,67 @@ function comparableEmbed(embed: APIEmbed): string {
   });
 }
 
+function comparableComponents(
+  rows: APIActionRowComponent<APIMessageActionRowComponent>[]
+) {
+  return rows.map((row) =>
+    row.components.map((component) => {
+      const common = {
+        type: component.type,
+        disabled: component.disabled ?? false,
+        customId: "custom_id" in component ? component.custom_id : undefined,
+      };
+      if (component.type === ComponentType.Button) {
+        const emoji = "emoji" in component ? component.emoji : undefined;
+        return {
+          ...common,
+          style: component.style,
+          label: "label" in component ? component.label : undefined,
+          url: "url" in component ? component.url : undefined,
+          sku: "sku_id" in component ? component.sku_id : undefined,
+          emoji: emoji && {
+            id: emoji.id ?? undefined,
+            name: emoji.id ? undefined : emoji.name,
+          },
+        };
+      }
+      return {
+        ...common,
+        placeholder: component.placeholder,
+        min: component.min_values ?? 1,
+        max: component.max_values ?? 1,
+        options:
+          component.type === ComponentType.StringSelect
+            ? component.options.map((option) => ({
+                label: option.label,
+                value: option.value,
+                description: option.description,
+                default: option.default ?? false,
+                emoji: option.emoji && {
+                  id: option.emoji.id ?? undefined,
+                  name: option.emoji.id ? undefined : option.emoji.name,
+                },
+              }))
+            : undefined,
+        defaults:
+          "default_values" in component ? (component.default_values ?? []) : [],
+        channelTypes:
+          "channel_types" in component ? component.channel_types : undefined,
+      };
+    })
+  );
+}
+
+function comparablePayload(
+  embeds: APIEmbed[],
+  components?: APIActionRowComponent<APIMessageActionRowComponent>[]
+): string {
+  return JSON.stringify({
+    embeds: embeds.map(comparableEmbed),
+    components: components && comparableComponents(components),
+  });
+}
+
 class GameFeed {
   private readonly feedMessages: Map<string, FeedMessage[]> = new Map();
   private readonly updateIntervals = new Map<string, FeedRun>();
@@ -65,10 +141,16 @@ class GameFeed {
           if (!isCurrent()) break;
           if (!isActive()) continue;
           try {
-            const embed = await feed.updateFn();
-            if (!isActive()) continue;
-            const payload = embed.toJSON();
-            const content = JSON.stringify(payload);
+            const rendered = await feed.updateFn();
+            if (!isActive() || !rendered) continue;
+            const payload: FeedPayload =
+              rendered instanceof EmbedBuilder
+                ? { embeds: [rendered] }
+                : rendered;
+            const content = comparablePayload(
+              payload.embeds.map((embed) => embed.toJSON()),
+              payload.components
+            );
             if (feed.id) {
               try {
                 if (feed.published === content) {
@@ -79,15 +161,18 @@ class GameFeed {
                   });
                   if (!isActive()) continue;
                   if (
-                    message.embeds.length === 1 &&
-                    comparableEmbed(message.embeds[0].toJSON()) ===
-                      comparableEmbed(payload)
+                    comparablePayload(
+                      message.embeds.map((embed) => embed.toJSON()),
+                      payload.components === undefined
+                        ? undefined
+                        : (message.components ?? []).map((row) => row.toJSON())
+                    ) === content
                   )
                     continue;
                 }
                 // Editing by ID verifies existence without a preceding GET
                 // when our generated content changed.
-                await channel.messages.edit(feed.id, { embeds: [embed] });
+                await channel.messages.edit(feed.id, payload);
                 if (isActive()) feed.published = content;
                 continue;
               } catch (error) {
@@ -98,7 +183,7 @@ class GameFeed {
             if (!isActive()) continue;
             feed.id = undefined;
             feed.published = undefined;
-            const newMessage = await channel.send({ embeds: [embed] });
+            const newMessage = await channel.send(payload);
             if (isActive()) {
               feed.id = newMessage.id;
               feed.published = content;
@@ -163,7 +248,8 @@ class GameFeed {
   addFeedMessage(
     channel: TextChannel,
     type: string,
-    updateFn: () => Promise<EmbedBuilder>,
+    updateFn: FeedUpdate,
+    /** Existing IDs must be verified as owned by this feed before registration. */
     id?: string
   ): void {
     const feedData = this.feedMessages.get(channel.id) || [];

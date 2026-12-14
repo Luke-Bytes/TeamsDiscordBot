@@ -4,11 +4,11 @@ This is the short player overview for Friendly Wars. The focused guides cover re
 
 ## Getting help with commands
 
-Use `/help` or Discord's slash-command picker to find available options. For games, start with `/register`, `/registered` and `/team list`; for statistics, use `/stats`, `/leaderboards` and `/season view`. Tournament `/sign up` is separate from friendly-war `/register`. Some commands require a particular channel, captain role, organiser role or game stage. Ask an organiser if a permission or game-state check blocks you.
+Use `/help` to choose a task in the private help menu, or select the players scope for the command reference. Discord's slash-command picker remains available. Organiser and development references require the organiser role and appropriate context; development also requires dev mode. For games, start with `/register`, `/registered` and `/team list`; for statistics, use `/stats`, `/leaderboards` and `/season view`. Tournament `/sign up` is separate from friendly-war `/register`. Some commands require a particular channel, captain role, organiser role or game stage. Ask an organiser if a permission or game-state check blocks you.
 
 ## How do I play a Friendly War?
 
-As a **player**, join the Friendly Wars Discord server and wait for an announced game. Use `/register` in the registration channel (supply `ingamename` if you have not linked a Minecraft account), then check `/registered` and `/team list` for your assignment. Join your team's voice channel when organisers are ready, follow its captain, and play the announced match on Shotbow's Minecraft **Annihilation** mode. After the game, you can vote for your team's MVP when voting opens. If you mean **how to play Annihilation itself** rather than how to join FW, ask for the Minecraft gameplay rules; those are different from organiser setup commands.
+As a **player**, join the Friendly Wars Discord server and wait for an announced game. Use `/register` in the registration channel (supply `ingamename` if you have not linked a Minecraft account), then use `/registered` and its Game Status & Actions button when available, or `/team list` for your assignment. Join your team's voice channel when organisers are ready, follow its captain, and play the announced match on Shotbow's Minecraft **Annihilation** mode. After the game, you can vote for your team's MVP when voting opens. If you mean **how to play Annihilation itself** rather than how to join FW, ask for the Minecraft gameplay rules; those are different from organiser setup commands.
 
 ## FW game process: announce, register, start, finish
 

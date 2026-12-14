@@ -28,7 +28,8 @@ import {
   type CreateTeamResource,
 } from "./EventTeamDiscordResources";
 import type { EventDatabase } from "./EventTransaction";
-import { rosterLocked } from "./EventGameRosterState";
+import { guestRoster, rosterLocked, sameRosterIdentity } from "./EventGameRosterState";
+import { currentRosterEligibility } from "./EventGameRoster";
 import { syncRoomRoster } from "./EventGameRoomRoster";
 import {
   ownedIds,
@@ -79,7 +80,8 @@ async function checkpoint(
         );
       if (
         !expected &&
-        (!activeGameStatuses.includes(current.status) ||
+        (current.revision !== game.revision ||
+          !activeGameStatuses.includes(current.status) ||
           JSON.stringify(current.sides) !== JSON.stringify(game.sides))
       )
         throw new EventRequestError(
@@ -150,12 +152,12 @@ export async function syncEventGameRooms(
     db: prismaClient,
     create: createTeamResource,
   }
-): Promise<string> {
+): Promise<{ message: string; incomplete: boolean }> {
   const { service, db, create } = dependencies;
   let game = await service.get(guild.id, initial.eventId, initial.number);
   const remove = clear || !activeGameStatuses.includes(game.status);
   if (remove && !gameRooms(game).length)
-    return "No temporary game rooms remain.";
+    return { message: "No temporary game rooms remain.", incomplete: false };
   // Recover only from exact audit-log evidence, never a channel name.
   for (const room of gameRooms(game)) {
     if (!room.channelId)
@@ -179,6 +181,13 @@ export async function syncEventGameRooms(
     }),
   ]);
   const owned = ownedIds(teams);
+  if (remove) {
+    for (const room of gameRooms(game).filter((r) => r.kind === "voice")) {
+      const channel = await fetchRoom(guild, room);
+      if (channel?.type === ChannelType.GuildVoice && channel.members.size)
+        throw new EventRequestError("A side VC is occupied. Use /event-game move back before clearing rooms.");
+    }
+  }
   for (const room of gameRooms(game)) {
     const channel = await fetchRoom(guild, room);
     if (
@@ -193,6 +202,8 @@ export async function syncEventGameRooms(
         "A saved game room has unexpected ownership or location. Check it before retrying."
       );
     if (channel && remove) {
+      if (channel.type === ChannelType.GuildVoice && channel.members.size)
+        throw new EventRequestError("A side VC is occupied. Return players before clearing rooms.");
       try {
         await channel.delete(roomReason(game.id, room));
       } catch (error) {
@@ -213,9 +224,13 @@ export async function syncEventGameRooms(
         "A game room's permissions have changed. Clear the game rooms before recreating them."
       );
   }
-  if (remove) return "Temporary game rooms cleared.";
+  if (remove)
+    return { message: "Temporary game rooms cleared.", incomplete: false };
   if (game.sides.length < 2)
-    return "Select playing sides before creating game rooms.";
+    return {
+      message: "Select playing sides before creating game rooms.",
+      incomplete: false,
+    };
   if (
     !ctx.category ||
     !ctx.bot.permissions.has(requiredPermissions) ||
@@ -226,6 +241,12 @@ export async function syncEventGameRooms(
       "The event category, organiser role or bot channel permissions are not configured correctly."
     );
 
+  const guests = guestRoster(game);
+  if (guests.length) {
+    const rows = await currentRosterEligibility(db, game);
+    if (guests.some((p) => !rows.some((row) => row.eligible.some((e) => sameRosterIdentity(p, e)))))
+      throw new EventRequestError("A picked guest is no longer eligible. Review the roster before creating rooms.");
+  }
   const desired: GameRoom[] = [];
   const existingRooms = gameRooms(game);
   const occupiedNames = new Set(
@@ -260,6 +281,11 @@ export async function syncEventGameRooms(
         );
       return role.id;
     });
+    const memberIds = guests.filter((p) => p.sideId === side.id)
+      .map((p) => p.discordUserId).sort();
+    if (memberIds.length + roleIds.length + 3 > 100 ||
+        memberIds.some((id) => !/^\d{17,20}$/.test(id) || id === guild.id || id === ctx.bot.id || id === ctx.organiser!.id || roleIds.includes(id)))
+      throw new EventRequestError("This side has too many individual grants or an invalid guest identity.");
     const base = resourceName(
       "text",
       side.teams.map((team) => team.name).join("-")
@@ -281,10 +307,12 @@ export async function syncEventGameRooms(
       desired.push({
         key: side.id + ":" + kind,
         kind,
+        ...(kind === "voice" ? { voiceAccess: "connect-only" as const } : {}),
         token: randomUUID(),
         name,
         categoryId: ctx.category.id,
         roleIds,
+        ...(memberIds.length ? { memberIds } : {}),
         organiserId: ctx.organiser!.id,
         botId: ctx.bot.id,
         channelId: null,
@@ -297,6 +325,7 @@ export async function syncEventGameRooms(
     if (existing) {
       if (
         JSON.stringify(existing.roleIds) !== JSON.stringify(room.roleIds) ||
+        JSON.stringify(existing.memberIds ?? []) !== JSON.stringify(room.memberIds ?? []) ||
         existing.categoryId !== room.categoryId ||
         existing.organiserId !== room.organiserId ||
         existing.botId !== room.botId
@@ -352,6 +381,7 @@ export async function syncEventGameRooms(
           !room?.channelId ||
           JSON.stringify(room.roleIds) !==
             JSON.stringify(desiredRoom.roleIds) ||
+          JSON.stringify(room.memberIds ?? []) !== JSON.stringify(desiredRoom.memberIds ?? []) ||
           room.categoryId !== desiredRoom.categoryId ||
           room.organiserId !== desiredRoom.organiserId ||
           room.botId !== desiredRoom.botId
@@ -407,14 +437,17 @@ export async function syncEventGameRooms(
       return `**${side.colour ?? side.label}** — ${rooms.map((r) => `<#${r.channelId}>`).join(" · ")}`;
     })
     .join("\n");
-  return [
-    links,
-    rosterSynced ? `Locked roster messages synced: ${rosterSynced}.` : "",
-    rosterFailures.length
-      ? "**Some locked roster messages need attention.**\n" +
-        [...new Set(rosterFailures)].join("\n")
-      : "",
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  return {
+    message: [
+      links,
+      rosterSynced ? `Locked roster messages synced: ${rosterSynced}.` : "",
+      rosterFailures.length
+        ? "**Some locked roster messages need attention.**\n" +
+          [...new Set(rosterFailures)].join("\n")
+        : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
+    incomplete: rosterFailures.length > 0,
+  };
 }

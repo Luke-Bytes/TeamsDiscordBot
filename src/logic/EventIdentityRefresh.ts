@@ -72,16 +72,11 @@ export async function activeIdentitySignups(
   });
 }
 
-/**
- * Persist a freshly verified same-account name. Caller owns the identity queue
- * and transaction. No provider calls, account switching, or historical writes.
- * Maintenance mode requires externally enforced exclusive writer access.
- */
-export async function persistVerifiedIdentity(
-  tx: EventTransaction,
+/** Read-only checks shared by preview and conditional persistence. */
+export async function inspectVerifiedIdentity(
+  tx: Pick<EventTransaction, "player" | "standaloneEvent" | "eventSignup">,
   expected: LinkedIdentity,
-  name: string,
-  maintenance = false
+  name: string
 ) {
   const uuid = expected.primaryMinecraftAccount;
   if (!MojangAPI.validUUID(uuid) || !MojangAPI.validateUsername(name))
@@ -103,16 +98,6 @@ export async function persistVerifiedIdentity(
     );
 
   const changed = signups.filter(({ row }) => row.minecraftUsername !== name);
-  if (!maintenance) {
-    // Serialise against event finish/withdrawal, in deterministic event order.
-    for (const event of changed
-      .map((entry) => entry.event)
-      .sort((a, b) => a.id.localeCompare(b.id))) {
-      const locked = await lockEvent(tx, event.guildId, event.id);
-      if (!["OPEN", "CLOSED"].includes(locked.state))
-        throw new Error("Event is no longer active.");
-    }
-  }
   if (
     !Array.isArray(current.minecraftAccounts) ||
     current.minecraftAccounts.some((entry) => typeof entry !== "string")
@@ -123,6 +108,59 @@ export async function persistVerifiedIdentity(
     : [...current.minecraftAccounts, name];
   const playerChanged =
     current.latestIGN !== name || accounts !== current.minecraftAccounts;
+  return { current, signups, changed, accounts, playerChanged, uuid };
+}
+
+/** Do not change active identity compatibility fields during recovery. */
+export async function assertIdentityMaintenanceReady(
+  db: Pick<EventTransaction, "eventGame">,
+  eventIds: string[]
+) {
+  if (!eventIds.length) return;
+  if (
+    await db.eventGame.count({
+      where: {
+        eventId: { in: eventIds },
+        OR: [
+          { availabilityStatus: "CLOSING" },
+          { deliveries: { some: { status: "SENDING" } } },
+        ],
+      },
+    })
+  )
+    throw new Error(
+      "Resolve event-game recovery before refreshing identities."
+    );
+}
+
+/**
+ * Persist a freshly verified same-account name. Caller owns the identity queue
+ * and transaction. No provider calls, account switching, or historical writes.
+ * Maintenance mode requires externally enforced exclusive writer access.
+ */
+export async function persistVerifiedIdentity(
+  tx: EventTransaction,
+  expected: LinkedIdentity,
+  name: string,
+  maintenance = false
+) {
+  const { current, signups, changed, accounts, playerChanged, uuid } =
+    await inspectVerifiedIdentity(tx, expected, name);
+  if (maintenance && (playerChanged || changed.length))
+    await assertIdentityMaintenanceReady(
+      tx,
+      signups.map(({ event }) => event.id)
+    );
+  if (!maintenance) {
+    // Serialise against event finish/withdrawal, in deterministic event order.
+    for (const event of changed
+      .map((entry) => entry.event)
+      .sort((a, b) => a.id.localeCompare(b.id))) {
+      const locked = await lockEvent(tx, event.guildId, event.id);
+      if (!["OPEN", "CLOSED"].includes(locked.state))
+        throw new Error("Event is no longer active.");
+    }
+  }
   if (playerChanged) {
     const result = await tx.player.updateMany({
       where: {

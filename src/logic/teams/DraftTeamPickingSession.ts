@@ -1,5 +1,4 @@
 import {
-  ChatInputCommandInteraction,
   ButtonInteraction,
   Message,
   ActionRowBuilder,
@@ -9,6 +8,7 @@ import {
   TextChannel,
 } from "discord.js";
 import {
+  TeamPickingResponse,
   TeamPickingSession,
   TeamPickingSessionState,
 } from "./TeamPickingSession";
@@ -193,7 +193,7 @@ export class DraftTeamPickingSession extends TeamPickingSession {
     };
   }
 
-  public async initialize(interaction: ChatInputCommandInteraction) {
+  public async initialize(interaction: TeamPickingResponse) {
     const teamPickingChannel = Channels.teamPicking;
     const game = CurrentGameManager.getCurrentGame();
 

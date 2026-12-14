@@ -4,7 +4,12 @@ import { test } from "../framework/test";
 import { assert } from "../framework/assert";
 import HelpCommand from "../../src/commands/HelpCommand";
 import { CommandHandler } from "../../src/commands/CommandHandler";
-import { createChatInputInteraction } from "../framework/mocks";
+import {
+  createChatInputInteraction,
+  FakeGuild,
+  FakeGuildMember,
+} from "../framework/mocks";
+import { ConfigManager } from "../../src/ConfigManager";
 import { Command } from "../../src/commands/CommandInterface";
 
 const makeCmd = (
@@ -25,7 +30,9 @@ const makeCmd = (
 test("/help lists all reviewed executable player paths from the actual registry", async () => {
   const handler = new CommandHandler();
   handler.loadCommands();
-  const i = createChatInputInteraction("U1", { strings: {} }) as any;
+  const i = createChatInputInteraction("U1", {
+    strings: { scope: "user" },
+  }) as any;
   await handler.helpCommand.execute(i);
   const fields =
     i.replies
@@ -100,8 +107,14 @@ test("/help lists all reviewed executable player paths from the actual registry"
     `Player paths differ: ${JSON.stringify(paths)}`
   );
 
+  const guild = new FakeGuild();
+  const member = guild.addMember(
+    new FakeGuildMember("U2", [ConfigManager.getConfig().roles.organiserRole])
+  );
   const organiser = createChatInputInteraction("U2", {
     strings: { scope: "organiser" },
+    guild: guild as any,
+    member: member as any,
   }) as any;
   organiser.followUp = async (payload: any) => {
     organiser.replies.push({ type: "followUp", payload });
@@ -191,7 +204,9 @@ test("global command contexts allow bot DMs by default and hide guild-only opera
 test("/help in bot DMs lists available commands and only read-only season paths", async () => {
   const handler = new CommandHandler();
   handler.loadCommands();
-  const i = createChatInputInteraction("dm-help", { strings: {} }) as any;
+  const i = createChatInputInteraction("dm-help", {
+    strings: { scope: "user" },
+  }) as any;
   i.context = InteractionContextType.BotDM;
   await handler.helpCommand.execute(i);
   const fields = i.replies[0].payload.embeds[0].toJSON().fields ?? [];
@@ -218,21 +233,138 @@ test("/help in bot DMs lists available commands and only read-only season paths"
   }
 });
 
+test("/help task menu filters privileged and DM topics and rechecks on selection", async () => {
+  const handler = new CommandHandler();
+  handler.loadCommands();
+  const guild = new FakeGuild();
+  const member = guild.addMember(
+    new FakeGuildMember("help-user", [
+      ConfigManager.getConfig().roles.organiserRole,
+    ])
+  );
+  const interaction = createChatInputInteraction("help-user", {
+    guild: guild as any,
+    member: member as any,
+  });
+  await handler.helpCommand.execute(interaction);
+  const menu =
+    interaction.replies[0].payload.components[0].toJSON().components[0];
+  assert(
+    menu.options.some((o: any) => o.value === "organise"),
+    "Organiser topic available"
+  );
+  await member.roles.remove(ConfigManager.getConfig().roles.organiserRole);
+  let updated: any;
+  await handler.helpCommand.handleSelectMenu({
+    ...interaction,
+    customId: "ux:help:topic",
+    values: ["organise"],
+    update: async (payload: any) => {
+      updated = payload;
+    },
+  } as any);
+  assert(
+    !JSON.stringify(updated).includes("/event manage"),
+    "Revoked organiser topic not rendered"
+  );
+  await handler.helpCommand.handleSelectMenu({
+    ...interaction,
+    customId: "ux:help:topic",
+    values: ["profile"],
+    update: async (payload: any) => {
+      updated = payload;
+    },
+  } as any);
+  assert(
+    JSON.stringify(updated).includes("Apps → View player profile"),
+    "Native user action documented"
+  );
+  assert(
+    !JSON.stringify(updated).includes("/View player profile"),
+    "No fake slash action"
+  );
+  const denied = createChatInputInteraction("help-user", {
+    guild: guild as any,
+    member: member as any,
+    strings: { scope: "organiser" },
+  });
+  await handler.helpCommand.execute(denied);
+  assert(
+    !denied.replies[0].payload.embeds,
+    "Explicit privileged reference denied"
+  );
+  const dm = createChatInputInteraction("dm-help");
+  (dm as any).context = InteractionContextType.BotDM;
+  await handler.helpCommand.execute(dm);
+  const dmMenu = dm.replies[0].payload.components[0].toJSON().components[0];
+  assert(
+    !dmMenu.options.some((o: any) =>
+      ["play", "events", "voice", "organise"].includes(o.value)
+    ),
+    "Guild-only journeys hidden in DM"
+  );
+});
+
 test("/help paginates large registries without dropping commands or exceeding Discord limits", async () => {
   for (const scope of ["user", "organiser"] as const) {
-    const commands = Array.from({ length: 180 }, (_, n) =>
-      makeCmd(
-        `command-${n}`,
-        "Description ".repeat(8),
-        scope === "organiser" ? "PermissionsUtil.hasRole()" : ""
-      )
-    );
+    const roots =
+      scope === "user"
+        ? [
+            "ask",
+            "website",
+            "wiki",
+            "shotbow",
+            "maps",
+            "register",
+            "unregister",
+            "registered",
+            "sign",
+          ]
+        : [
+            "announce",
+            "event",
+            "event-game",
+            "captain",
+            "player",
+            "winner",
+            "scripts",
+            "punish",
+            "verify",
+          ];
+    const expected: string[] = [];
+    const commands = roots.map((root) => {
+      const data = new SlashCommandBuilder()
+        .setName(root)
+        .setDescription("Test command");
+      for (let n = 0; n < 20; n++) {
+        const name = `action-${n}`;
+        data.addSubcommand((sub) =>
+          sub.setName(name).setDescription("Description ".repeat(8))
+        );
+        expected.push(`${root} ${name}`);
+      }
+      return { ...makeCmd(root, "Test command", ""), data };
+    });
+    commands.push({
+      ...makeCmd(
+        "unknown-privileged",
+        "Must not be advertised automatically",
+        ""
+      ),
+      data: new SlashCommandBuilder()
+        .setName("unknown-privileged")
+        .setDescription("Unreviewed command"),
+    });
     const pages: any[] = [];
     const send = async (payload: any) => {
       pages.push(payload.embeds[0]);
     };
     await new HelpCommand(() => commands).execute({
       options: { getString: () => scope },
+      guild: new FakeGuild(),
+      member: new FakeGuildMember("U2", [
+        ConfigManager.getConfig().roles.organiserRole,
+      ]),
       reply: send,
       followUp: send,
     } as any);
@@ -257,13 +389,15 @@ test("/help paginates large registries without dropping commands or exceeding Di
         ].join("\n");
       })
       .join("\n");
-    for (const command of commands) {
+    for (const path of expected) {
       assert(
-        text.includes(
-          scope === "user" ? `**/${command.name}**` : `/${command.name} —`
-        ),
-        "No omitted command"
+        text.includes(scope === "user" ? `**/${path}**` : `/${path} —`),
+        "No omitted reviewed path"
       );
     }
+    assert(
+      !text.includes("/unknown-privileged"),
+      "Unreviewed root is not advertised"
+    );
   }
 });

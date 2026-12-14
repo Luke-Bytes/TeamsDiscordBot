@@ -1,5 +1,7 @@
 import {
   AttachmentBuilder,
+  ButtonInteraction,
+  MessageFlags,
   SlashCommandBuilder,
   ChatInputCommandInteraction,
   EmbedBuilder,
@@ -12,7 +14,7 @@ import { PrismaUtils } from "../util/PrismaUtils.js";
 import { Channels } from "../Channels";
 import { prismaClient } from "../database/prismaClient.js";
 import { SeasonService } from "../database/SeasonService";
-import { SeasonType, Team } from "@prisma/client";
+import { Player, SeasonType, Team } from "@prisma/client";
 import { escapeText } from "../util/Utils";
 import { loadMinecraftHead } from "../util/MinecraftHead";
 import { DEFAULT_TIER_LIST_CONFIG } from "../ConfigManager";
@@ -56,20 +58,39 @@ export default class StatsCommand implements Command {
       );
   }
   async execute(interaction: ChatInputCommandInteraction): Promise<void> {
-    await interaction.deferReply();
-    const botCommandsChannelId = Channels.botCommands?.id;
-
     const input = (
       interaction.options.getString("player", false) ?? interaction.user.id
     ).replace(/<@([^>]+)>/g, "$1");
-    const player = await PrismaUtils.findPlayer(input);
+    await this.open(
+      interaction,
+      input,
+      interaction.options.getInteger("season"),
+      interaction.options.getBoolean("detailed") ?? false
+    );
+  }
+
+  async open(
+    interaction: ChatInputCommandInteraction | ButtonInteraction,
+    target: string | Player,
+    requestedSeasonNumber: number | null,
+    detailed: boolean,
+    privateView = false
+  ): Promise<void> {
+    if (!interaction.deferred)
+      await interaction.deferReply(
+        privateView ? { flags: MessageFlags.Ephemeral } : {}
+      );
+    const botCommandsChannelId = Channels.botCommands?.id;
+    const player =
+      typeof target === "string"
+        ? await PrismaUtils.findPlayer(target)
+        : target;
     if (!player) {
       const msg = await interaction.editReply({ content: "Player not found." });
-      setTimeout(() => msg.delete().catch(() => {}), 15_000);
+      if (!privateView) setTimeout(() => msg.delete().catch(() => {}), 15_000);
       return;
     }
 
-    const requestedSeasonNumber = interaction.options.getInteger("season");
     const season = requestedSeasonNumber
       ? await prismaClient.season.findUnique({
           where: { number: requestedSeasonNumber },
@@ -90,13 +111,11 @@ export default class StatsCommand implements Command {
     });
     if (!stats) {
       const msg = await interaction.editReply({
-        content: "No stats found for this player in the current season.",
+        content: `No stats found for this player in Season ${seasonNumber}.`,
       });
-      setTimeout(() => msg.delete().catch(() => {}), 15_000);
+      if (!privateView) setTimeout(() => msg.delete().catch(() => {}), 15_000);
       return;
     }
-
-    const detailed = interaction.options.getBoolean("detailed") ?? false;
 
     const wins = stats.wins,
       losses = stats.losses;
@@ -326,11 +345,13 @@ export default class StatsCommand implements Command {
 
     const msg = await interaction.editReply({
       embeds: [embed],
+      allowedMentions: { parse: [] },
       ...(head
         ? { files: [new AttachmentBuilder(head, { name: HEAD_FILENAME })] }
         : {}),
     });
     if (
+      !privateView &&
       !isBotDirectMessage(interaction) &&
       interaction.channelId !== botCommandsChannelId
     ) {

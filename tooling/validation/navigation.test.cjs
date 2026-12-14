@@ -47,6 +47,22 @@ test("valid routes, scopes, command and exact paths pass", (t) => {
   ]);
 });
 
+test("native user context menu is not a slash-command index entry", (t) => {
+  const { root, put, check } = fixture(t);
+  put(
+    "src/commands/CommandHandler.ts",
+    'import Example from "./ExampleCommand";\nimport { Context } from "./ContextCommand";\nclass CommandHandler {\n example = new Example();\n context = new Context("View profile");\n loadCommands() { this.commands = [this.example, this.context]; }\n}\n'
+  );
+  put(
+    "src/commands/ContextCommand.ts",
+    "export class Context {\n constructor(name) { this.data = new ContextMenuCommandBuilder().setName(name); }\n}\n"
+  );
+  assert.deepEqual(check(), []);
+  assert.deepEqual(registeredCommands(root), [
+    { name: "example", handler: "ExampleCommand" },
+  ]);
+});
+
 test("broken links, path casing and unknown scopes report file and line", (t) => {
   const { put, check } = fixture(t);
   put(

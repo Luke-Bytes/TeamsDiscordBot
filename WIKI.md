@@ -49,12 +49,15 @@ For users adding the bot to their server:
 
 ## 📜 Commands List
 
-Commands (excluding subcommands):
+Start with `/help`, a private task menu. Select the players scope for the registered command reference; organisers have a separate organiser scope and development-mode reference. Help is not a permission grant.
 
-`/announcement` `/igns` `/leaderboards` `/register` `/role` `/stats` `/history` `/team` `/season`
-`/captain` `/test` `/cleanup` `/debug-scenario` `/registered` `/unregister`
-`/restart` `/player` `/winner` `/performance` `/mvp` `/game` `/missing`
-`/captainNominate` `/teamless` `/plan` `/massRegister` `/name` `/modcheck` `/shotbow`
+- **Play a Friendly War:** `/register` in registration, then `/registered` and Game Status & Actions when a game is active. Follow the roster and captain.
+- **Apply for an event:** use its signup post or `/sign up`, then review or edit your own private application.
+- **Explore player information:** `/profile`, `/profilecreate`, `/stats`, `/leaderboards` and `/name history`. Right-click or long-press a member and choose Apps → View player profile.
+- **Manage voice:** `/vc manage` for a temporary room, or `/spectate action:request` to ask an eligible leader to spectate their channel. Check `/spectate action:status`, rejoin or stop as needed.
+- **Organise:** preview an announcement with `/announce start` or open `/event manage`. Use explicit recovery and repair procedures rather than guessing from stale messages. Apps → Review player opens a private authorised moderation review.
+
+For the source-verified technical command index, see [command navigation](docs/navigation/commands.md).
 
 Friendly Wars: `/game scenario guide` browses scenarios, and `/game scenario open` recovers your private action.
 
@@ -70,11 +73,11 @@ Use `/shotbow` to publicly check the Java server at `play.shotbow.net` and its c
 
 ### Minecraft name history
 
-Use `/name history username:<current IGN>` in the server or in a DM with the bot for a public-data, read-only lookup of a Java account's recorded previous usernames from external providers and the Friendly Wars database. Registration is not required. DMs omit guild-specific event signups. Results can be incomplete; distinct names are not a count of renames. Organiser-only player-linked records are excluded from the public command; `/modcheck` provides an organiser-only moderation lookup whose result is visible in the invoking channel; use a staff channel. See [Minecraft name history](docs/minecraft-name-history.md) for configuration and privacy.
+Use `/name history username:<current IGN>` in the server or in a DM with the bot for a public-data, read-only lookup of a Java account's recorded previous usernames from external providers and the Friendly Wars database. Registration is not required. DMs omit guild-specific event signups. Results can be incomplete; distinct names are not a count of renames. Organiser-only player-linked records are excluded from the public command; `/modcheck` provides an organiser-only private moderation lookup. See [Minecraft name history](docs/minecraft-name-history.md) for configuration and privacy.
 
 ### Standalone event controls
 
-Use `/event` to configure, open, close, and finish one-off events, inspect
+Start at `/event manage` for a private management view, or use `/event` shortcuts to configure, open, close, and finish one-off events, inspect
 applications, and export a roster. Results are visible in the invoking channel;
 use a restricted staff channel for applicant data. Players use `/sign up`, `/sign edit`,
 `/sign view`, and `/sign withdraw` in the configured event sign-up channel.

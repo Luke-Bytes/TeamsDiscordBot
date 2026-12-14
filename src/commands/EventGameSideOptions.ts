@@ -3,7 +3,7 @@ import type {
   ChatInputCommandInteraction,
 } from "discord.js";
 import { eventService } from "../logic/EventService";
-import { eventGameService } from "../logic/EventGameService";
+import { resolveRosterGame } from "../logic/EventGameRoster";
 import { eventTeamService } from "../logic/EventTeamService";
 import { invitedGameTeams } from "../logic/EventGameRules";
 import { EventRequestError } from "../logic/EventRequestError";
@@ -16,13 +16,22 @@ export const sideFields = sideColours.flatMap((colour) => [
 
 const tokens = (value: string) => value.split(",").map((name) => name.trim());
 
+function sideInput(value: string | null, gameId?: string) {
+  if (!value?.startsWith("side:")) return value;
+  const prefix = "side:" + gameId + ":";
+  if (!gameId || !value.startsWith(prefix))
+    throw new EventRequestError("A selected team belongs to another game. Select the teams again.");
+  return value.slice(prefix.length);
+}
+
 export function sideSelectionInput(
-  options: Pick<ChatInputCommandInteraction["options"], "getString">
+  options: Pick<ChatInputCommandInteraction["options"], "getString">,
+  gameId?: string
 ) {
   const legacy = options.getString("sides");
   const selected = sideColours.flatMap((colour) => {
-    const value = options.getString(colour);
-    const ally = options.getString(colour + "_ally");
+    const value = sideInput(options.getString(colour), gameId);
+    const ally = sideInput(options.getString(colour + "_ally"), gameId);
     if (value === null && ally === null) return [];
     if (value === null)
       throw new EventRequestError(
@@ -83,7 +92,7 @@ export async function eventGameSideAutocomplete(
 ) {
   try {
     const number = i.options.getInteger("game");
-    if (!i.guildId || number === null) {
+    if (!i.guildId) {
       await i.respond([]);
       return;
     }
@@ -92,18 +101,21 @@ export async function eventGameSideAutocomplete(
       i.options.getString("event") || undefined
     );
     const [game, teams] = await Promise.all([
-      eventGameService.get(i.guildId, event.id, number),
+      resolveRosterGame(i.guildId, event.id, number),
       eventTeamService.list(i.guildId, event.id),
     ]);
     const invited = new Set(invitedGameTeams(game).map((team) => team.teamId));
     await i.respond(
       sideTeamChoices(
         teams.filter((team) => invited.has(team.id) && !team.deletedAt),
-        input,
+        sideInput(input, game.id) ?? "",
         sideFields
           .filter((other) => other !== colour)
-          .map((other) => i.options.getString(other) ?? "")
-      )
+          .map((other) => sideInput(i.options.getString(other), game.id) ?? "")
+      ).map((choice) => ({
+        ...choice,
+        value: "side:" + game.id + ":" + choice.value,
+      })).filter((choice) => choice.value.length <= 100)
     );
   } catch {
     await i.respond([]);

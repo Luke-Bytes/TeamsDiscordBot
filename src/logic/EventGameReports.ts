@@ -12,6 +12,7 @@ import {
 } from "./EventGameRules";
 import { formatTimestamp } from "../util/Utils";
 import { presentationText } from "../util/DiscordPresentation";
+import { participantTeams } from "./EventGameRosterState";
 
 const safe = presentationText;
 const date = (d: Date | null | undefined) => (d ? d.toISOString() : "Unknown");
@@ -178,12 +179,14 @@ export function registeredGameReport(
         ? side.colour[0] + side.colour.slice(1).toLowerCase()
         : labelText(side.label),
       teams: side.teams,
+      sideId: side.id,
     })),
     ...invited
       .filter((team) => !selected.has(team.teamId))
       .map((team) => ({
-        label: labelText(team.name) + (g.sides.length ? " — not selected" : ""),
+        label: labelText(team.name) + (g.sides.length ? locked ? " — unassigned pool" : " — not selected" : ""),
         teams: [team],
+        sideId: "",
       })),
   ];
   for (const group of groups) {
@@ -193,7 +196,11 @@ export function registeredGameReport(
     const missing = group.teams.filter(
       (team) => !known.some((row) => row.teamId === team.teamId)
     );
-    const players = uniquePlayers(known.flatMap((row) => row.available));
+    const players = uniquePlayers(locked && g.sides.length
+      ? verified.flatMap((row) => row.available).filter((p) =>
+          p.sideId === group.sideId && (group.sideId || group.teams.some((t) => t.teamId === p.teamId))
+        )
+      : known.flatMap((row) => row.available));
     const count = !known.length
       ? "unknown"
       : (missing.length ? "at least " : "") + players.length;
@@ -401,18 +408,16 @@ export function gameView(g: EventGame, rows = g.availability) {
       : "Result: not recorded",
     "Actual participation: " + g.participationStatus,
   ];
-  for (const s of g.sides)
-    for (const t of s.teams)
-      lines.push(
-        safe(t.name) +
-          ": " +
-          (g.recordedTeamIds.includes(t.teamId)
-            ? g.participants
-                .filter((p) => p.teamId === t.teamId)
-                .map((p) => safe(p.minecraftUsername))
-                .join(", ") || "None"
-            : "Unknown")
-      );
+  for (const t of participantTeams(g))
+    lines.push(
+      safe(t.name) +
+        (t.sideId ? "" : " (picked guests)") + ": " +
+        (g.recordedTeamIds.includes(t.id)
+          ? g.participants.filter((p) => p.teamId === t.id)
+              .map((p) => safe(p.minecraftUsername) + (t.sideId ? "" : " (" + safe(p.sideId) + ")"))
+              .join(", ") || "None"
+          : "Unknown")
+    );
   lines.push(availabilityReport(g, rows));
   if (g.availabilityClosedAt)
     lines.push(

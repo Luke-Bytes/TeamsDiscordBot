@@ -10,7 +10,12 @@ import {
 import { Command } from "./CommandInterface.js";
 import { PrismaUtils } from "../util/PrismaUtils";
 import { PermissionsUtil } from "../util/PermissionsUtil";
-import { Prisma } from "@prisma/client";
+import {
+  addPunishment,
+  removePunishment,
+  expungePunishment,
+  computePunishmentExpiry,
+} from "../logic/PunishmentOperations";
 import { prismaClient } from "../database/prismaClient";
 
 type ExpungeSession = {
@@ -78,41 +83,13 @@ export default class PunishCommand implements Command {
   buttonIds = [];
   selectMenuIds = ["punish-expunge-select"];
   private readonly expungeSessions = new Map<string, ExpungeSession>();
-  private async addPunishment(
+  private addPunishment(
     playerId: string,
     reason: string,
     currentDate: Date,
     expiryDate: Date
   ) {
-    // Use the same per-player queue as final roster admission, without
-    // holding a roster lock or delaying unrelated players.
-    return PrismaUtils.withPunishmentAdmission(playerId, async () => {
-      const existing = await prismaClient.playerPunishment.findFirst({
-        where: { playerId },
-      });
-      if (existing) {
-        const updated = await prismaClient.playerPunishment.update({
-          where: { id: existing.id },
-          data: {
-            reasons: { push: reason },
-            strikeCount: { increment: 1 },
-            punishmentDates: { push: currentDate },
-            punishmentExpiry: expiryDate,
-          },
-        });
-        return { added: true, strikeCount: updated.strikeCount };
-      }
-      await prismaClient.playerPunishment.create({
-        data: {
-          playerId,
-          reasons: [reason],
-          strikeCount: 1,
-          punishmentDates: [currentDate],
-          punishmentExpiry: expiryDate,
-        },
-      });
-      return { added: false, strikeCount: 1 };
-    });
+    return addPunishment(playerId, reason, currentDate, expiryDate);
   }
 
   async execute(interaction: ChatInputCommandInteraction) {
@@ -142,7 +119,7 @@ export default class PunishCommand implements Command {
       const reason = interaction.options.getString("reason", true);
       const duration = interaction.options.getString("duration", true);
       const currentDate = new Date();
-      const expiryDate = this.computeExpiryDate(duration);
+      const expiryDate = computePunishmentExpiry(duration);
 
       if (!expiryDate) {
         await interaction.editReply(
@@ -170,21 +147,12 @@ export default class PunishCommand implements Command {
         );
       }
     } else if (subcommand === "remove") {
-      const existing = await prismaClient.playerPunishment.findFirst({
-        where: { playerId: player.id },
-      });
-
-      if (!existing) {
+      if (!(await removePunishment(player.id))) {
         await interaction.editReply(
           `No punishment found for **${playerInput}**.`
         );
         return;
       }
-
-      await prismaClient.playerPunishment.update({
-        where: { id: existing.id },
-        data: { punishmentExpiry: null },
-      });
 
       await interaction.editReply(
         `Punishment for **${playerInput}** has been removed.`
@@ -342,41 +310,7 @@ export default class PunishCommand implements Command {
         });
         return;
       }
-      // Compare the complete relevant state at write time. An expiry cleanup
-      // or concurrent add must not be overwritten by a stale expunge.
-      const where: Prisma.PlayerPunishmentWhereUniqueInput = {
-        id: existing.id,
-        reasons: { equals: existing.reasons },
-        punishmentDates: { equals: existing.punishmentDates },
-        strikeCount: existing.strikeCount,
-        ...(existing.punishmentExpiry == null
-          ? {
-              OR: [
-                { punishmentExpiry: null },
-                { punishmentExpiry: { isSet: false } },
-              ],
-            }
-          : { punishmentExpiry: existing.punishmentExpiry }),
-      };
-
-      const newReasons = existing.reasons.filter((_, i) => i !== idx);
-      const newDates = existing.punishmentDates.filter((_, i) => i !== idx);
-      const newStrikeCount = Math.max(0, newReasons.length);
-      const removedLatest = idx === existing.reasons.length - 1;
-
-      if (newReasons.length === 0) {
-        await prismaClient.playerPunishment.delete({ where });
-      } else {
-        await prismaClient.playerPunishment.update({
-          where,
-          data: {
-            reasons: newReasons,
-            punishmentDates: newDates,
-            strikeCount: newStrikeCount,
-            punishmentExpiry: removedLatest ? null : existing.punishmentExpiry,
-          },
-        });
-      }
+      await expungePunishment(existing, idx);
 
       console.info("event=punish.expunge outcome=succeeded");
       await interaction.update({
@@ -401,33 +335,5 @@ export default class PunishCommand implements Command {
         flags: MessageFlags.Ephemeral,
       });
     }
-  }
-
-  private computeExpiryDate(duration: string): Date | null {
-    const durationMatch = /^(\d+)([smhd])$/.exec(duration.trim());
-    if (!durationMatch) return null;
-
-    const value = parseInt(durationMatch[1]);
-    const unit = durationMatch[2];
-    const expiryDate = new Date();
-
-    switch (unit) {
-      case "s":
-        expiryDate.setSeconds(expiryDate.getSeconds() + value);
-        break;
-      case "m":
-        expiryDate.setMinutes(expiryDate.getMinutes() + value);
-        break;
-      case "h":
-        expiryDate.setHours(expiryDate.getHours() + value);
-        break;
-      case "d":
-        expiryDate.setDate(expiryDate.getDate() + value);
-        break;
-      default:
-        return null;
-    }
-
-    return expiryDate;
   }
 }

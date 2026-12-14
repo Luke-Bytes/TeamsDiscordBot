@@ -2,6 +2,8 @@ import type { EventGame, EventGamePlayerSnapshot } from "@prisma/client";
 
 export const rosterLockAction = "LOCK_ROSTER";
 export const rosterSwapAction = "SWAP_ROSTER";
+export const rosterAddAction = "ADD_ROSTER";
+export const rosterAssignAction = "ASSIGN_ROSTER_SIDE";
 
 export function rosterLocked(game: EventGame) {
   return (
@@ -22,7 +24,7 @@ export function sameRosterIdentity(
   );
 }
 
-function overlaps(a: EventGamePlayerSnapshot, b: EventGamePlayerSnapshot) {
+export function overlaps(a: EventGamePlayerSnapshot, b: EventGamePlayerSnapshot) {
   return (
     a.signupId === b.signupId ||
     a.discordUserId === b.discordUserId ||
@@ -64,7 +66,34 @@ export function effectiveRoster(game: EventGame) {
       players.push(p);
     }
   }
+  const assignments = new Map<string, string>();
   for (const entry of game.audit) {
+    if (entry.action === "SELECT_SIDES") assignments.clear();
+    if (entry.action === rosterAssignAction) {
+      const assignment = entry.next as unknown as { player: unknown; sideId: unknown };
+      if (!assignment || typeof assignment.sideId !== "string")
+        throw new Error("Invalid event game side assignment.");
+      const player = snapshot(assignment.player);
+      if (!players.some((p) => sameRosterIdentity(p, player)))
+        throw new Error("Conflicting event game side assignment.");
+      if (assignment.sideId) assignments.set(player.signupId, assignment.sideId);
+      else assignments.delete(player.signupId);
+      continue;
+    }
+    if (entry.action === rosterAddAction) {
+      if (!Array.isArray(entry.next) || !entry.next.length)
+        throw new Error("Invalid event game roster addition.");
+      for (const value of entry.next) {
+        const player = snapshot(value);
+        if (
+          !verifiedRosterTeam(game, player.teamId) ||
+          players.some((existing) => overlaps(existing, player))
+        )
+          throw new Error("Conflicting event game roster addition.");
+        players.push(player);
+      }
+      continue;
+    }
     if (entry.action !== rosterSwapAction) continue;
     const out = snapshot(entry.previous),
       incoming = snapshot(entry.next);
@@ -76,13 +105,41 @@ export function effectiveRoster(game: EventGame) {
     )
       throw new Error("Conflicting event game roster checkpoint.");
     players[index] = incoming;
+    const assigned = assignments.get(out.signupId);
+    if (assigned) {
+      assignments.delete(out.signupId);
+      assignments.set(incoming.signupId, assigned);
+    }
   }
+  if ([...assignments.values()].some((id) => !game.sides.some((s) => s.id === id)))
+    throw new Error("Invalid event game side assignment.");
   return players.map((p) => ({
     ...p,
     sideId:
       game.sides.find((side) => side.teams.some((t) => t.teamId === p.teamId))
-        ?.id ?? "",
+        ?.id ?? assignments.get(p.signupId) ?? "",
   }));
+}
+
+export function guestRoster(game: EventGame, sideId?: string) {
+  if (!rosterLocked(game)) return [];
+  const baseTeams = new Set(game.sides.flatMap((s) => s.teams.map((t) => t.teamId)));
+  return effectiveRoster(game).filter((p) =>
+    !baseTeams.has(p.teamId) &&
+    game.sides.some((s) => s.id === p.sideId) &&
+    (!sideId || p.sideId === sideId)
+  );
+}
+
+/** Whole teams retain their match credit; individually picked guests are
+ * recorded under their original team and their actual picked side. */
+export function participantTeams(game: EventGame) {
+  const base = game.sides.flatMap((s) =>
+    s.teams.map((t) => ({ id: t.teamId, name: t.name, sideId: s.id }))
+  );
+  const guestIds = new Set(guestRoster(game).map((p) => p.teamId));
+  return [...base, ...(game.invitedTeams ?? []).filter((t) => guestIds.has(t.teamId))
+    .map((t) => ({ id: t.teamId, name: t.name, sideId: "" }))];
 }
 
 export function rosterAvailability(

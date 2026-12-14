@@ -39,7 +39,7 @@ function registeredCommands(root) {
     .map((entry) => entry.trim())
     .filter(Boolean);
   if (!entries.length) throw new Error("Empty command registry.");
-  return entries.map((entry) => {
+  return entries.flatMap((entry) => {
     const field = /^this\.(\w+)$/.exec(entry)?.[1];
     if (!field) throw new Error("Unsupported command registry entry: " + entry);
     const constructor = new RegExp(
@@ -48,7 +48,11 @@ function registeredCommands(root) {
     if (!constructor)
       throw new Error("Cannot resolve registered field: " + field);
     const imported = new RegExp(
-      "import\\s+" + constructor + "\\s+from\\s+[\"']([^\"']+)[\"']"
+      "import\\s+(?:" +
+        constructor +
+        "|\\{\\s*" +
+        constructor +
+        "\\s*\\})\\s+from\\s+[\"']([^\"']+)[\"']"
     ).exec(source)?.[1];
     if (!imported)
       throw new Error("Cannot resolve command import: " + constructor);
@@ -58,6 +62,12 @@ function registeredCommands(root) {
     );
     if (!exists(root, file)) throw new Error("Missing command source: " + file);
     const body = read(root, file);
+    // The index is a slash-command index; native context menus have separate display names.
+    if (
+      /new\s+ContextMenuCommandBuilder\s*\(/.test(body) &&
+      !/new\s+SlashCommandBuilder\s*\(/.test(body)
+    )
+      return [];
     const name =
       /^\s*(?:(?:public|readonly)\s+)*name(?:\s*:\s*string)?\s*=\s*["']([\w-]+)["']/m.exec(
         body

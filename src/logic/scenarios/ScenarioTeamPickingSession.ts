@@ -4,7 +4,6 @@ import {
   ButtonBuilder,
   ButtonInteraction,
   ButtonStyle,
-  ChatInputCommandInteraction,
   EmbedBuilder,
   Message,
   MessageFlags,
@@ -17,6 +16,7 @@ import { addPlayerListFields } from "../../util/PlayerListFields";
 import { EloUtil } from "../../util/EloUtil";
 import { withObsoleteMessageGuard } from "../../util/DiscordFailures";
 import {
+  TeamPickingResponse,
   TeamPickingSession,
   TeamPickingSessionState,
 } from "../teams/TeamPickingSession";
@@ -160,7 +160,7 @@ export class ScenarioTeamPickingSession extends TeamPickingSession {
     this.embedMessage = (await channel.send(this.embed())) as Message<boolean>;
   }
 
-  async initialize(interaction: ChatInputCommandInteraction): Promise<void> {
+  async initialize(interaction: TeamPickingResponse): Promise<void> {
     await this.publishPreview();
     await interaction.editReply(
       "Scenario team proposal posted for organiser confirmation."

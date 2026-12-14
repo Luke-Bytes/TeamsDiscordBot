@@ -1,5 +1,7 @@
 import {
   ChatInputCommandInteraction,
+  ButtonInteraction,
+  MessageFlags,
   EmbedBuilder,
   SlashCommandBuilder,
 } from "discord.js";
@@ -16,6 +18,12 @@ export default class TitlesCommand implements Command {
 
   public async execute(
     interaction: ChatInputCommandInteraction
+  ): Promise<void> {
+    await this.open(interaction);
+  }
+
+  async open(
+    interaction: ChatInputCommandInteraction | ButtonInteraction
   ): Promise<void> {
     const titles = TitleStore.getTitlesWithReasons();
     const embed = new EmbedBuilder()
@@ -43,6 +51,12 @@ export default class TitlesCommand implements Command {
       }
     }
 
-    await interaction.reply({ embeds: [embed] });
+    const payload = { embeds: [embed], allowedMentions: { parse: [] as [] } };
+    if (interaction.deferred) await interaction.editReply(payload);
+    else
+      await interaction.reply({
+        ...payload,
+        ...(interaction.isButton?.() ? { flags: MessageFlags.Ephemeral } : {}),
+      });
   }
 }

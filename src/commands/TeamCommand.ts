@@ -1,6 +1,7 @@
 import {
   ButtonInteraction,
   ChatInputCommandInteraction,
+  StringSelectMenuInteraction,
   EmbedBuilder,
   Guild,
   Message,
@@ -16,7 +17,10 @@ import { GameInstance } from "../database/GameInstance";
 import { PlayerInstance } from "../database/PlayerInstance";
 import { DraftTeamPickingSession } from "../logic/teams/DraftTeamPickingSession";
 import { RandomTeamPickingSession } from "../logic/teams/RandomTeamPickingSession";
-import { TeamPickingSession } from "../logic/teams/TeamPickingSession";
+import {
+  TeamPickingResponse,
+  TeamPickingSession,
+} from "../logic/teams/TeamPickingSession";
 import { DiscordUtil } from "../util/DiscordUtil";
 import { PermissionsUtil } from "../util/PermissionsUtil";
 import { escapeIgn } from "../util/Utils";
@@ -46,6 +50,13 @@ import {
   routeEventPickingMessage,
 } from "../logic/EventPickingOwnership";
 
+import {
+  generateNormalTeams,
+  consumeTeamGenerationTarget,
+  TEAM_GENERATION_NAMESPACE,
+  TEAM_GENERATION_ROUTE,
+} from "./NormalTeamGeneration";
+
 export default class TeamCommand implements Command {
   static instance?: TeamCommand;
   public data: SlashCommandSubcommandsOnlyBuilder;
@@ -60,6 +71,54 @@ export default class TeamCommand implements Command {
     "scenario-team-accept",
     "scenario-team-cancel",
   ];
+
+  interactionNamespace = TEAM_GENERATION_NAMESPACE;
+  selectMenuIds = [TEAM_GENERATION_ROUTE];
+
+  async handleSelectMenu(
+    interaction: StringSelectMenuInteraction
+  ): Promise<void> {
+    const guild = interaction.guild;
+    const token = consumeTeamGenerationTarget(interaction);
+    if (
+      !guild ||
+      guild.id !== Channels.teamPicking?.guild?.id ||
+      !token ||
+      token !== CurrentGameManager.getCurrentGame().getLifecycleToken()
+    ) {
+      await interaction.reply({
+        content:
+          "That team editor is no longer active. Open the current game panel.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    try {
+      await this.serialise(() =>
+        generateNormalTeams(
+          this,
+          interaction,
+          interaction.values[0],
+          token,
+          async () =>
+            PermissionsUtil.hasRole(
+              (await fetchGuildMember(guild, interaction.user.id)) ?? undefined,
+              "organiserRole"
+            ),
+          (session) => this.initializeSession(session, interaction)
+        )
+      );
+    } catch (error) {
+      console.error(
+        "Team generation interaction failed",
+        discordErrorCode(error) ?? "other"
+      );
+      await interaction.editReply(
+        "Team generation could not be completed. Check the current teams and picking channel before retrying."
+      );
+    }
+  }
 
   teamPickingSession?: TeamPickingSession;
   private serialTail: Promise<void> = Promise.resolve();
@@ -141,7 +200,7 @@ export default class TeamCommand implements Command {
 
   private async initializeSession(
     session: TeamPickingSession,
-    interaction: ChatInputCommandInteraction
+    interaction: TeamPickingResponse
   ): Promise<void> {
     this.teamPickingSession = session;
     try {
@@ -447,11 +506,12 @@ export default class TeamCommand implements Command {
 
   async execute(interaction: ChatInputCommandInteraction): Promise<void> {
     const subcommand = interaction.options.getSubcommand();
+    const token = CurrentGameManager.getCurrentGame().getLifecycleToken();
     if (
       ["generate", "reset", "scenario-fallback", "cancel"].includes(subcommand)
     ) {
       await interaction.deferReply();
-      await this.serialise(() => this.executeUnlocked(interaction));
+      await this.serialise(() => this.executeUnlocked(interaction, token));
     } else {
       await this.executeUnlocked(interaction);
     }
@@ -501,7 +561,8 @@ export default class TeamCommand implements Command {
   }
 
   private async executeUnlocked(
-    interaction: ChatInputCommandInteraction
+    interaction: ChatInputCommandInteraction,
+    expectedToken?: string
   ): Promise<void> {
     const config = ConfigManager.getConfig();
     const subcommand = interaction.options.getSubcommand();
@@ -559,227 +620,14 @@ export default class TeamCommand implements Command {
           break;
         }
         case "generate": {
-          if (!isOrganiser) {
-            await DiscordUtil.reply(
-              interaction,
-              "You do not have permission to run this command!"
-            );
-            return;
-          }
-
-          if (!game.announced) {
-            await DiscordUtil.reply(
-              interaction,
-              "A game has not been announced yet. Please use `/announce start`."
-            );
-            return;
-          }
-
-          const scenarioBlock =
-            game.scenarios.automationBlock("teams") ??
-            game.scenarios.automationBlock("captains") ??
-            game.scenarios.automationBlock("draft");
-          if (scenarioBlock) {
-            await DiscordUtil.reply(interaction, scenarioBlock);
-            return;
-          }
-          if (this.isTeamPickingSessionActive()) {
-            await DiscordUtil.reply(
-              interaction,
-              "A team picking session is already in process. Cancel that one before creating another."
-            );
-            return;
-          }
-          if (!interaction.guild) {
-            await DiscordUtil.reply(
-              interaction,
-              "This command requires a guild."
-            );
-            return;
-          }
-          const blocked = await normalPickingBlockReason(interaction.guild.id);
-          if (blocked) {
-            await DiscordUtil.reply(interaction, blocked);
-            return;
-          }
-          if (this.teamPickingSession) this.teamPickingSession = undefined;
-          try {
-            const departed = await GuildMembership.reconcile(
-              interaction.guild,
-              this
-            );
-            if (departed.length)
-              console.warn(
-                `Removed ${departed.length} absent players before generation`
-              );
-          } catch (error) {
-            console.error(
-              "Team generation blocked by uncertain member lookup",
-              error
-            );
-            await DiscordUtil.reply(
-              interaction,
-              "Could not verify the roster with Discord. No teams were generated; please retry."
-            );
-            return;
-          }
-          if (game.getPlayers().length < 2) {
-            await DiscordUtil.reply(
-              interaction,
-              "At least two present, registered players are required to generate teams."
-            );
-            return;
-          }
-          const method = interaction.options.getString("method");
-          if (
-            (method === "draft" || method === "snake") &&
-            (!game.getCaptainOfTeam("RED") || !game.getCaptainOfTeam("BLUE"))
-          ) {
-            await DiscordUtil.reply(
-              interaction,
-              "You can't draft teams without setting captains for both teams first!"
-            );
-            return;
-          }
-
-          if (method === "draft" || method === "snake") {
-            const undecidedCount = game.getPlayersOfTeam("UNDECIDED").length;
-            if (undecidedCount % 2 !== 0) {
-              await DiscordUtil.reply(
-                interaction,
-                "You need an even number of registered players to start draft team picking."
-              );
-              return;
-            }
-          }
-
-          const teamPickingChannelIds = [config.channels.teamPickingChat];
-          try {
-            await DiscordUtil.cleanUpAllChannelMessages(
-              interaction.guild!,
-              teamPickingChannelIds
-            );
-          } catch (error) {
-            console.error(
-              "Failed to clean up team picking chat while generating teams:",
-              error
-            );
-          }
-
-          switch (method) {
-            case "random":
-              await this.initializeSession(
-                new RandomTeamPickingSession("random"),
-                interaction
-              );
-              break;
-            case "draft":
-              await this.initializeSession(
-                new DraftTeamPickingSession("draft"),
-                interaction
-              );
-              break;
-            case "snake":
-              await this.initializeSession(
-                new DraftTeamPickingSession("snake"),
-                interaction
-              );
-              break;
-            case "elo":
-              await this.initializeSession(
-                new RandomTeamPickingSession("elo"),
-                interaction
-              );
-              break;
-            case "balance":
-              await this.initializeSession(
-                new RandomTeamPickingSession("balance"),
-                interaction
-              );
-              break;
-          }
-
-          const redTeam = [...game.getPlayersOfTeam("RED")];
-          const blueTeam = [...game.getPlayersOfTeam("BLUE")];
-          const roleWarnings: string[] = [];
-
-          for (const player of redTeam) {
-            if (
-              !DiscordUtil.isValidSnowflake(player.discordSnowflake) &&
-              PermissionsUtil.isDebugEnabled()
-            ) {
-              console.log(
-                `Skipping invalid snowflake as probably a fake player: ${player.discordSnowflake}`
-              );
-              continue;
-            }
-
-            try {
-              const discordUser = await interaction.guild?.members.fetch(
-                player.discordSnowflake
-              );
-              if (discordUser) {
-                await discordUser.roles.remove(config.roles.blueTeamRole);
-                await discordUser.roles.add(config.roles.redTeamRole);
-              }
-            } catch (error) {
-              console.error(
-                `Role sync failed guild=${interaction.guild.id} member=${player.discordSnowflake} team=RED code=${discordErrorCode(error) ?? "other"}`,
-                error
-              );
-              if (discordErrorCode(error) === 10007) {
-                await GuildMembership.handleDeparture(
-                  player.discordSnowflake,
-                  this
-                );
-              } else {
-                roleWarnings.push(player.ignUsed ?? player.discordSnowflake);
-              }
-            }
-          }
-
-          for (const player of blueTeam) {
-            if (
-              !DiscordUtil.isValidSnowflake(player.discordSnowflake) &&
-              PermissionsUtil.isDebugEnabled()
-            ) {
-              console.log(
-                `Skipping invalid snowflake as probably a fake player: ${player.discordSnowflake}`
-              );
-              continue;
-            }
-
-            try {
-              const discordUser = await interaction.guild?.members.fetch(
-                player.discordSnowflake
-              );
-              if (discordUser) {
-                await discordUser.roles.remove(config.roles.redTeamRole);
-                await discordUser.roles.add(config.roles.blueTeamRole);
-              }
-            } catch (error) {
-              console.error(
-                `Role sync failed guild=${interaction.guild.id} member=${player.discordSnowflake} team=BLUE code=${discordErrorCode(error) ?? "other"}`,
-                error
-              );
-              if (discordErrorCode(error) === 10007) {
-                await GuildMembership.handleDeparture(
-                  player.discordSnowflake,
-                  this
-                );
-              } else {
-                roleWarnings.push(player.ignUsed ?? player.discordSnowflake);
-              }
-            }
-          }
-
-          await DiscordUtil.editReply(interaction, {
-            content: !this.isTeamPickingSessionActive()
-              ? "Team generation was cancelled because the roster changed."
-              : roleWarnings.length
-                ? `Team picking started, but role changes failed for ${roleWarnings.length} player(s). Check Discord roles before starting the match.`
-                : "Team picking now in progress.",
-          });
+          await generateNormalTeams(
+            this,
+            interaction,
+            interaction.options.getString("method"),
+            expectedToken ?? game.getLifecycleToken(),
+            async () => isOrganiser,
+            (session) => this.initializeSession(session, interaction)
+          );
           break;
         }
 

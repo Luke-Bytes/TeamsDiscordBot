@@ -3,6 +3,7 @@ import { CurrentGameManager } from "../../logic/CurrentGameManager";
 import { EmbedBuilder, TextChannel } from "discord.js";
 import { formatBoundedPlayerList } from "../../util/Utils";
 import { addPlayerListFields } from "../../util/PlayerListFields";
+import { normalGameFeedControls } from "./NormalGameFeedControls";
 
 export function formatPlayerList(
   players: { ignUsed?: string | null }[],
@@ -60,10 +61,18 @@ export const addRegisteredPlayersFeed = async (
   channel: TextChannel,
   messageId?: string
 ): Promise<void> => {
+  const game = CurrentGameManager.getCurrentGame();
+  const token = game.getLifecycleToken();
   gameFeed.addFeedMessage(
     channel,
     "registeredPlayers",
-    async () => registeredPlayersEmbed(),
+    async () =>
+      game.getLifecycleToken() === token
+        ? {
+            embeds: [registeredPlayersEmbed()],
+            components: normalGameFeedControls(game, channel, true),
+          }
+        : null,
     messageId
   );
 };

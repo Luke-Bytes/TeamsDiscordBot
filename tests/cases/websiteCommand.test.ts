@@ -12,4 +12,8 @@ test("/website responds with link", async () => {
     String(reply?.payload?.content || "").includes("https://anniwars.win/"),
     "Includes website link"
   );
+  assert(
+    !String(reply?.payload?.content || "").includes("```"),
+    "Website URL is not hidden inside a code block"
+  );
 });

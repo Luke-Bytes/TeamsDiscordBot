@@ -7,6 +7,12 @@ import { PlayerInstance } from "../../database/PlayerInstance";
 
 export type TeamPickingSessionState = "inProgress" | "cancelled" | "finalized";
 
+/** Actual response surface shared by slash, component and automatic starts. */
+export type TeamPickingResponse = Pick<
+  ChatInputCommandInteraction,
+  "deferred" | "replied" | "deferReply" | "editReply"
+>;
+
 export abstract class TeamPickingSession {
   public state: TeamPickingSessionState = "inProgress";
   public embedMessage?: Message<boolean>;
@@ -14,9 +20,7 @@ export abstract class TeamPickingSession {
   public cancelSession?(): Promise<void> | void;
   public handleUnregister?(discordSnowflake: string): Promise<void> | void;
 
-  public abstract initialize(
-    interaction: ChatInputCommandInteraction
-  ): Promise<void>;
+  public abstract initialize(interaction: TeamPickingResponse): Promise<void>;
   public abstract handleInteraction(
     interaction: ButtonInteraction
   ): Promise<void>;

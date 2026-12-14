@@ -19,6 +19,10 @@ Return to [agent navigation](../agent-navigation.md) for validation policy and a
 
 Flow: game start freezes team expectations → result/MVP finalisation → `persistCompletedMatch` captures identity/stats, claims immutable match ID with fingerprint, writes Game, counters, participation and rated-only Elo checkpoints atomically → cleanup → `SeasonService.afterGameSaved`. Preserve compare-and-swap, lifecycle token, uncertain-commit handling and recovery; no replay from a new match. Missing seasonal stats may be initialized only from matching defaults.
 
+## Connected player views
+
+`src/commands/PlayerContextCommands.ts` registers View player profile and Review player as user context menus through CommandHandler. `src/commands/PlayerNavigation.ts` owns `ux:player:` controls: Explore player opens an owner-bound private menu with a paginated season selector and lazy reports. The selected Player ID and Discord ID are distinct from the viewer. Shared typed entry points in StatsCommand, HistoryCommand, LeaderboardsCommand, SeasonCommand, TitlesCommand and WrappedCommand keep existing report semantics; the profile editor and personal Wrapped are self-only. Public profile visibility is unchanged; moderation has its own private route. Career navigation and administrative recap publishing are not connected by this menu.
+
 ## Statistics, rankings and history
 
 | Request / symptom                                       | First file / symbol                                                                                                  | Source, filtering and presentation                                                                                                                                                                                                                                                                                                      |

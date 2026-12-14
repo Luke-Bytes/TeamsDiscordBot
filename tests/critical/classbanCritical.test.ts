@@ -9,6 +9,92 @@ import {
 } from "../framework/mocks";
 import { ConfigManager } from "../../src/ConfigManager";
 import { DiscordUtil } from "../../src/util/DiscordUtil";
+import { Channels } from "../../src/Channels";
+import { captainBanRow } from "../../src/commands/CaptainClassBanControls";
+
+test("Private class ban editor is owner-bound, single-use and game-bound", async () => {
+  const cmd = new ClassbanCommand();
+  const game = CurrentGameManager.getCurrentGame();
+  const guild = new FakeGuild();
+  const captain = new FakeGuildMember("CAP");
+  await captain.roles.add(ConfigManager.getConfig().roles.captainRole);
+  guild.addMember(captain);
+  const previousFeed = Channels.gameFeed;
+  const previousRed = Channels.redTeamChat;
+  try {
+    game.reset();
+    game.announced = true;
+    game.setClassBanLimit(4);
+    game.classBanMode = "shared";
+    game.teams.RED = [{ discordSnowflake: "CAP", captain: true }] as any;
+    Channels.gameFeed = { guild } as any;
+    Channels.redTeamChat = { guild, send: async () => {} } as any;
+    let editor: any;
+    const replies: unknown[] = [];
+    const interaction = (id: string, customId: string) => ({
+      guild,
+      guildId: guild.id,
+      channelId: "red",
+      customId,
+      user: { id, tag: id },
+      deferReply: async () => {},
+      reply: async (payload: unknown) => {
+        replies.push(payload);
+      },
+      editReply: async (payload: unknown) => {
+        editor = payload;
+      },
+    });
+    const open = async () => {
+      await cmd.handleButtonPress(
+        interaction(
+          "CAP",
+          (
+            captainBanRow(game, "CAP").components[0].toJSON() as {
+              custom_id: string;
+            }
+          ).custom_id
+        ) as any
+      );
+      const menus = editor.components.flatMap((row: any) => row.components);
+      return menus.find((menu: any) =>
+        menu.options.some((option: any) => option.data.value === "SCOUT")
+      ).data.custom_id;
+    };
+    const id = await open();
+    const select = (user: string, customId: string) =>
+      ({
+        ...interaction(user, customId),
+        values: ["SCOUT"],
+      }) as any;
+    await cmd.handleSelectMenu(select("OTHER", id));
+    assert(
+      game.getTotalCaptainBans() === 0,
+      "Other user cannot consume editor"
+    );
+    await Promise.all([
+      cmd.handleSelectMenu(select("CAP", id)),
+      cmd.handleSelectMenu(select("CAP", id)),
+    ]);
+    assert(
+      game.getTotalCaptainBans() === 1,
+      "Concurrent duplicate selection records one ban"
+    );
+    const stale = await open();
+    game.reset();
+    game.announced = true;
+    await cmd.handleSelectMenu(select("CAP", stale));
+    assert(
+      game.getTotalCaptainBans() === 0,
+      "Old editor cannot act on replacement match"
+    );
+    assert(replies.length >= 2, "Rejected interactions acknowledged");
+  } finally {
+    Channels.gameFeed = previousFeed;
+    Channels.redTeamChat = previousRed;
+    game.reset();
+  }
+});
 
 test("Class bans disabled returns disabled message", async () => {
   const cmd = new ClassbanCommand();

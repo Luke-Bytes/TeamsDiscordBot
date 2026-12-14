@@ -5,6 +5,7 @@ import {
   MessageFlags,
   SlashCommandBuilder,
 } from "discord.js";
+import type { Player } from "@prisma/client";
 import { isBotDirectMessage } from "./CommandContexts";
 import { Command } from "./CommandInterface";
 import { Channels } from "../Channels";
@@ -34,6 +35,7 @@ type Session = {
   expiresAt: number;
   deleteOnExpiry: boolean;
   timer?: ReturnType<typeof setTimeout>;
+  privateCleanup?: () => Promise<unknown>;
 };
 
 export default class HistoryCommand implements Command {
@@ -74,7 +76,8 @@ export default class HistoryCommand implements Command {
 
   private async clearControls(session: Session): Promise<void> {
     try {
-      await session.message.edit({ components: [] });
+      if (session.privateCleanup) await session.privateCleanup();
+      else await session.message.edit({ components: [] });
     } catch (error) {
       if (!isUnknownMessage(error))
         console.warn(
@@ -85,7 +88,11 @@ export default class HistoryCommand implements Command {
 
   private scheduleExpiry(session: Session): void {
     clearTimeout(session.timer);
-    const ttl = session.deleteOnExpiry ? OTHER_TTL : BOT_TTL;
+    const ttl = session.privateCleanup
+      ? 10 * 60_000
+      : session.deleteOnExpiry
+        ? OTHER_TTL
+        : BOT_TTL;
     session.expiresAt = Date.now() + ttl;
     session.timer = setTimeout(async () => {
       if (this.sessions.get(session.message.id) !== session) return;
@@ -109,7 +116,23 @@ export default class HistoryCommand implements Command {
   }
 
   async execute(interaction: ChatInputCommandInteraction): Promise<void> {
-    await interaction.deferReply();
+    await this.open(
+      interaction,
+      interaction.options.getString("player") ?? interaction.user.id,
+      interaction.options.getInteger("season")
+    );
+  }
+
+  async open(
+    interaction: ChatInputCommandInteraction | ButtonInteraction,
+    target: string | Player,
+    number: number | null,
+    privateView = false
+  ): Promise<void> {
+    if (!interaction.deferred)
+      await interaction.deferReply(
+        privateView ? { flags: MessageFlags.Ephemeral } : {}
+      );
     let session: Session | undefined;
     try {
       if (this.sessions.size >= MAX_SESSIONS) {
@@ -118,17 +141,18 @@ export default class HistoryCommand implements Command {
         );
         return;
       }
-      const input = interaction.options.getString("player");
-      const player = await PrismaUtils.findPlayer(input ?? interaction.user.id);
+      const player =
+        typeof target === "string"
+          ? await PrismaUtils.findPlayer(target)
+          : target;
       if (!player) {
         await interaction.editReply(
-          input === null
+          target === interaction.user.id
             ? "You don't have a linked Friendly Wars player record yet."
             : "Player not found. Check their Minecraft IGN or Discord user."
         );
         return;
       }
-      const number = interaction.options.getInteger("season");
       if (number !== null && number < 1) {
         await interaction.editReply("Please choose a valid season number.");
         return;
@@ -180,7 +204,11 @@ export default class HistoryCommand implements Command {
         busy: true,
         lastNavigation: -Infinity,
         expiresAt: Infinity,
+        privateCleanup: privateView
+          ? () => interaction.editReply({ components: [] })
+          : undefined,
         deleteOnExpiry:
+          !privateView &&
           !isBotDirectMessage(interaction) &&
           interaction.channelId !== Channels.botCommands?.id,
       };
@@ -285,6 +313,9 @@ export default class HistoryCommand implements Command {
       await interaction.update(historyPage(session.view, page));
       if (this.isCurrent(session)) {
         session.page = page;
+        if (session.privateCleanup)
+          session.privateCleanup = () =>
+            interaction.editReply({ components: [] });
         if (!session.deleteOnExpiry) this.scheduleExpiry(session);
       } else {
         // An expiry or deletion may have raced with the in-flight update.

@@ -40,11 +40,13 @@ export async function eventAutocomplete(
   if (i.commandName === "event-game") {
     const action = i.options.getSubcommand();
     if (
-      (focused.name === "game" &&
-        ["lock", "swap", "registered", "sides"].includes(action)) ||
-      (action === "swap" && ["out", "in"].includes(focused.name))
+      ["game", "team", "players"].includes(focused.name) ||
+      (action === "result" && focused.name === "winner") ||
+      (action === "swap" && ["out", "in"].includes(focused.name)) ||
+      (action === "add" && ["player", "player2"].includes(focused.name)) ||
+      (action === "pick" && ["player", "side"].includes(focused.name))
     ) {
-      await eventGameRosterAutocomplete(i, focused.name, query);
+      await eventGameRosterAutocomplete(i, focused.name, String(focused.value));
       return;
     }
   }

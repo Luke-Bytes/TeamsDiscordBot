@@ -5,6 +5,7 @@ import { PlayerInstance } from "../../database/PlayerInstance";
 import { EloUtil } from "../../util/EloUtil";
 import { escapeIgn } from "../../util/Utils";
 import { addPlayerListFields } from "../../util/PlayerListFields";
+import { normalGameFeedControls } from "./NormalGameFeedControls";
 
 const createTeamsGameFeed = async (): Promise<EmbedBuilder> => {
   const game = CurrentGameManager.getCurrentGame();
@@ -50,10 +51,20 @@ export const addTeamsGameFeed = async (
   channel: TextChannel,
   messageId?: string
 ): Promise<void> => {
+  const game = CurrentGameManager.getCurrentGame();
+  const token = game.getLifecycleToken();
   gameFeed.addFeedMessage(
     channel,
     "teamsGameFeed",
-    createTeamsGameFeed,
+    async () => {
+      if (game.getLifecycleToken() !== token) return null;
+      const embed = await createTeamsGameFeed();
+      if (game.getLifecycleToken() !== token) return null;
+      return {
+        embeds: [embed],
+        components: normalGameFeedControls(game, channel, false),
+      };
+    },
     messageId
   );
 };

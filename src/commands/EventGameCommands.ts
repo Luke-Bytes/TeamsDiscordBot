@@ -14,6 +14,7 @@ import type {
 import { eventGameService } from "../logic/EventGameService";
 import { EventRequestError } from "../logic/EventRequestError";
 import { syncEventGameRooms } from "../logic/EventGameRooms";
+import { moveGameVoice } from "../logic/EventGameVoice";
 import {
   parseAnnouncementTime,
   parseAnnouncementClasses,
@@ -49,6 +50,8 @@ import { eventTeamService } from "../logic/EventTeamService";
 import { eventGameAnnouncementSummary } from "../logic/EventGameAnnouncementSummary";
 import { summaryEmbeds } from "../util/DiscordPresentation";
 import {
+  addRosterPlayers,
+  assignRosterSide,
   liveRoster,
   resolveRosterGame,
   swapRosterPlayer,
@@ -58,11 +61,12 @@ import { gameRooms } from "../logic/EventGameRoomState";
 import { lockedRosterReport } from "../logic/EventGameRosterReport";
 import { sideFields, sideSelectionInput } from "./EventGameSideOptions";
 import { swapPlayerInput } from "./EventGameRosterOptions";
+import { eventGameLockEmbeds } from "../logic/EventGameLockPresentation";
 
 function gameOption(
   s: SlashCommandSubcommandBuilder,
   required = true,
-  autocomplete = !required
+  autocomplete = true
 ) {
   return s.addIntegerOption((o) =>
     o
@@ -120,6 +124,7 @@ function filters(s: SlashCommandSubcommandBuilder) {
       o
         .setName("team")
         .setDescription("Team name or exact historical team ID")
+        .setAutocomplete(true)
         .setMaxLength(100)
     )
     .addStringOption((o) =>
@@ -235,7 +240,7 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
       )
   );
   sub("sides", "Select playing sides after checking availability", (s) => {
-    gameOption(s, true, true);
+    gameOption(s, false);
     for (const field of sideFields)
       s.addStringOption((o) =>
         o
@@ -276,7 +281,7 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
     (s) =>
       gameOption(s)
         .addStringOption((o) =>
-          o.setName("team").setDescription("Team for an uncertain delivery")
+          o.setName("team").setDescription("Team for an uncertain delivery").setAutocomplete(true)
         )
         .addStringOption((o) =>
           o
@@ -294,6 +299,7 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
             o
               .setName("team")
               .setDescription("Team name or ID")
+              .setAutocomplete(true)
               .setRequired(true)
           )
           .addStringOption((o) =>
@@ -353,6 +359,30 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
       false
     )
   );
+  sub("add", "Add late players to the locked roster without replacing anyone", (s) =>
+    gameOption(
+      s.addStringOption((o) =>
+        o.setName("player").setDescription("Select a late player")
+          .setAutocomplete(true).setRequired(true)
+      ).addStringOption((o) =>
+        o.setName("player2").setDescription("Select another late player")
+          .setAutocomplete(true)
+      ),
+      false
+    )
+  );
+  sub("pick", "Pick a locked guest from another team for a side, or return them to the pool", (s) =>
+    gameOption(
+      s.addStringOption((o) =>
+        o.setName("player").setDescription("Select a guest from an unselected team")
+          .setAutocomplete(true).setRequired(true)
+      ).addStringOption((o) =>
+        o.setName("side").setDescription("Select a side or the unassigned pool")
+          .setAutocomplete(true).setRequired(true)
+      ),
+      false
+    )
+  );
   sub("close", "Freeze availability; retries only unverified teams", (s) =>
     gameOption(s).addBooleanOption((o) =>
       o
@@ -377,6 +407,12 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
           .setDescription("Actual ISO start time (defaults to now)")
       )
   );
+  sub("move", "Move the locked roster to side VCs or return players to team picking", (s) =>
+    gameOption(s.addStringOption((o) =>
+      o.setName("direction").setDescription("Where to move players").setRequired(true)
+        .addChoices({ name: "To playing sides", value: "sides" }, { name: "Back to team picking", value: "back" })
+    ))
+  );
   sub("result", "Record or explicitly correct the match result", (s) =>
     gameOption(s)
       .addStringOption((o) =>
@@ -392,7 +428,8 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
       .addStringOption((o) =>
         o
           .setName("winner")
-          .setDescription("Winning side ID, label or explicit colour")
+          .setDescription("Select the winning side")
+          .setAutocomplete(true)
       )
       .addStringOption((o) =>
         o
@@ -449,7 +486,8 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
             .addStringOption((o) =>
               o
                 .setName("team")
-                .setDescription("Playing team name or ID")
+                .setDescription("Playing team or original guest team")
+                .setAutocomplete(true)
                 .setRequired(true)
             )
             .addStringOption((o) =>
@@ -459,6 +497,7 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
                   "Space/comma separated IGNs, Discord or signup IDs; none for empty team"
                 )
                 .setMaxLength(2000)
+                .setAutocomplete(true)
                 .setRequired(true)
             ),
           true
@@ -668,7 +707,7 @@ export async function executeEventGame(
     return registeredGameReport(game, await liveAvailability(guild, game));
   }
   const g =
-    action === "lock" || action === "swap"
+    ["lock", "swap", "add", "pick", "sides"].includes(action)
       ? await resolveRosterGame(guildId, id, o.getInteger("game"))
       : await eventGameService.get(guildId, id, o.getInteger("game", true));
   const number = g.number;
@@ -688,21 +727,26 @@ export async function executeEventGame(
         : "")
     );
   };
+  const roomUpdate = async (updated: EventGame, clear = false) => {
+    try {
+      return await syncEventGameRooms(guild, updated, actor, clear);
+    } catch (error) {
+      return {
+        incomplete: true,
+        message:
+          "**Game saved, but room setup or cleanup needs attention.**\n" +
+          (error instanceof EventRequestError
+            ? error.message
+            : "Check the bot’s channel permissions and retry /event-game rooms."),
+      };
+    }
+  };
   const updateRooms = async (
     updated: EventGame,
     clear = false,
     details?: string
   ) => {
-    let message: string;
-    try {
-      message = await syncEventGameRooms(guild, updated, actor, clear);
-    } catch (error) {
-      message =
-        "**Game saved, but room setup or cleanup needs attention.**\n" +
-        (error instanceof EventRequestError
-          ? error.message
-          : "Check the bot’s channel permissions and retry /event-game rooms.");
-    }
+    const { message } = await roomUpdate(updated, clear);
     const current = await eventGameService.get(guildId, id, number);
     return refresh(
       current,
@@ -712,16 +756,17 @@ export async function executeEventGame(
   switch (action) {
     case "rooms":
       return updateRooms(g, o.getBoolean("clear") ?? false);
-    case "sides":
-      return updateRooms(
-        await eventGameService.setSides(
-          guildId,
-          id,
-          number,
-          actor,
-          sideSelectionInput(o)
-        )
+    case "sides": {
+      const selected = await eventGameService.setSides(
+        guildId,
+        id,
+        number,
+        actor,
+        sideSelectionInput(o, g.id)
       );
+      return refresh(selected, gameSummary(selected) +
+        "\n\nUse /event-game pick for guest players, then /event-game move to create rooms and move the roster.");
+    }
     case "publish":
       return announcementReply(await publishEventGame(guild, g));
     case "recover": {
@@ -778,6 +823,23 @@ export async function executeEventGame(
           o.getString("reason", true)
         )
       );
+    case "pick": {
+      const selected = await assignRosterSide(
+        guild, g, actor, swapPlayerInput(g, o.getString("player", true)), o.getString("side", true)
+      );
+      return refresh(selected, gameSummary(selected) +
+        "\n\nGuest pick saved. Use /event-game registered to review the roster.");
+    }
+    case "add": {
+      const inputs = [o.getString("player", true), o.getString("player2")]
+        .filter((value): value is string => value !== null)
+        .map((value) => swapPlayerInput(g, value));
+      const added = await addRosterPlayers(guild, g, actor, inputs);
+      const saved = `Game #${number}: ${inputs.length} player(s) added to the locked roster.`;
+      return gameRooms(added).length
+        ? updateRooms(added, false, saved)
+        : refresh(added, saved);
+    }
     case "swap": {
       const swapped = await swapRosterPlayer(
         guild,
@@ -800,25 +862,36 @@ export async function executeEventGame(
         o.getBoolean("accept_unknown") ?? false,
         action === "lock"
       );
-      const report =
-        gameHeadline(closed) +
-        "\n" +
-        availabilityReport(closed, closed.availability) +
-        (closed.availabilityStatus === "CLOSING"
-          ? "\nRetry locking or explicitly accept unknown results."
-          : rosterLocked(closed) && closed.status === "SCHEDULED"
-            ? "\nRosters locked — substitutes open for verified teams. Use /event-game registered to check current availability."
-            : "");
-      return action === "lock" &&
-        rosterLocked(closed) &&
-        closed.sides.length >= 2
-        ? updateRooms(closed, false, report)
-        : refresh(closed, report);
+      const rooms =
+        action === "lock" && rosterLocked(closed) && gameRooms(closed).length > 0
+          ? await roomUpdate(closed)
+          : undefined;
+      const current = rooms
+        ? await eventGameService.get(guildId, id, number)
+        : closed;
+      const failures = await refreshEventGameMessages(guild, current);
+      const pages = eventGameLockEmbeds(
+        current,
+        action,
+        failures.length,
+        rooms
+      );
+      await i.editReply({ embeds: [pages[0]], allowedMentions: { parse: [] } });
+      for (const embed of pages.slice(1))
+        await i.followUp({ embeds: [embed], allowedMentions: { parse: [] } });
+      return null;
     }
     case "cancel-availability":
       return refresh(
         await cancelAvailability(guildId, g, actor, o.getString("reason", true))
       );
+    case "move": {
+      const direction = o.getString("direction", true);
+      if (direction !== "sides" && direction !== "back")
+        throw new EventRequestError("Select a valid voice direction.");
+      const report = await moveGameVoice(guild, g, actor, direction);
+      return refresh(await eventGameService.get(guildId, id, number), report);
+    }
     case "start":
       return refresh(
         await eventGameService.start(

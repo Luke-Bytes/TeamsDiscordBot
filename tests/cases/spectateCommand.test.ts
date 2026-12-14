@@ -48,6 +48,7 @@ function makeMember(id: string, roles: string[], vcId?: string): FakeMember {
 function makeGuild(members: FakeMember[]) {
   const map = new Map(members.map((m) => [m.id, m]));
   return {
+    id: "spectate-guild",
     members: {
       fetch: async (input: string | { user: string }) => {
         const id = typeof input === "string" ? input : input.user;
@@ -111,6 +112,66 @@ test("/spectate request sends DM and stores pending", async () => {
     assert(
       i.replies.some((r: any) => r.type === "reply"),
       "Request replied"
+    );
+  });
+});
+
+test("delivered spectate DM can approve only its original voice context", async () => {
+  await withConfig(async () => {
+    const command = new SpectateCommand();
+    const captain = makeMember("CAP-DM", [ROLE_IDS.captain], "vc-1");
+    const requester = makeMember("REQ-DM", [], "vc-2");
+    const guild = makeGuild([captain, requester]);
+    let dm: any;
+    captain.user.send = async (payload: any) => {
+      dm = payload;
+    };
+    const request = createChatInputInteraction(requester.id, {
+      guild,
+      strings: { action: "request" },
+      users: { user: captain.user as any },
+    });
+    await command.execute(request);
+    const id = dm.components[0].toJSON().components[0].custom_id;
+    const replies: any[] = [];
+    const button = {
+      customId: id,
+      user: captain.user,
+      guild: null,
+      client: { guilds: { cache: new Map([[guild.id, guild]]) } },
+      reply: async (payload: any) => {
+        replies.push(payload);
+      },
+    };
+    const status = createChatInputInteraction(requester.id, {
+      guild,
+      strings: { action: "status" },
+    });
+    await command.execute(status);
+    assert(
+      status.replies[0].payload.content.includes("Awaiting approval"),
+      "Pending status visible"
+    );
+    await command.handleButtonPress(button as any);
+    assert(
+      requester.voice.channel?.id === "vc-1",
+      "Real delivered DM ID moves requester"
+    );
+    await command.handleButtonPress(button as any);
+    assert(
+      replies[1].content.includes("expired"),
+      "Replay cannot approve twice"
+    );
+    await captain.voice.setChannel("vc-3");
+    await requester.voice.setChannel("vc-2");
+    const rejoin = createChatInputInteraction(requester.id, {
+      guild,
+      strings: { action: "rejoin" },
+    });
+    await command.execute(rejoin);
+    assert(
+      requester.voice.channel?.id === "vc-2",
+      "Stale approval cannot move to previous channel"
     );
   });
 });
@@ -236,6 +297,8 @@ test("spectate accept button rejects wrong target", async () => {
       requestId,
       requesterId: "U6",
       targetId: "T5",
+      guildId: "spectate-guild",
+      channelId: "vc-1",
       expiresAt: Date.now() + 10000,
     });
 
@@ -269,6 +332,8 @@ test("spectate accept success assigns role and moves", async () => {
       requestId,
       requesterId: "U7",
       targetId: "T6",
+      guildId: "spectate-guild",
+      channelId: "vc-1",
       expiresAt: Date.now() + 10000,
     });
 
@@ -304,6 +369,8 @@ test("spectate accept prompts rejoin when requester not in VC", async () => {
       requestId,
       requesterId: "U8",
       targetId: "T7",
+      guildId: "spectate-guild",
+      channelId: "vc-1",
       expiresAt: Date.now() + 10000,
     });
 
@@ -328,8 +395,12 @@ test("/spectate rejoin works within window", async () => {
   await withConfig(async () => {
     const cmd = new SpectateCommand();
     const requester = makeMember("U9", [], "vc-x");
-    const guild = makeGuild([requester]);
+    const guild = makeGuild([
+      requester,
+      makeMember("T9", [ROLE_IDS.captain], "vc-9"),
+    ]);
     (cmd as any).activeSpectates.set("U9", {
+      guildId: "spectate-guild",
       targetId: "T9",
       channelId: "vc-9",
       expiresAt: Date.now() + 60_000,
@@ -388,6 +459,8 @@ test("spectate accept reports a failed voice move without creating an active ses
       requestId: "REQ-FAIL-ID",
       requesterId: requester.id,
       targetId: captain.id,
+      guildId: "spectate-guild",
+      channelId: "vc-1",
       expiresAt: Date.now() + 10000,
     });
     const responses: any[] = [];
@@ -421,8 +494,12 @@ test("spectate rejoin reports incomplete mute or move operations", async () => {
     member.voice.setMute = async () => {
       throw Object.assign(new Error("missing permissions"), { code: 50013 });
     };
-    const guild = makeGuild([member]);
+    const guild = makeGuild([
+      member,
+      makeMember("CAP", [ROLE_IDS.captain], "vc-target"),
+    ]);
     (command as any).activeSpectates.set(member.id, {
+      guildId: "spectate-guild",
       targetId: "CAP",
       channelId: "vc-target",
       expiresAt: Date.now() + 10000,
@@ -458,18 +535,24 @@ test("Multiple requests handled without cross-contamination", async () => {
       requestId: id1,
       requesterId: "R1",
       targetId: "CAPX",
+      guildId: "spectate-guild",
+      channelId: "vc-1",
       expiresAt: Date.now() + 10_000,
     });
     (cmd as any).pendingRequests.set(id2, {
       requestId: id2,
       requesterId: "R2",
       targetId: "CAPX",
+      guildId: "spectate-guild",
+      channelId: "vc-1",
       expiresAt: Date.now() + 10_000,
     });
     (cmd as any).pendingRequests.set(id3, {
       requestId: id3,
       requesterId: "R3",
       targetId: "CAPX",
+      guildId: "spectate-guild",
+      channelId: "vc-1",
       expiresAt: Date.now() + 10_000,
     });
 

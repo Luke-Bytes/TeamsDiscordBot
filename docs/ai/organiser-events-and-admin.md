@@ -20,7 +20,10 @@ Opening can reject missing permissions, wrong role hierarchy, invalid questions 
 ## Event navigation and privacy
 
 `/event list` finds current and historical events; `/event view` displays event details; `/event preview` checks a draft. Commands with optional `event` generally target the current event unless an ID is supplied.
-Organisers manage standalone practice and official matches separately using `/event-game announce`, `/event-game registered` (registered players for the latest active event game), `/event-game result`, `/event-game history` and `/event-game stats`. They do not affect ordinary Friendly Wars results or Elo. Use organiser `/help` for the current command list. Keep match identity exports in a restricted staff channel.
+Organisers manage standalone practice and official matches separately using `/event-game announce`, `/event-game registered` (registered players for the latest active event game), `/event-game result`, `/event-game history` and `/event-game stats`. They do not affect ordinary Friendly Wars results or Elo.
+
+Use `/event manage` for the private standalone event management view. Use the organiser scope of `/help` for the current command reference. Lock the event-game roster before using `/event-game swap` for replacements or `/event-game add` for late additions. `/event-game pick` assigns a guest to a playing side; `/event-game move` moves players to sides or back to team picking. Recording start is separate from movement. Keep match identity exports in a restricted staff channel.
+
 `/event stats` gives entry/status/capacity totals. `/event responses` displays a private grid of six applicant answers per page, filtered by `question:<number>` and `page:<number>`. `/event roster`, `/event response player:<user>` and `/event export` are **organiser-only ephemeral** outputs, as are stats and the response grid. Grid answers may be shortened; use the individual response or CSV for complete text. Responses and CSV exports contain private applications and identifiers. Limit access to responsible organisers; do not paste answers, exports or personal records into `/ask` or public channels.
 
 ## Capacity, deadlines and reserves

@@ -8,6 +8,7 @@ import { prismaClient } from "../database/prismaClient";
 import { EventRequestError } from "./EventRequestError";
 import { escapeText } from "../util/Utils";
 import { gameRooms, roomAuditAction } from "./EventGameRoomState";
+import { guestRoster, overlaps, participantTeams, sameRosterIdentity } from "./EventGameRosterState";
 import {
   eventTransaction,
   lockEvent,
@@ -294,6 +295,8 @@ export class EventGameService {
       );
       const teamIds = sides.flatMap((s) => s.teams.map((t) => t.teamId));
       if (JSON.stringify(sides) === JSON.stringify(g.sides)) return g;
+      if (guestRoster(g).length)
+        throw new EventRequestError("Return individually picked guests to the pool before changing sides.");
       if (gameRooms(g).length)
         throw new EventRequestError(
           "Clear the current temporary rooms with /event-game rooms clear:true before changing sides."
@@ -496,12 +499,8 @@ export class EventGameService {
         throw new EventRequestError(
           "Record participants after starting or recording the match result."
         );
-      const selected = resolveGameTeam(
-        team,
-        g.sides.flatMap((s) =>
-          s.teams.map((t) => ({ id: t.teamId, name: t.name, sideId: s.id }))
-        )
-      );
+      const playingTeams = participantTeams(g);
+      const selected = resolveGameTeam(team, playingTeams);
       if (g.recordedTeamIds.includes(selected.id) && !reason?.trim())
         throw new EventRequestError(
           "Replacing a recorded team list requires a correction reason."
@@ -510,14 +509,25 @@ export class EventGameService {
         tx.eventSignup.findMany({ where: { eventId } }),
         tx.eventTeamMembership.findMany({ where: { eventId } }),
       ]);
+      const guests = guestRoster(g);
       const playersForTeam = resolveParticipants(
         players,
         roster,
         memberships,
         selected.id,
         selected.sideId,
-        substitute
-      );
+        !!selected.sideId && substitute
+      ).map((p) => {
+        if (!selected.sideId) {
+          const pick = guests.find((guest) => sameRosterIdentity(guest, p));
+          if (!pick)
+            throw new EventRequestError("Guest participants must have a saved side pick for this game.");
+          return { ...p, sideId: pick.sideId };
+        }
+        if (guests.some((guest) => overlaps(guest, p)))
+          throw new EventRequestError("Record picked guests under their original event team.");
+        return p;
+      });
       const other = g.participants.filter((p) => p.teamId !== selected.id);
       if (
         playersForTeam.some((p) =>
@@ -539,7 +549,7 @@ export class EventGameService {
           participants: [...other, ...playersForTeam],
           recordedTeamIds,
           participationStatus:
-            recordedTeamIds.length === g.teamIds.length
+            playingTeams.every((t) => recordedTeamIds.includes(t.id))
               ? "COMPLETE"
               : "PARTIAL",
           revision: { increment: 1 },

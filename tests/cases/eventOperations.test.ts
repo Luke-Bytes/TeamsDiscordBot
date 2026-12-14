@@ -14,6 +14,7 @@ import {
 import { eventTeamService } from "../../src/logic/EventTeamService";
 import { eventTeamDiscordSync } from "../../src/logic/EventTeamDiscordSync";
 import { moveEventVoice } from "../../src/logic/EventVoiceTransfers";
+import { eventGameService } from "../../src/logic/EventGameService";
 import {
   eventAdmissionStatus,
   eventReservePromotions,
@@ -315,11 +316,13 @@ test("withdrawal notifies the former team only after commit and reports delivery
   }
 });
 
-test("event VC start gathers confirmed members from any voice and end returns only assigned members", async () => {
+test("event VC start gathers confirmed members from any voice and end returns assigned members from team and side rooms", async () => {
   const config = ConfigManager.getConfig();
   const oldPicking = config.channels.teamPickingVC;
   const oldList = eventTeamService.list,
-    oldRoster = eventService.roster;
+    oldRoster = eventService.roster,
+    oldGames = eventGameService.list;
+  eventGameService.list = async () => [];
   config.channels.teamPickingVC = "picking-voice";
   const guild: any = {
     id: "guild",
@@ -331,6 +334,7 @@ test("event VC start gathers confirmed members from any voice and end returns on
     id,
     type: ChannelType.GuildVoice,
     guild,
+    parentId: "event-category",
     members: new Map<string, any>(),
   });
   const picking = makeVoice("picking-voice"),
@@ -373,7 +377,9 @@ test("event VC start gathers confirmed members from any voice and end returns on
   eventTeamService.list = async () =>
     [
       {
+        id: "blue",
         name: "Blue",
+        discordRoleId: "blue-role",
         discordVoiceChannelId: blue.id,
         memberships: ["captain", "player", "reserve", "absent", "fail"].map(
           (signupId) => ({
@@ -383,12 +389,16 @@ test("event VC start gathers confirmed members from any voice and end returns on
         ),
       },
       {
+        id: "red",
         name: "Red",
+        discordRoleId: "red-role",
         discordVoiceChannelId: red.id,
         memberships: [{ signupId: "other-team" }],
       },
       {
+        id: "missing",
         name: "Missing",
+        discordRoleId: "missing-role",
         discordVoiceChannelId: "missing-voice",
         memberships: [{ signupId: "missing" }],
       },
@@ -441,6 +451,78 @@ test("event VC start gathers confirmed members from any voice and end returns on
         picking.members.has("other-team"),
       "All assigned source members returned"
     );
+    const combined = makeVoice("combined-voice"),
+      remaining = makeVoice("remaining-voice"),
+      wrongSide = makeVoice("wrong-side-voice"),
+      removed = makeVoice("removed-voice");
+    for (const room of [combined, remaining, wrongSide, removed])
+      channels.set(room.id, room);
+    const sideGame = (
+      room: typeof picking,
+      teamIds: string[],
+      status: string,
+      isRemoved = false
+    ) => ({
+      status,
+      sides: [{ id: "side", teams: teamIds.map((teamId) => ({ teamId })) }],
+      audit: [
+        {
+          action: "SIDE_ROOM",
+          next: {
+            key: "side:voice",
+            token: room.id,
+            kind: "voice",
+            name: room.id,
+            categoryId: room.parentId,
+            roleIds: teamIds.map((id) => id + "-role"),
+            organiserId: "organiser",
+            botId: "bot",
+            channelId: room.id,
+            removed: isRemoved,
+          },
+        },
+      ],
+    });
+    eventGameService.list = async (guildId, eventId) => {
+      assertEqual(guildId, guild.id, "Room lookup scoped to guild");
+      assertEqual(eventId, event.id, "Room lookup scoped to event");
+      return [
+        sideGame(combined, ["blue", "red"], "IN_PROGRESS"),
+        sideGame(remaining, ["missing"], "COMPLETED"),
+        sideGame(wrongSide, ["red"], "SCHEDULED"),
+        sideGame(removed, ["blue"], "COMPLETED", true),
+      ] as any;
+    };
+    member("captain", combined);
+    member("other-team", combined);
+    member("missing", remaining);
+    member("player", wrongSide);
+    member("fail", removed, true);
+    member("reserve", combined);
+    member("unassigned-visitor", combined);
+    const fromSides = await moveEventVoice(guild, event, "end");
+    assert(
+      fromSides.includes("3 moved"),
+      "Both allies and a leftover terminal room return"
+    );
+    assertEqual(
+      calls.slice(-3).join(","),
+      "captain:picking-voice,other-team:picking-voice,missing:picking-voice",
+      "Only eligible combined-side members are moved"
+    );
+    assert(
+      picking.members.has("captain") &&
+        picking.members.has("other-team") &&
+        picking.members.has("missing"),
+      "Missing permanent team VC does not block returning from a side room"
+    );
+    assert(
+      wrongSide.members.has("player") &&
+        removed.members.has("fail") &&
+        combined.members.has("reserve") &&
+        combined.members.has("unassigned-visitor"),
+      "Wrong side, removed room, reserves and unassigned users stay untouched"
+    );
     let blocked = false;
     try {
       await moveEventVoice(guild, { ...event, guildId: "other" }, "start");
@@ -452,6 +534,7 @@ test("event VC start gathers confirmed members from any voice and end returns on
     config.channels.teamPickingVC = oldPicking;
     eventTeamService.list = oldList;
     eventService.roster = oldRoster;
+    eventGameService.list = oldGames;
   }
 });
 

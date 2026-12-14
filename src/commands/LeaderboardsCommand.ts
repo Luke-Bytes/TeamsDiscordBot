@@ -17,12 +17,15 @@ import { Channels } from "../Channels";
 import { SeasonService } from "../database/SeasonService";
 import { escapeIgn } from "../util/Utils";
 import { discordErrorCode, isUnknownMessage } from "../util/DiscordFailures";
-import { Prisma, SeasonType } from "@prisma/client";
+import { Player, Prisma, SeasonType } from "@prisma/client";
+
+type LeaderboardSubject = Pick<Player, "id" | "discordSnowflake" | "latestIGN">;
 
 type LeaderboardSession = {
   currentPage: number;
   messageId?: string;
   seasonNumber?: number;
+  subject?: LeaderboardSubject;
   expiresAt: number;
   busy: boolean;
 };
@@ -196,7 +199,8 @@ export default class LeaderboardsCommand implements Command {
   private async generateLeaderboardEmbed(
     page: number,
     userId: string,
-    seasonNumberArg?: number
+    seasonNumberArg?: number,
+    selectedSubject?: LeaderboardSubject
   ) {
     const season =
       seasonNumberArg !== undefined
@@ -238,14 +242,21 @@ export default class LeaderboardsCommand implements Command {
         });
         let currentPlace = -1;
         if (ranked && totalPlayers > 0) {
-          const visible = paginatedStats.findIndex(
-            (stats) => stats.player?.discordSnowflake === userId
-          );
+          const visible = selectedSubject
+            ? -1
+            : paginatedStats.findIndex(
+                (stats) => stats.player?.discordSnowflake === userId
+              );
           if (visible >= 0) {
             currentPlace = page * this.pageSize + visible;
           } else {
             const player = await tx.player.findUnique({
-              where: { discordSnowflake: userId },
+              where: selectedSubject
+                ? {
+                    id: selectedSubject.id,
+                    discordSnowflake: selectedSubject.discordSnowflake,
+                  }
+                : { discordSnowflake: userId },
               select: { id: true },
             });
             const own =
@@ -326,7 +337,7 @@ export default class LeaderboardsCommand implements Command {
     embed.setFooter({
       text:
         season.type !== SeasonType.RELAXED
-          ? `Your ranking: ${currentPlace === -1 ? "Unranked" : "#" + (currentPlace + 1).toLocaleString()} | Page ${page + 1}/${totalPages}`
+          ? `${selectedSubject ? `${escapeIgn(selectedSubject.latestIGN ?? "Selected player")}'s ranking` : "Your ranking"}: ${currentPlace === -1 ? "Unranked" : "#" + (currentPlace + 1).toLocaleString()} | Page ${page + 1}/${totalPages}`
           : `Unranked activity • Page ${page + 1}/${totalPages}`,
       iconURL: `https://cdn.discordapp.com/avatars/${userId}/.png`,
     });
@@ -350,29 +361,45 @@ export default class LeaderboardsCommand implements Command {
   }
 
   async execute(interaction: ChatInputCommandInteraction): Promise<void> {
+    await this.open(
+      interaction,
+      interaction.options.getInteger("season") ?? undefined
+    );
+  }
+
+  async open(
+    interaction: ChatInputCommandInteraction | ButtonInteraction,
+    seasonNumber?: number,
+    subject?: LeaderboardSubject
+  ): Promise<void> {
     const userId = interaction.user.id;
     const key = `${userId}-${interaction.channelId}`;
-    const seasonNumber = interaction.options.getInteger("season") ?? undefined;
     const session = this.startSession(key, seasonNumber);
     if (!session) {
-      await interaction.reply({
-        content: "Leaderboards are busy. Please try again shortly.",
-        flags: MessageFlags.Ephemeral,
-      });
+      const content = "Leaderboards are busy. Please try again shortly.";
+      if (interaction.deferred) await interaction.editReply(content);
+      else await interaction.reply({ content, flags: MessageFlags.Ephemeral });
       return;
     }
+    session.subject = subject;
     try {
-      const response = await interaction.deferReply({ withResponse: true });
+      const response = interaction.deferred
+        ? undefined
+        : await interaction.deferReply({
+            withResponse: true,
+            ...(subject ? { flags: MessageFlags.Ephemeral } : {}),
+          });
       // Bind the deferred message before publishing controls, so a delete
       // event arriving during the edit can invalidate this exact session.
       session.messageId =
-        response.interaction.responseMessageId ??
-        response.resource?.message?.id ??
+        response?.interaction.responseMessageId ??
+        response?.resource?.message?.id ??
         (await interaction.fetchReply()).id;
       const { embed, page, totalPages } = await this.generateLeaderboardEmbed(
         0,
-        userId,
-        seasonNumber
+        subject?.discordSnowflake ?? userId,
+        seasonNumber,
+        subject
       );
       const publishControls = this.isCurrentSession(key, session);
       const leaderboardMessage = await interaction.editReply({
@@ -389,6 +416,7 @@ export default class LeaderboardsCommand implements Command {
       }
 
       if (
+        !subject &&
         !isBotDirectMessage(interaction) &&
         interaction.channelId !== Channels.botCommands?.id &&
         leaderboardMessage.id
@@ -503,8 +531,9 @@ export default class LeaderboardsCommand implements Command {
         (interaction.customId === "leaderboard_next" ? 1 : -1);
       const { embed, page, totalPages } = await this.generateLeaderboardEmbed(
         requestedPage,
-        userId,
-        session.seasonNumber
+        session.subject?.discordSnowflake ?? userId,
+        session.seasonNumber,
+        session.subject
       );
       if (!this.isCurrentSession(key, session)) {
         await this.replyNavigation(

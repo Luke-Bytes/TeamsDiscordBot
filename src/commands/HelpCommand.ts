@@ -1,13 +1,20 @@
 import {
+  ActionRowBuilder,
   ApplicationCommandType,
   ApplicationCommandOptionType,
   ChatInputCommandInteraction,
   EmbedBuilder,
+  GuildMember,
+  MessageFlags,
   SlashCommandBuilder,
+  StringSelectMenuBuilder,
+  StringSelectMenuInteraction,
 } from "discord.js";
 import { Command } from "./CommandInterface";
 import { escapeText } from "../util/Utils";
 import { ConfigManager } from "../ConfigManager";
+import { HELP_TOPICS } from "./HelpTopics";
+import { PermissionsUtil } from "../util/PermissionsUtil";
 import {
   commandType,
   isBotDirectMessage,
@@ -15,7 +22,9 @@ import {
 } from "./CommandContexts";
 
 type HelpCategory = "user" | "organiser" | "dev";
-
+type HelpInteraction =
+  | ChatInputCommandInteraction
+  | StringSelectMenuInteraction;
 const MANUAL_OVERRIDES: Record<string, HelpCategory> = {
   performance: "dev",
   test: "dev",
@@ -45,11 +54,24 @@ const MANUAL_OVERRIDES: Record<string, HelpCategory> = {
   profilecreate: "user",
   titles: "user",
   title: "organiser",
+  modcheck: "organiser",
+  punish: "organiser",
+  verify: "organiser",
+  restart: "organiser",
+  cleanup: "organiser",
+  "recover-game": "organiser",
+  massregister: "organiser",
+  username: "organiser",
+  announce: "organiser",
+  captain: "organiser",
+  player: "organiser",
+  winner: "organiser",
+  "season-recap": "organiser",
   scripts: "organiser",
   tierlist: "organiser",
 };
 
-// Ordered by common player tasks. Unknown user commands still appear below.
+// Reviewed player command roots, ordered by common tasks. New roots are hidden until reviewed.
 const USER_SECTIONS = [
   {
     name: "Getting started & information",
@@ -173,24 +195,12 @@ function splitLines(lines: string[], limit: number): string[] {
   return chunks;
 }
 
-const ORGANISER_HINTS = [
-  "isUserAuthorised",
-  "organiserRole",
-  "hasRole",
-  "PermissionsUtil.hasRole",
-];
-
-const DEV_HINTS = [
-  "isDebugEnabled",
-  "config.dev",
-  "dev.enabled",
-  "dev.guildId",
-];
-
 export default class HelpCommand implements Command {
   public name = "help";
   public description = "Show available commands";
   public buttonIds: string[] = [];
+  readonly interactionNamespace = "ux:help:" as const;
+  readonly selectMenuIds = ["ux:help:topic"];
   private readonly getCommands: () => Command[];
 
   public data = new SlashCommandBuilder()
@@ -202,6 +212,7 @@ export default class HelpCommand implements Command {
         .setDescription("Which commands to show")
         .setRequired(false)
         .addChoices(
+          { name: "players", value: "user" },
           { name: "organisers", value: "organiser" },
           { name: "dev", value: "dev" }
         )
@@ -214,28 +225,23 @@ export default class HelpCommand implements Command {
   public async execute(
     interaction: ChatInputCommandInteraction
   ): Promise<void> {
-    const scope =
-      (interaction.options.getString("scope") as HelpCategory | null) ?? "user";
-
-    const directMessage = isBotDirectMessage(interaction);
-    const commands = this.getCommands().filter(
-      (cmd) =>
-        cmd.name !== this.name &&
-        commandType(cmd) === ApplicationCommandType.ChatInput &&
-        (!directMessage || !requiresGuild(cmd))
-    );
-    const filtered = commands.flatMap((command) => {
-      const category = this.inferCategory(command);
-      if (MIXED_ROOTS.has(command.name)) {
-        return commandPaths(command).filter(
-          (entry) =>
-            (USER_PATHS.has(entry.name) ? "user" : "organiser") === scope &&
-            (!directMessage || USER_PATHS.has(entry.name))
-        );
-      }
-      if (category !== scope) return [];
-      return scope === "user" ? commandPaths(command) : [command];
-    });
+    const scope = interaction.options.getString("scope") as HelpCategory | null;
+    if (!scope) {
+      await interaction.reply({
+        ...this.journey(interaction, "start"),
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    if (!this.canShow(interaction, scope)) {
+      await interaction.reply({
+        content:
+          "That command reference is not available to you here. Use /help for player guidance.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const filtered = this.entries(interaction, scope);
 
     const title =
       scope === "organiser"
@@ -304,34 +310,155 @@ export default class HelpCommand implements Command {
       }
     }
 
-    if (scope === "dev" && !ConfigManager.getConfig().dev.enabled) {
-      for (const page of pages)
-        page.setFooter({
-          text: "Dev mode is disabled in config.",
-        });
-    }
-
-    await interaction.reply({ embeds: [pages[0]] });
+    await interaction.reply({
+      embeds: [pages[0]],
+      flags: MessageFlags.Ephemeral,
+    });
     for (const page of pages.slice(1)) {
-      await interaction.followUp({ embeds: [page] });
+      await interaction.followUp({
+        embeds: [page],
+        flags: MessageFlags.Ephemeral,
+      });
     }
   }
 
-  private inferCategory(command: Command): HelpCategory {
-    const override = MANUAL_OVERRIDES[command.name];
-    if (override) return override;
-    const execSource = command.execute?.toString?.() ?? "";
-    const handleSource = command.handleButtonPress?.toString?.() ?? "";
-    const source = `${execSource}\n${handleSource}`;
+  private canShow(interaction: HelpInteraction, scope: HelpCategory): boolean {
+    if (scope === "user") return true;
+    return Boolean(
+      interaction.guild &&
+        !isBotDirectMessage(interaction) &&
+        PermissionsUtil.hasRole(
+          interaction.member as GuildMember,
+          "organiserRole"
+        ) &&
+        (scope !== "dev" || ConfigManager.getConfig().dev.enabled)
+    );
+  }
 
-    if (DEV_HINTS.some((hint) => source.includes(hint))) {
-      return "dev";
+  private entries(
+    interaction: HelpInteraction,
+    scope: HelpCategory
+  ): HelpEntry[] {
+    const directMessage = isBotDirectMessage(interaction);
+    return this.getCommands()
+      .filter(
+        (cmd) =>
+          cmd.name !== this.name &&
+          commandType(cmd) === ApplicationCommandType.ChatInput &&
+          (!directMessage || !requiresGuild(cmd))
+      )
+      .flatMap((command) => {
+        if (MIXED_ROOTS.has(command.name)) {
+          return commandPaths(command).filter(
+            (entry) =>
+              (USER_PATHS.has(entry.name) ? "user" : "organiser") === scope
+          );
+        }
+        return this.inferCategory(command) === scope
+          ? commandPaths(command)
+          : [];
+      });
+  }
+
+  private journey(interaction: HelpInteraction, topic: string) {
+    const entries = this.entries(interaction, "user");
+    const organiser = this.canShow(interaction, "organiser");
+    const available = new Set(entries.map((entry) => entry.name));
+    if (organiser)
+      for (const entry of this.entries(interaction, "organiser"))
+        available.add(entry.name);
+
+    const topics = HELP_TOPICS.filter(
+      (item) =>
+        (!item.organiser || organiser) &&
+        item.steps.some(([path]) => available.has(path))
+    );
+    const selected = topics.find((item) => item.id === topic) ?? topics[0];
+    const embed = new EmbedBuilder()
+      .setColor(0x5865f2)
+      .setTitle("Friendly Wars help");
+    if (selected) {
+      embed.setDescription(selected.label + "\n" + selected.intro);
+      for (const [path, text] of selected.steps) {
+        if (available.has(path))
+          embed.addFields({ name: "/" + path, value: text });
+      }
+      if (
+        selected.id === "profile" &&
+        interaction.guild &&
+        this.getCommands().some(
+          (cmd) =>
+            cmd.name === "View player profile" &&
+            commandType(cmd) === ApplicationCommandType.User
+        )
+      )
+        embed.addFields({
+          name: "Discord user action",
+          value:
+            "Right-click or long-press a member, then Apps → View player profile.",
+        });
+      if (
+        selected.id === "organise" &&
+        organiser &&
+        this.getCommands().some(
+          (cmd) =>
+            cmd.name === "Review player" &&
+            commandType(cmd) === ApplicationCommandType.User
+        )
+      )
+        embed.addFields({
+          name: "Private player review",
+          value:
+            "Right-click or long-press a member, then Apps → Review player.",
+        });
+    } else {
+      embed.setDescription(
+        "Use the slash-command picker to find available commands."
+      );
     }
+    embed.setFooter({
+      text:
+        "Command reference: /help scope:players" +
+        (organiser ? " or scope:organisers" : ""),
+    });
+    const components = topics.length
+      ? [
+          new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+            new StringSelectMenuBuilder()
+              .setCustomId(this.selectMenuIds[0])
+              .setPlaceholder("Choose a task")
+              .addOptions(
+                topics.map((item) => ({
+                  label: item.label,
+                  value: item.id,
+                  default: item.id === selected?.id,
+                }))
+              )
+          ),
+        ]
+      : [];
+    return {
+      embeds: [embed],
+      components,
+      allowedMentions: { parse: [] as [] },
+    };
+  }
 
-    if (ORGANISER_HINTS.some((hint) => source.includes(hint))) {
-      return "organiser";
-    }
+  async handleSelectMenu(
+    interaction: StringSelectMenuInteraction
+  ): Promise<void> {
+    if (interaction.customId !== this.selectMenuIds[0]) return;
+    await interaction.update(this.journey(interaction, interaction.values[0]));
+  }
 
-    return "user";
+  private inferCategory(command: Command): HelpCategory | undefined {
+    // Presentation classification only; never infer access from function source.
+    if (Object.prototype.hasOwnProperty.call(MANUAL_OVERRIDES, command.name))
+      return MANUAL_OVERRIDES[command.name];
+    return USER_SECTIONS.some((section) =>
+      section.commands.includes(command.name)
+    )
+      ? "user"
+      : undefined;
   }
 }

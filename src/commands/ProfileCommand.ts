@@ -3,6 +3,8 @@ import {
   ButtonBuilder,
   ButtonInteraction,
   ButtonStyle,
+  StringSelectMenuInteraction,
+  UserContextMenuCommandInteraction,
   ChatInputCommandInteraction,
   EmbedBuilder,
   MessageFlags,
@@ -29,11 +31,19 @@ import {
   formatTitleLabel,
 } from "../util/ProfileUtil";
 import { TitleStore } from "../util/TitleStore";
+import { PlayerNavigation } from "./PlayerNavigation";
 
 export default class ProfileCommand implements Command {
   public name = "profile";
   public description = "View a player profile";
-  public buttonIds: string[] = ["profile-nickname:"];
+  public readonly interactionNamespace = "ux:player:" as const;
+  public readonly buttonIds: string[];
+  public readonly selectMenuIds: string[];
+
+  constructor(private readonly navigation?: PlayerNavigation) {
+    this.buttonIds = ["profile-nickname:", ...(navigation?.buttonIds ?? [])];
+    this.selectMenuIds = navigation?.selectMenuIds ?? [];
+  }
   public data = new SlashCommandBuilder()
     .setName(this.name)
     .setDescription(this.description)
@@ -52,10 +62,24 @@ export default class ProfileCommand implements Command {
       ? input.replace(/<@([^>]+)>/g, "$1")
       : interaction.user.id;
 
-    const player = await PrismaUtils.findPlayer(lookup);
+    await this.open(interaction, lookup);
+  }
+
+  public async open(
+    interaction:
+      | ChatInputCommandInteraction
+      | UserContextMenuCommandInteraction,
+    lookup: string
+  ): Promise<void> {
+    const player = interaction.isUserContextMenuCommand?.()
+      ? await prismaClient.player.findUnique({
+          where: { discordSnowflake: lookup },
+        })
+      : await PrismaUtils.findPlayer(lookup);
     if (!player) {
       await interaction.reply({
-        content: "No player found for that input.",
+        content:
+          "No linked player found. The player must link their Minecraft account using /register first.",
         flags: MessageFlags.Ephemeral,
       });
       return;
@@ -200,17 +224,28 @@ export default class ProfileCommand implements Command {
       embed.setDescription("Nothing here yet — run `/profilecreate` to begin.");
     }
 
+    const components = viewingOwnProfile
+      ? [this.nicknameButton(player.id, nicknameEnabled)]
+      : [];
+    if (this.navigation)
+      components.push(this.navigation.entry(interaction, player));
     await interaction.reply({
       embeds: [embed],
-      components: viewingOwnProfile
-        ? [this.nicknameButton(player.id, nicknameEnabled)]
-        : [],
+      components,
+      allowedMentions: { parse: [] },
     });
   }
 
   public async handleButtonPress(
     interaction: ButtonInteraction
   ): Promise<void> {
+    if (
+      interaction.customId.startsWith(this.interactionNamespace) &&
+      this.navigation
+    ) {
+      await this.navigation.handleButton(interaction);
+      return;
+    }
     const [prefix, action, playerId] = interaction.customId.split(":");
     const player = await PrismaUtils.findPlayer(interaction.user.id);
     if (
@@ -259,8 +294,17 @@ export default class ProfileCommand implements Command {
     }
     await interaction.update({
       embeds: [embed],
-      components: [this.nicknameButton(player.id, enabled)],
+      components: [
+        this.nicknameButton(player.id, enabled),
+        ...(interaction.message.components?.slice(1) ?? []),
+      ],
     });
+  }
+
+  public async handleSelectMenu(
+    interaction: StringSelectMenuInteraction
+  ): Promise<void> {
+    await this.navigation?.handleSelect(interaction);
   }
 
   private nicknameDescription(enabled: boolean): string {

@@ -464,8 +464,17 @@ export default class SeasonCommand implements Command {
   }
 
   private async view(interaction: ChatInputCommandInteraction): Promise<void> {
-    await interaction.deferReply();
-    const seasonNumber = interaction.options.getInteger("number");
+    await this.openView(interaction, interaction.options.getInteger("number"));
+  }
+
+  async openView(
+    interaction: ChatInputCommandInteraction | ButtonInteraction,
+    seasonNumber: number | null
+  ): Promise<void> {
+    if (!interaction.deferred)
+      await interaction.deferReply(
+        interaction.isButton?.() ? { flags: MessageFlags.Ephemeral } : {}
+      );
     const season = seasonNumber
       ? await prismaClient.season.findUnique({
           where: { number: seasonNumber },
@@ -527,6 +536,7 @@ export default class SeasonCommand implements Command {
       .setTimestamp();
     const message = await interaction.editReply({ embeds: [embed] });
     if (
+      !interaction.isButton?.() &&
       !isBotDirectMessage(interaction) &&
       interaction.channelId !== Channels.botCommands?.id
     ) {

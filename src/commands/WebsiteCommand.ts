@@ -16,7 +16,7 @@ export default class WebsiteCommand implements Command {
   ): Promise<void> {
     await DiscordUtil.reply(
       interaction,
-      "Official website:\n```\nhttps://anniwars.win/\n```",
+      "Official website: https://anniwars.win/",
       true
     );
   }

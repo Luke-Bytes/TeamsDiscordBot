@@ -17,11 +17,12 @@ export function sideRosterPayload(
   game: EventGame,
   side: EventGame["sides"][number],
   roleIds: string[],
-  marker?: string
+  marker?: string,
+  memberIds: string[] = []
 ) {
   if (roleIds.length > 100)
     throw new EventRequestError("The side has too many roles to notify.");
-  const roles = roleIds.map((id) => "<@&" + id + ">").join(" ");
+  const roles = [...roleIds.map((id) => "<@&" + id + ">"), ...memberIds.map((id) => "<@" + id + ">")].join(" ");
   const label = side.colour
     ? colours[side.colour] +
       " " +
@@ -105,7 +106,7 @@ export async function syncRoomRoster(
       throw new EventRequestError(
         "The game or side room changed. Retry the room command."
       );
-    return sideRosterPayload(game, side, room.roleIds, marker);
+    return sideRosterPayload(game, side, room.roleIds, marker, room.memberIds);
   };
 
   let game = initial;
@@ -142,7 +143,7 @@ export async function syncRoomRoster(
     try {
       message = await channel.send({
         ...freshPayload,
-        allowedMentions: { parse: [], roles: room.roleIds },
+        allowedMentions: { parse: [], roles: room.roleIds, users: room.memberIds ?? [] },
         nonce: room.token.replace(/-/g, "").slice(0, 24),
         enforceNonce: true,
       });

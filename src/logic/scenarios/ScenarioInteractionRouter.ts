@@ -48,14 +48,15 @@ export async function routeScenarioInteraction(
   if (interaction.customId.startsWith("fwscopen:") && interaction.isButton()) {
     try {
       const guild = Channels.gameFeed?.guild;
+      const token = game.getLifecycleToken();
       if (
         !guild ||
         interaction.guild?.id !== guild.id ||
-        interaction.customId !== `fwscopen:${game.getLifecycleToken()}` ||
-        !(await fetchGuildMember(guild, interaction.user.id))
+        interaction.customId !== `fwscopen:${token}` ||
+        !(await fetchGuildMember(guild, interaction.user.id)) ||
+        token !== game.getLifecycleToken()
       )
         throw new Error("This scenario prompt is no longer available.");
-      const token = game.getLifecycleToken();
       const prompt = await game.scenarios.reopenAction(interaction.user.id);
       if (!prompt || token !== game.getLifecycleToken())
         throw new Error(

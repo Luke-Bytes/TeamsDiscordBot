@@ -37,7 +37,7 @@ You must be in the server. Setting to IGN needs a stored Minecraft name, and bot
 
 ## How do I create my own temporary voice channel? `/vc create`
 
-In the **bot commands channel**, use `/vc create name:<channel name>`. Optional `user-limit` is 0–99 (0 means no limit), `private:true` starts with connections restricted to you and invited users, and `auto-lock-minutes` (1–720) locks it later. The bot normalises the name and provides the channel to join.
+In the **bot commands channel**, start with `/vc manage` to create or manage your room, or use the shortcut `/vc create name:<channel name>`. Optional `user-limit` is 0–99 (0 means no limit), `private:true` starts with connections restricted to you and invited users, and `auto-lock-minutes` (1–720) locks it later. The bot normalises the name and provides the channel to join.
 You can own **one temporary voice channel at a time**, which expires after **12 hours**. If creation says one already exists, use `/vc info` or delete it first. An invalid name, missing temporary-voice setup or missing Discord permissions can also prevent creation.
 
 ## How do I lock, invite or remove people from my temporary VC?
@@ -58,7 +58,7 @@ If it says no wrapped data was found for that season, try a completed season you
 ## Where can I find maps, wiki links or a command list?
 
 `/maps` lists the bot's known Annihilation maps. `/wiki` links to the Shotbow wiki home page; to get a specific article, supply **both** `type:map` or `type:class` and `name:<map/class name>` (autocomplete helps). Unknown names are rejected.
-`/help` lists general slash commands. A command showing up in help is not proof you can use it: some commands have channel, role or game-state requirements. Check the specific command's reply or ask an organiser.
+`/help` opens task-based guidance; choose the players scope for the full player command reference. A command showing up in help is not proof you can use it: some commands have channel, role or game-state requirements. Check the specific command's reply or ask an organiser.
 
 ## Can I check Minecraft username history? `/name history`
 

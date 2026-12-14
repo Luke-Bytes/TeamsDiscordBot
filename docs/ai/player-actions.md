@@ -17,7 +17,7 @@ Leaving during team picking or after teams are decided may be reviewed by organi
 
 ## Who is signed up, and what team am I on? `/registered` and `/team list`
 
-`/registered` lists Minecraft names currently signed up, with late sign-ups separately shown; it can say nobody is registered. `/team list` shows the current **red and blue** team assignments and captains where available.
+`/registered` lists Minecraft names currently signed up, with late sign-ups separately shown; it can say nobody is registered. When a game is active, open Game Status & Actions from this response or the current feed for the current registration and team state. `/team list` shows the current **red and blue** team assignments and captains where available.
 These are different views: registered players can still be unassigned, so an IGN in `/registered` may not appear on either team in `/team list`. Generating or resetting teams is organiser-controlled; ask an organiser if picking has not finished.
 
 ## How do I volunteer to captain? `/captainnominate`
@@ -52,10 +52,10 @@ Choose the offered map/class suggestions where possible. A time the bot cannot p
 
 ## How do I ask to spectate someone's voice channel? `/spectate`
 
-Use `/spectate action:request user:@captain` (or a clan leader). The target must currently be in a voice channel and have the captain or clan-leader role. They can accept/deny the request sent by DM; an eligible leader can also use `/spectate action:allow user:@requester` **for an existing pending request**.
+Use `/spectate action:request user:@captain` (or a clan leader). The target must currently be in a voice channel and have the captain or clan-leader role. They can choose Allow spectating or Deny request in the DM; an eligible leader can also use `/spectate action:allow user:@requester` **for an existing pending request**. Use `/spectate action:status` to check your own pending requests and expiry. Requests last 15 minutes and are bound to the original server and leader's voice channel.
 Requests expire after **15 minutes**. To be moved when approved, first join **any** voice channel; approved spectators are moved to the leader's channel and server-muted/deafened. If DMs fail, ask the leader to use `action:allow`. Permission, voice-presence, or expired-request errors mean the request needs attention or restarting.
 
 ## How do I rejoin or stop spectating? `/spectate`
 
-After approval, if you leave, join any voice channel and run `/spectate action:rejoin` while your spectate session remains active (up to **one hour**). Without an active session, ask for permission again.
+After approval, if you leave, join any voice channel and run `/spectate action:rejoin` while your spectate session remains active (up to **one hour**). Without an active session, or if the approving leader or voice channel changes, ask for permission again. Expiry or a restart does not automatically undo Discord roles or mute/deafen; use stop or ask an organiser.
 To end spectating, join a voice channel if needed and use `/spectate action:stop`; this removes the spectator role and reverses the spectator mute/deafen settings. It does **not** promise to move you elsewhere. If Discord role or voice changes fail, ask an organiser to check your state.

@@ -1,8 +1,11 @@
 import {
   SlashCommandBuilder,
   ChatInputCommandInteraction,
+  ButtonInteraction,
+  StringSelectMenuInteraction,
   TextChannel,
   EmbedBuilder,
+  MessageFlags,
 } from "discord.js";
 import { Command } from "./CommandInterface.js";
 import { AnniClass, Team } from "@prisma/client";
@@ -12,6 +15,25 @@ import { prettifyName } from "../util/Utils.js";
 import { DiscordUtil } from "../util/DiscordUtil";
 import { readFileSync } from "fs";
 import path from "path";
+import TeamCommand from "./TeamCommand";
+import { Channels } from "../Channels";
+import { fetchGuildMember } from "../util/DiscordFailures";
+import {
+  CLASS_BAN_NAMESPACE,
+  CLASS_BAN_OPEN,
+  CLASS_BAN_SELECT,
+  captainBanTeam,
+  captainBanRow,
+  captainBanWindowOpen,
+  consumeCaptainBanSelection,
+  isCurrentCaptainBanTarget,
+  modifierProtectedClass,
+  openCaptainBanMenu,
+  opponentCoreClasses,
+} from "./CaptainClassBanControls";
+
+type BanInteraction = ChatInputCommandInteraction | StringSelectMenuInteraction;
+type BanTarget = NonNullable<ReturnType<typeof consumeCaptainBanSelection>>;
 
 export default class ClassbanCommand implements Command {
   public data = new SlashCommandBuilder()
@@ -34,7 +56,33 @@ export default class ClassbanCommand implements Command {
 
   public name = "class";
   public description = this.data.description;
-  public buttonIds: string[] = [];
+  public interactionNamespace = CLASS_BAN_NAMESPACE;
+  public buttonIds = [CLASS_BAN_OPEN];
+  public selectMenuIds = CLASS_BAN_SELECT;
+
+  async handleButtonPress(interaction: ButtonInteraction): Promise<void> {
+    await openCaptainBanMenu(interaction);
+  }
+
+  async handleSelectMenu(
+    interaction: StringSelectMenuInteraction
+  ): Promise<void> {
+    const target = consumeCaptainBanSelection(interaction);
+    if (!target) {
+      await interaction.reply({
+        content:
+          "This class-ban editor is no longer available. Open the latest reminder or use /class ban.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    await this.handleBan(
+      interaction,
+      interaction.values[0],
+      target.gameToken,
+      target
+    );
+  }
 
   public async execute(
     interaction: ChatInputCommandInteraction
@@ -44,13 +92,59 @@ export default class ClassbanCommand implements Command {
       return;
     }
     const sub = interaction.options.getSubcommand();
-    if (sub === "ban") await this.handleBan(interaction);
+    if (sub === "ban")
+      await this.handleBan(
+        interaction,
+        interaction.options.getString("class", true),
+        CurrentGameManager.getCurrentGame().getLifecycleToken()
+      );
     else if (sub === "bans") await this.handleView(interaction);
   }
 
-  private async handleBan(interaction: ChatInputCommandInteraction) {
-    await interaction.deferReply();
+  private async handleBan(
+    interaction: BanInteraction,
+    rawClass: string,
+    token: string,
+    target?: BanTarget
+  ) {
+    await interaction.deferReply(
+      target ? { flags: MessageFlags.Ephemeral } : {}
+    );
+    const operation = () =>
+      this.recordBan(interaction, rawClass, token, target);
+    if (TeamCommand.instance)
+      await TeamCommand.instance.runRosterOperation(operation);
+    else await operation();
+  }
+
+  private async recordBan(
+    interaction: BanInteraction,
+    rawClass: string,
+    token: string,
+    target?: BanTarget
+  ) {
     const game = CurrentGameManager.getCurrentGame();
+    if (
+      token !== game.getLifecycleToken() ||
+      !game.announced ||
+      game.isRestarting
+    )
+      return interaction.editReply("That game is no longer active.");
+    const member = target
+      ? interaction.guild
+        ? await fetchGuildMember(interaction.guild, interaction.user.id).catch(
+            () => null
+          )
+        : null
+      : DiscordUtil.getGuildMember(interaction as ChatInputCommandInteraction);
+    if (
+      token !== game.getLifecycleToken() ||
+      (target && !isCurrentCaptainBanTarget(game, interaction.user.id, target))
+    )
+      return interaction.editReply(
+        "The game or your captain assignment has changed. Reopen the class-ban editor."
+      );
+    const team = captainBanTeam(game, interaction.user.id);
 
     if (game.getClassBanLimit() === 0) {
       return interaction.editReply({
@@ -76,8 +170,12 @@ export default class ClassbanCommand implements Command {
       });
     }
 
-    const member = DiscordUtil.getGuildMember(interaction);
-    if (game.isCaptainBanLocked(interaction.user.id)) {
+    if (
+      game.isCaptainBanLocked(interaction.user.id) ||
+      game.isFinished ||
+      game.areClassBansAnnounced() ||
+      (game.startTime && Date.now() >= game.startTime.getTime())
+    ) {
       return interaction.editReply({
         embeds: [
           new EmbedBuilder()
@@ -88,7 +186,7 @@ export default class ClassbanCommand implements Command {
         ],
       });
     }
-    if (!PermissionsUtil.hasRole(member, "captainRole")) {
+    if (!team || !PermissionsUtil.hasRole(member ?? undefined, "captainRole")) {
       return interaction.editReply({
         embeds: [
           new EmbedBuilder()
@@ -112,12 +210,12 @@ export default class ClassbanCommand implements Command {
       });
     }
 
-    const raw = interaction.options
-      .getString("class", true)
-      .toUpperCase()
-      .trim()
-      .replace(/\s+/g, "");
+    const raw = rawClass.toUpperCase().trim().replace(/\s+/g, "");
     if (!Object.values(AnniClass).includes(raw as AnniClass)) {
+      if (target)
+        return interaction.editReply(
+          "Unknown class. Reopen the class-ban editor."
+        );
       const channel = interaction.channel as TextChannel;
       await channel.send({
         embeds: [
@@ -136,9 +234,6 @@ export default class ClassbanCommand implements Command {
 
     const cls = raw as AnniClass;
     const mode = game.classBanMode;
-    const team = PermissionsUtil.hasRole(member, "blueTeamRole")
-      ? Team.BLUE
-      : Team.RED;
     const opponent = team === Team.BLUE ? Team.RED : Team.BLUE;
 
     const organiserBans = game.settings.organiserBannedClasses ?? [];
@@ -148,18 +243,7 @@ export default class ClassbanCommand implements Command {
       [Team.BLUE]: [],
     };
     game.settings.nonSharedCaptainBannedClasses = byTeam;
-    const enabledModifierNames = new Set(
-      (game.settings.modifiers ?? []).map((m) => m.category)
-    );
-    const protectedByModifier: Partial<Record<AnniClass, string>> = {};
-    if (enabledModifierNames.has("Swapper")) {
-      protectedByModifier[AnniClass.SWAPPER] = "Swapper";
-    }
-    if (enabledModifierNames.has("TP Enabled - Skying Banned")) {
-      protectedByModifier[AnniClass.TRANSPORTER] = "TP Enabled - Skying Banned";
-    }
-
-    const protectedReason = protectedByModifier[cls];
+    const protectedReason = modifierProtectedClass(game, cls);
     if (protectedReason) {
       return interaction.editReply({
         embeds: [
@@ -191,14 +275,7 @@ export default class ClassbanCommand implements Command {
     if (mode === "shared") {
       if (!sharedCaptainBans.includes(cls)) sharedCaptainBans.push(cls);
     } else if (mode === "opponentOnly") {
-      const forbidden: AnniClass[] = [
-        AnniClass.ENCHANTER,
-        AnniClass.DASHER,
-        AnniClass.FARMER,
-        AnniClass.MINER,
-        AnniClass.RIFTWALKER,
-        AnniClass.TRANSPORTER,
-      ];
+      const forbidden = opponentCoreClasses(game);
       if (forbidden.includes(cls)) {
         return interaction.editReply({
           embeds: [
@@ -228,11 +305,28 @@ export default class ClassbanCommand implements Command {
       .setDescription("The ban has been recorded!")
       .setFooter({ text: `${captainLabel}: ${interaction.user.tag}` })
       .setTimestamp();
-    const channel = interaction.channel as TextChannel;
-    await channel.send({ embeds: [banEmbed] });
-    await interaction.deleteReply();
+    const channel = target
+      ? team === Team.BLUE
+        ? Channels.blueTeamChat
+        : Channels.redTeamChat
+      : (interaction.channel as TextChannel);
+    let delivered = false;
+    try {
+      if (channel && (!target || channel.guild?.id === interaction.guildId)) {
+        await channel.send({
+          embeds: [banEmbed],
+          allowedMentions: { parse: [] },
+        });
+        delivered = true;
+      }
+    } catch {
+      console.warn(
+        "Class ban recorded, but its acknowledgement could not be posted."
+      );
+    }
 
     if (
+      token === game.getLifecycleToken() &&
       game.getTotalCaptainBans() === game.getClassBanLimit() &&
       !game.areClassBansAnnounced()
     ) {
@@ -305,8 +399,19 @@ export default class ClassbanCommand implements Command {
           embeds: [lockedEmbed],
         });
       }
-      game.markClassBansAnnounced();
+      if (token === game.getLifecycleToken()) game.markClassBansAnnounced();
     }
+    if (target || !delivered) {
+      const canReopen =
+        token === game.getLifecycleToken() &&
+        captainBanWindowOpen(game, interaction.user.id);
+      await interaction.editReply({
+        content: delivered
+          ? "Class ban recorded."
+          : "Class ban recorded, but the team-channel acknowledgement could not be delivered.",
+        components: canReopen ? [captainBanRow(game, interaction.user.id)] : [],
+      });
+    } else await interaction.deleteReply();
   }
 
   private async handleView(interaction: ChatInputCommandInteraction) {
@@ -444,7 +549,7 @@ export default class ClassbanCommand implements Command {
   }
 
   private async notifyHostDelayedBans(
-    interaction: ChatInputCommandInteraction,
+    interaction: BanInteraction,
     bans: string[],
     phase: number
   ): Promise<boolean> {

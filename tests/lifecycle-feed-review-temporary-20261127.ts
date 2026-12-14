@@ -1,5 +1,12 @@
 import { strict as assert } from "node:assert";
-import { APIEmbed, EmbedBuilder } from "discord.js";
+import {
+  ActionRowBuilder,
+  APIEmbed,
+  ButtonBuilder,
+  ButtonStyle,
+  EmbedBuilder,
+  StringSelectMenuBuilder,
+} from "discord.js";
 import { gameFeed } from "../src/logic/gameFeed/GameFeed";
 import { CurrentGameManager } from "../src/logic/CurrentGameManager";
 import { GuildMembership } from "../src/logic/GuildMembership";
@@ -147,6 +154,138 @@ test("unchanged feed repairs externally changed embeds without editing Discord m
     assert.equal(sends, 1, "No duplicate message");
   } finally {
     gameFeed.stopFeed(channel);
+    t.restore();
+  }
+});
+
+test("interactive feed edits component-only changes, ignores Discord metadata and clears owned controls", async () => {
+  const t = timers();
+  let disabled = false;
+  let selected = false;
+  let label = "Open";
+  let show = true;
+  let edits = 0;
+  let published: ReturnType<typeof render>;
+  const render = () => ({
+    embeds: [new EmbedBuilder().setTitle("Roster")],
+    components: show
+      ? [
+          new ActionRowBuilder<ButtonBuilder>()
+            .addComponents(
+              new ButtonBuilder()
+                .setCustomId("ux:fw:manage:original-game")
+                .setLabel(label)
+                .setDisabled(disabled)
+                .setStyle(ButtonStyle.Secondary)
+            )
+            .toJSON(),
+          new ActionRowBuilder<StringSelectMenuBuilder>()
+            .addComponents(
+              new StringSelectMenuBuilder().setCustomId("choice").addOptions({
+                label: "Choice",
+                value: "choice",
+                default: selected,
+              })
+            )
+            .toJSON(),
+        ]
+      : [],
+  });
+  const channel: any = {
+    id: "interactive-feed",
+    send: async (payload: ReturnType<typeof render>) => {
+      published = payload;
+      return { id: "owned" };
+    },
+    messages: {
+      fetch: async () => ({
+        embeds: published.embeds,
+        components: published.components.map((row) => ({
+          toJSON: () => ({
+            ...row,
+            id: 1,
+            components: row.components.map((component) => ({
+              ...component,
+              id: 2,
+              disabled: component.disabled ?? false,
+            })),
+          }),
+        })),
+      }),
+      edit: async (id: string, payload: ReturnType<typeof render>) => {
+        assert.equal(id, "owned");
+        edits++;
+        published = payload;
+      },
+    },
+  };
+  try {
+    gameFeed.addFeedMessage(channel, "interactive", async () => render());
+    await gameFeed.startFeed(channel);
+    await t.tick();
+    assert.equal(edits, 0);
+    disabled = true;
+    await t.tick();
+    assert.equal(edits, 1);
+    selected = true;
+    await t.tick();
+    assert.equal(edits, 2);
+    label = "Review";
+    await t.tick();
+    assert.equal(edits, 3);
+    await t.tick();
+    assert.equal(edits, 3);
+    show = false;
+    await t.tick();
+    assert.equal(edits, 4);
+    assert.deepEqual(published!.components, []);
+    await t.tick();
+    assert.equal(edits, 4);
+  } finally {
+    gameFeed.stopFeed(channel);
+    t.restore();
+  }
+});
+
+test("normal roster feeds cannot publish controls for a later game", async () => {
+  const t = timers();
+  const game = CurrentGameManager.getCurrentGame();
+  game.reset();
+  game.announced = true;
+  const token = game.getLifecycleToken();
+  let sends = 0;
+  let edits = 0;
+  const channel: any = {
+    id: "old-normal-feed",
+    send: async (payload: {
+      components: { components: { custom_id: string }[] }[];
+    }) => {
+      sends++;
+      assert.ok(payload.components[0].components[0].custom_id.endsWith(token));
+      return { id: "old" };
+    },
+    messages: {
+      edit: async () => {
+        edits++;
+      },
+      fetch: async () => {
+        throw new Error("Stale feed must not fetch");
+      },
+    },
+  };
+  try {
+    await addRegisteredPlayersFeed(channel);
+    await addTeamsGameFeed(channel);
+    await gameFeed.startFeed(channel);
+    assert.equal(sends, 2);
+    game.reset();
+    game.announced = true;
+    await t.tick();
+    assert.equal(sends, 2);
+    assert.equal(edits, 0);
+  } finally {
+    gameFeed.stopFeed(channel);
+    game.reset();
     t.restore();
   }
 });

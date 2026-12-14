@@ -223,6 +223,83 @@ test("Start snake draft, cancel mid run, then switch to draft", () =>
     }
   }));
 
+test("Normal team method menu uses the existing preview and rejects duplicate and stale submissions", async () => {
+  const { teamGenerationRow } = await import(
+    "../../src/commands/NormalTeamGeneration"
+  );
+  const ids = [1, 2, 3, 4].map((n) => snowflake(80 + n));
+  const { guild, organiser } = setupGuildWithMembers(ids, "ORG");
+  const oldPicking = Channels.teamPicking;
+  const oldFeed = Channels.gameFeed;
+  const oldClean = DiscordUtil.cleanUpAllChannelMessages;
+  const game = CurrentGameManager.getCurrentGame();
+  try {
+    stubTeamPickingChannel();
+    (Channels.teamPicking as any).guild = guild;
+    Channels.gameFeed = { guild } as any;
+    DiscordUtil.cleanUpAllChannelMessages = async () => {};
+    game.reset();
+    game.announced = true;
+    game.teams.UNDECIDED = ids.map((id) => makePlayer(id, id, 1000));
+    const cmd = new TeamCommand();
+    const owner = {
+      userId: organiser.id,
+      guildId: guild.id,
+      channelId: "feed",
+    };
+    const makeId = () =>
+      teamGenerationRow(game, owner).components[0].toJSON().custom_id;
+    const replies: unknown[] = [];
+    const select = (id: string, userId = organiser.id) =>
+      ({
+        guild,
+        guildId: guild.id,
+        channelId: "feed",
+        customId: id,
+        user: { id: userId },
+        values: ["random"],
+        deferReply: async () => {},
+        reply: async (value: unknown) => {
+          replies.push(value);
+        },
+        editReply: async () => ({
+          edit: async () => {},
+          delete: async () => {},
+          embeds: [],
+        }),
+      }) as any;
+    const id = makeId();
+    await cmd.handleSelectMenu(select(id, "OTHER"));
+    assert(
+      !cmd.isTeamPickingSessionActive(),
+      "Other owner cannot initiate preview"
+    );
+    await cmd.handleSelectMenu(select(id));
+    assert(cmd.isTeamPickingSessionActive(), "Select opens normal preview");
+    const original = cmd.teamPickingSession;
+    await cmd.handleSelectMenu(select(id));
+    assert(
+      cmd.teamPickingSession === original,
+      "Duplicate selection preserves preview"
+    );
+    const stale = makeId();
+    await cmd.resetTeamPickingSession();
+    game.reset();
+    game.announced = true;
+    await cmd.handleSelectMenu(select(stale));
+    assert(
+      !cmd.isTeamPickingSessionActive(),
+      "Old selector cannot start new match"
+    );
+    assert(replies.length === 3, "Invalid requests acknowledged");
+  } finally {
+    game.reset();
+    Channels.teamPicking = oldPicking;
+    Channels.gameFeed = oldFeed;
+    DiscordUtil.cleanUpAllChannelMessages = oldClean;
+  }
+});
+
 // Happy path: random -> accept -> generate balance after cancel
 
 // Edge case: cancel random preview then generate elo should reassign roles cleanly

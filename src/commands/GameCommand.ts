@@ -810,7 +810,8 @@ export default class GameCommand implements Command {
     guild: Guild,
     client: Client,
     game: GameInstance,
-    buttonId?: string
+    buttonId?: string,
+    buttonActorId?: string
   ): Promise<
     | "acquired"
     | "inProgress"
@@ -818,6 +819,13 @@ export default class GameCommand implements Command {
     | ReturnType<typeof createSmallTeamStartPrompt>
   > {
     const attemptStart = async () => {
+      if (buttonActorId) {
+        const member = await fetchGuildMember(guild, buttonActorId);
+        if (!PermissionsUtil.hasRole(member ?? undefined, "organiserRole"))
+          throw new Error(
+            "Game start blocked: Only an organiser can start the game."
+          );
+      }
       const normalId = `${GAME_START_BUTTON_ID}:${game.getLifecycleToken()}`;
       if (
         buttonId &&
@@ -1087,6 +1095,8 @@ export default class GameCommand implements Command {
     const member = interaction.guild?.members.cache.get(interaction.user.id);
     if (
       !interaction.guild ||
+      (Channels.gameFeed?.guild &&
+        interaction.guild.id !== Channels.gameFeed.guild.id) ||
       !PermissionsUtil.hasRole(member, "organiserRole")
     ) {
       await interaction.reply({
@@ -1097,6 +1107,7 @@ export default class GameCommand implements Command {
     }
 
     const gameInstance = GameInstance.getInstance();
+    const token = gameInstance.getLifecycleToken();
     await interaction.update({
       content: "Starting game…",
       components: [],
@@ -1106,7 +1117,8 @@ export default class GameCommand implements Command {
         interaction.guild,
         interaction.client,
         gameInstance,
-        interaction.customId
+        interaction.customId,
+        interaction.user.id
       );
       await interaction.editReply(
         typeof attempt !== "string"
@@ -1121,6 +1133,13 @@ export default class GameCommand implements Command {
       );
     } catch (error) {
       console.error("Error starting the game:", error);
+      if (gameInstance.getLifecycleToken() !== token) {
+        await interaction.editReply({
+          content: "That game is no longer active. Open the current game feed.",
+          components: [],
+        });
+        return;
+      }
       await interaction.editReply(
         createGameStartPrompt(
           error instanceof Error &&

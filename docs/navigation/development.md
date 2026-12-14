@@ -63,6 +63,8 @@ For exact inclusion without bundling, from root:
 node -e "const s=require('./tests/test-scopes'); console.log(s.selectSource(require('fs').readFileSync('tests/run.ts','utf8'),'commands').modules.join('\n'))"
 ```
 
+For Discord workflows, use the [interaction design guide](../discord-interaction-design.md) to exercise complete journeys, stale and foreign actions, reopen paths, and partial outcomes in addition to payload limits. Help regressions are in the commands scope; spectating and the direct website link require the full offline suite.
+
 New tests use `test` from `tests/framework/test.ts`, `assert/assertEqual` from `assert.ts`. Prefer existing relevant `tests/cases/` feature file or `tests/critical/` invariant regression. Register a new module with a standalone side-effect import in `tests/run.ts` after both guards; ensure basename matches intended selectors (coordinate registry changes with owner). Mere file presence is not registration. `runAll` runs serially except explicitly independent `isolatedProcessGroup` lanes; real 5s watchdog stops scheduling on timeout. Assertions/guard failures remain recorded even when caught.
 
 ## Test recipes and fixtures

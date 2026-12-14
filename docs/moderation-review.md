@@ -1,8 +1,12 @@
 # Organiser moderation lookup
 
-Use `/modcheck player:<current IGN, Discord mention or ID>` in the server to review a player's moderation and Minecraft identity information in one place. Only members with the configured organiser role may run it. The bot checks that role before accessing records, and denials are private, but successful reviews are **visible to everyone who can read the invoking channel**. Run this command in an appropriate staff channel because the report contains moderation history and account links. The command does not change any data.
+Use `/modcheck player:<current IGN, Discord mention or ID>` in the server to review a player's moderation and Minecraft identity information in one place. Only members with the configured organiser role may run it. The bot checks that role before accessing records and again before displaying the results. Reviews and denials are private. You can also right-click a Discord member and choose Apps → Review player. The review itself does not change any data.
 
 The embed includes recorded punishment reasons, dates, strike totals, and current active expiry; the player's Discord ID and current IGN; distinct names seen in player records, game participation, and event signups; and the number of distinct valid Minecraft UUIDs observed in the current link plus historical signups **for that server**.
+
+## Managing punishments
+
+Choose **Manage punishments** from the private review to inspect the current expiry and select an individual history entry. Adding a punishment opens a reason/duration form (for example, `2h` or `7d`). Ending an active punishment retains history; expunging removes the selected entry and follows the existing latest-entry expiry rules. Review the exact target and action before pressing **Confirm change**. Controls expire after ten minutes, can only be used by their original organiser, and reject changed records or permissions. Reopen the review after a mutation. The existing slash commands remain available.
 
 ## Combined Minecraft name history
 

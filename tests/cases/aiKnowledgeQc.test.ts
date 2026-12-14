@@ -511,7 +511,7 @@ test("Registered commands are categorized in a separate coverage manifest", () =
   const content = read("docs/ai/command-coverage.md");
   const entries = [
     ...content.matchAll(
-      /^\|\s+`([a-z][a-z0-9-]*)`\s+\|\s+(full|brief|restricted|excluded)\s+\|/gm
+      /^\|\s+`([^`]+)`\s+\|\s+(full|brief|restricted|excluded)\s+\|/gm
     ),
   ];
   const covered = entries.map((entry) => entry[1]);

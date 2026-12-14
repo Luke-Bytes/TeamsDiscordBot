@@ -63,6 +63,18 @@ Inspect `package.json` and the runner's supported scopes before using an interfa
 - Use natural, consistent terminology, clear hierarchy and meaningful colours; omit irrelevant or empty fields. Keep internal IDs, raw states, audit details and ISO timestamps out of routine responses; use explicit authorised diagnostic views when needed.
 - Preserve mention safety, privacy, Discord limits, pagination, recovery markers and truthful partial-failure reporting. Test representative rendered payloads and state-dependent output with the feature. Poor presentation is incomplete implementation, not optional polish.
 
+## Mandatory Discord interaction design
+
+Read [Discord interaction design](docs/discord-interaction-design.md) before implementing a user workflow. Consider all of the following:
+
+- Is the feature discoverable, can an unfamiliar user complete the ordinary workflow, and does each message expose its natural next action?
+- Does the bot already know the requested information? Would a selector prevent ambiguity or a modal improve editing?
+- Can existing interaction infrastructure and authoritative feature operations be reused? Do experienced users retain efficient slash shortcuts?
+- Can users recover after expiry or interruption? Are partial failures reported accurately?
+- Are permissions, ownership and current state revalidated? Is the journey polished on desktop and mobile?
+
+These are design checks, not a requirement to add controls everywhere. Reuse existing operations and validate complete workflows proportionately, including stale controls, privacy, permissions and failure paths.
+
 ## Development guidance
 
 - Prefer existing helpers in `src/util/`: `DiscordUtil` for responses/roles/voice, `Channels` for configured channels, `PrismaUtils` and identity services for player lookups, `Utils` for formatting/escaping. Use `Logger` for actionable, secret-free diagnostics.

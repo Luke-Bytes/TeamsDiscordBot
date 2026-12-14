@@ -11,6 +11,7 @@ import { Scheduler } from "../util/SchedulerUtil";
 import CaptainPlanDMManager from "./CaptainPlanDMManager";
 import { GameRecoveryCoordinator } from "./ActiveGameRecovery";
 import { normalPickingCleanupChannels } from "./EventPickingOwnership";
+import { captainBanRow } from "../commands/CaptainClassBanControls";
 
 export class CurrentGameManager {
   private static currentGame?: GameInstance;
@@ -269,6 +270,7 @@ export class CurrentGameManager {
         team === Team.RED ? "redTeamChat" : "blueTeamChat",
         {
           content: prompt,
+          components: [captainBanRow(game, id)],
           allowedMentions: { parse: [], users: [id] },
         }
       );
@@ -294,10 +296,20 @@ export class CurrentGameManager {
     ownerToken?: string
   ): Promise<void> {
     const game = this.getCurrentGame();
+    const token = ownerToken ?? game.getLifecycleToken();
+    const operation = () => this.enforceClassBanDeadlineUnlocked(token);
+    if (TeamCommand.instance)
+      await TeamCommand.instance.runRosterOperation(operation);
+    else await operation();
+  }
+
+  private static async enforceClassBanDeadlineUnlocked(
+    ownerToken: string
+  ): Promise<void> {
+    const game = this.getCurrentGame();
     if (
-      ownerToken &&
-      (game.getLifecycleToken() !== ownerToken ||
-        GameRecoveryCoordinator.isFrozen())
+      game.getLifecycleToken() !== ownerToken ||
+      GameRecoveryCoordinator.isFrozen()
     )
       return;
     const redCaptain = game.getCaptainOfTeam("RED");
@@ -313,6 +325,7 @@ export class CurrentGameManager {
         "The class ban window has **closed**. You can no longer ban a class."
       );
     }
+    if (game.getLifecycleToken() !== ownerToken) return;
     if (
       blueCaptain &&
       game.getCaptainBanCount(blueCaptain.discordSnowflake) < perCapLimit
@@ -324,6 +337,7 @@ export class CurrentGameManager {
       );
     }
 
+    if (game.getLifecycleToken() !== ownerToken) return;
     if (game.getClassBanLimit() > 0 && !game.areClassBansAnnounced()) {
       const byTeam = game.settings.nonSharedCaptainBannedClasses ?? {
         [Team.RED]: [],
@@ -383,9 +397,8 @@ export class CurrentGameManager {
       await DiscordUtil.sendMessage("redTeamChat", { embeds: [lockedEmbed] });
       await DiscordUtil.sendMessage("blueTeamChat", { embeds: [lockedEmbed] });
       if (
-        !ownerToken ||
-        (game.getLifecycleToken() === ownerToken &&
-          !GameRecoveryCoordinator.isFrozen())
+        game.getLifecycleToken() === ownerToken &&
+        !GameRecoveryCoordinator.isFrozen()
       ) {
         game.markClassBansAnnounced();
       }

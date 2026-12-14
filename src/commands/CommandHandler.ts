@@ -61,6 +61,8 @@ import WebsiteCommand from "../commands/WebsiteCommand";
 import WikiCommand from "../commands/WikiCommand";
 import ProfileCommand from "../commands/ProfileCommand";
 import ProfileEditCommand from "../commands/ProfileEditCommand";
+import { PlayerNavigation } from "./PlayerNavigation";
+import { PlayerContextCommand } from "./PlayerContextCommands";
 import TitlesCommand from "../commands/TitlesCommand";
 import TitleCommand from "../commands/TitleCommand";
 import ScriptsCommand from "../commands/ScriptsCommand";
@@ -148,13 +150,33 @@ export class CommandHandler {
   spectateCommand = new SpectateCommand();
   websiteCommand = new WebsiteCommand();
   wikiCommand = new WikiCommand();
-  profileCommand = new ProfileCommand();
   profileEditCommand = new ProfileEditCommand();
   titlesCommand = new TitlesCommand();
+  wrappedCommand = new WrappedCommand();
+  profileCommand = new ProfileCommand(
+    new PlayerNavigation(
+      this.statsCommand,
+      this.historyCommand,
+      this.leaderboardsCommand,
+      this.profileEditCommand,
+      this.titlesCommand,
+      this.wrappedCommand,
+      this.seasonCommand
+    )
+  );
+  profileContextCommand = new PlayerContextCommand(
+    "View player profile",
+    "View a linked player profile",
+    (interaction, target) => this.profileCommand.open(interaction, target)
+  );
+  reviewContextCommand = new PlayerContextCommand(
+    "Review player",
+    "Privately review a linked player",
+    (interaction, target) => this.modCheckCommand.open(interaction, target)
+  );
   titleCommand = new TitleCommand();
   scriptsCommand = new ScriptsCommand();
   seasonRecapCommand = new SeasonRecapCommand();
-  wrappedCommand = new WrappedCommand();
   vcCommand = new VcCommand();
   tierListCommand = new TierListCommand();
 
@@ -214,6 +236,8 @@ export class CommandHandler {
       this.wikiCommand,
       this.profileCommand,
       this.profileEditCommand,
+      this.profileContextCommand,
+      this.reviewContextCommand,
       this.titlesCommand,
       this.titleCommand,
       this.scriptsCommand,
@@ -334,7 +358,10 @@ export class CommandHandler {
           }
           // Include supplied values (and nested subcommand paths), but never
           // resolved Discord objects, recognisable credentials or raw multiline text.
-          if (chatInteraction.commandName !== "ask")
+          if (
+            chatInteraction.commandName !== "ask" &&
+            chatInteraction.commandName !== "modcheck"
+          )
             console.log(
               commandAuditLog(
                 chatInteraction.user.tag,
@@ -366,11 +393,12 @@ export class CommandHandler {
             });
             return;
           }
-          console.log(
-            commandAuditLog(interaction.user.tag, interaction.commandName, [
-              { name: "targetId", value: interaction.targetId },
-            ])
-          );
+          if (interaction.commandName !== "Review player")
+            console.log(
+              commandAuditLog(interaction.user.tag, interaction.commandName, [
+                { name: "targetId", value: interaction.targetId },
+              ])
+            );
           await command.execute(interaction);
         }
       } else if (interaction.isAutocomplete()) {

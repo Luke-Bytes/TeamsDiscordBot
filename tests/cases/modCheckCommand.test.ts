@@ -12,7 +12,11 @@ import { MinecraftNameHistoryAPI } from "../../src/api/MinecraftNameHistoryAPI";
 import { inspectAccountConsistency } from "../../src/logic/ModerationIssues";
 import { test } from "../framework/test";
 import { assert } from "../framework/assert";
-import { createChatInputInteraction } from "../framework/mocks";
+import {
+  createChatInputInteraction,
+  createControlInteraction,
+} from "../framework/mocks";
+import { ModerationPunishmentPanel } from "../../src/commands/ModerationPunishmentPanel";
 
 const firstUUID = "a".repeat(32);
 const secondUUID = "b".repeat(32);
@@ -28,7 +32,7 @@ const player = {
 
 function interaction(organiser: boolean) {
   const member = { roles: { cache: { has: () => organiser } } };
-  return createChatInputInteraction("organiser", {
+  const request = createChatInputInteraction("organiser", {
     strings: { player: "New_Name" },
     guild: {
       id: "guild-1",
@@ -38,6 +42,10 @@ function interaction(organiser: boolean) {
       },
     } as any,
   });
+  Object.assign(request, {
+    fetchReply: async () => ({ id: "review-message" }),
+  });
+  return request;
 }
 
 function field(embed: any, name: string): string {
@@ -45,6 +53,115 @@ function field(embed: any, name: string): string {
     embed.data.fields?.find((entry: any) => entry.name === name)?.value ?? ""
   );
 }
+
+test("private punishment confirmation is target-bound, single-use and checks organiser role again", async () => {
+  const originalPlayer = prismaClient.player.findUnique;
+  const originalPunishment = (prismaClient as any).playerPunishment;
+  let allowed = true;
+  let writes = 0;
+  let record: any = null;
+  const guild = {
+    id: "guild",
+    members: {
+      fetch: async () => ({ roles: { cache: { has: () => allowed } } }),
+    },
+  } as any;
+  const opts = { guild, channelId: "staff" };
+  try {
+    (prismaClient.player as any).findUnique = async ({ where }: any) =>
+      where.id === player.id &&
+      where.discordSnowflake === player.discordSnowflake
+        ? player
+        : null;
+    (prismaClient as any).playerPunishment = {
+      findMany: async () => (record ? [record] : []),
+      findFirst: async () => record,
+      create: async ({ data }: any) => {
+        writes++;
+        record = { id: "ban", ...data };
+        return record;
+      },
+    };
+    const panel = new ModerationPunishmentPanel();
+    const buildConfirmation = async () => {
+      const entry = panel.entry(
+        { user: { id: "organiser" }, guildId: "guild", channelId: "staff" },
+        player as any,
+        "review"
+      );
+      const open = createControlInteraction(
+        "button",
+        (entry.toJSON().components[0] as { custom_id: string }).custom_id,
+        "organiser",
+        opts
+      );
+      open.message.id = "review";
+      open.fetchReply = async () => ({ id: "menu" });
+      await panel.handleButton(open);
+      const menu = open.replies.find(
+        (r: any) => r.type === "editReply"
+      ).payload;
+      const add = createControlInteraction(
+        "button",
+        menu.components[0].toJSON().components[0].custom_id,
+        "organiser",
+        opts
+      );
+      add.message.id = "menu";
+      await panel.handleButton(add);
+      const modalId = add.replies
+        .find((r: any) => r.type === "modal")
+        .payload.toJSON().custom_id;
+      const submit = createControlInteraction("modal", modalId, "organiser", {
+        ...opts,
+        fields: { reason: "attendance", duration: "7d" },
+      });
+      submit.message.id = "menu";
+      submit.fetchReply = async () => ({ id: "confirmation" });
+      await panel.handleModal(submit);
+      const preview = submit.replies.find(
+        (r: any) => r.type === "editReply"
+      ).payload;
+      assert(
+        preview.embeds[0]
+          .toJSON()
+          .description.includes(player.discordSnowflake),
+        "Exact target is shown"
+      );
+      assert(writes === 0, "Preview does not write");
+      return preview.components[0].toJSON().components[0].custom_id;
+    };
+    const confirm = (id: string, user = "organiser") => {
+      const click = createControlInteraction("button", id, user, opts);
+      click.message.id = "confirmation";
+      return click;
+    };
+    const denied = await buildConfirmation();
+    allowed = false;
+    await panel.handleButton(confirm(denied));
+    assert(writes === 0, "Lost role prevents mutation");
+    allowed = true;
+    const id = await buildConfirmation();
+    const foreign = confirm(id, "other");
+    await panel.handleButton(foreign);
+    assert(
+      writes === 0 &&
+        foreign.replies[0].payload.flags === MessageFlags.Ephemeral,
+      "Foreign confirmation denied"
+    );
+    await Promise.all([
+      panel.handleButton(confirm(id)),
+      panel.handleButton(confirm(id)),
+    ]);
+    assert(
+      writes === 1 && record.playerId === player.id,
+      "Exactly one write for selected player"
+    );
+  } finally {
+    (prismaClient.player as any).findUnique = originalPlayer;
+    (prismaClient as any).playerPunishment = originalPunishment;
+  }
+});
 
 test("/modcheck refuses non-organisers before reading the player", async () => {
   const command = new ModCheckCommand();
@@ -69,7 +186,7 @@ test("/modcheck refuses non-organisers before reading the player", async () => {
   }
 });
 
-test("/modcheck shows punishment history, UUID evidence and IGN verification publicly", async () => {
+test("/modcheck shows punishment history, UUID evidence and IGN verification privately", async () => {
   const command = new ModCheckCommand();
   const originalFind = PrismaUtils.findPlayer;
   const originalPunishments = prismaClient.playerPunishment.findMany;
@@ -179,8 +296,8 @@ test("/modcheck shows punishment history, UUID evidence and IGN verification pub
     await command.execute(request);
     assert(request.deferred, "Should defer a result");
     assert(
-      !deferOptions?.flags && !deferOptions?.ephemeral,
-      "Successful result must be public"
+      deferOptions?.flags === MessageFlags.Ephemeral,
+      "Successful result must be private"
     );
     const result = request.replies.find((r: any) => r.type === "editReply");
     const embed = result?.payload?.embeds?.[0];

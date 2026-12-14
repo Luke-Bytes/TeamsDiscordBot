@@ -33,6 +33,10 @@ or
 - Manage standalone event forms, participant roles, and FIFO reserve sign-ups
 - Ask Navi with `/ask` or by explicitly mentioning `@Navi` in eligible server text channels (see [Navi mention setup](docs/ai/mentions.md))
 
+## Start using the bot
+
+Use `/help` to choose a task, or select the players scope for a command reference. For an announced Friendly War, register and open Game Status & Actions from `/registered` or the current game feed. Standalone events use `/sign up`; organisers start at `/event manage`. Use `/profile` for player information and `/vc manage` for your own temporary room. The bot still supports direct slash shortcuts and existing role/channel requirements.
+
 ## Season management
 
 Seasons are stored entirely in MongoDB; `config.json` has no season selector.
@@ -53,6 +57,7 @@ organiser sets a one-time override.
 ## Documentation
 
 - [Command and setup wiki](WIKI.md)
+- [Discord interaction design](docs/discord-interaction-design.md): mandatory workflow and component design guidance.
 - [Operations guide](docs/operations.md): organiser diagnostics, lifecycle logs, confirmations, and game-feed behaviour.
 - [Emergency live-game repairs](docs/fix-game.md): developer-operated `/fix-game` commands and safety limits.
 - [Standalone events](docs/events.md): event setup, forms, reserves, participant roles, and deployment.

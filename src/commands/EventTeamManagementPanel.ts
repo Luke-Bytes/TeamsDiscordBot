@@ -604,7 +604,7 @@ export class EventTeamManagementPanel {
               kind: "voice",
               event,
               direction: value === "voice-start" ? "start" : "end",
-              text: `Move confirmed assigned players for **${eventDisplay(event.title)}** ${value === "voice-start" ? "from their current voice channels to their own team voice channels" : "from their own team voice channels back to picking voice"}?`,
+              text: `Move confirmed assigned players for **${eventDisplay(event.title)}** ${value === "voice-start" ? "from their current voice channels to their own team voice channels" : "from their own team or combined-side voice channels back to picking voice"}?`,
             });
           else if (value === "confirm-teams") {
             const draft = await eventDraftService.getDraft(

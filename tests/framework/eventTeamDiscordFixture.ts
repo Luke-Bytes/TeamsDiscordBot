@@ -152,6 +152,7 @@ export function createEventDiscordFixture(guildId = "team-guild") {
       guild,
       name,
       topic: "custom topic",
+      members: new Collection<string, unknown>(),
       permissionOverwrites: { cache: convert(overwrites) },
       permissionsFor: () => permissions,
       edit: async (options: any) => {

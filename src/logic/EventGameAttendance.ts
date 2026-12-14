@@ -14,6 +14,7 @@ import { presentationText } from "../util/DiscordPresentation";
 import { EventRequestError } from "./EventRequestError";
 import { currentRosterEligibility, liveRoster } from "./EventGameRoster";
 import {
+  guestRoster,
   rosterAvailability,
   rosterLocked,
   verifiedRosterTeam,
@@ -106,10 +107,8 @@ export async function attendanceResources(guild: Guild, db = prismaClient) {
       throw unavailable();
     return channel;
   }
-  function sideRoom(game: EventGame, teamId: string, kind: "text" | "voice") {
-    const side = game.sides.find((s) =>
-      s.teams.some((t) => t.teamId === teamId)
-    );
+  function sideRoomFor(game: EventGame, sideId: string, kind: "text" | "voice") {
+    const side = game.sides.find((s) => s.id === sideId);
     const room =
       side && gameRooms(game).find((r) => r.key === side.id + ":" + kind);
     if (!room) return null;
@@ -124,12 +123,17 @@ export async function attendanceResources(guild: Guild, db = prismaClient) {
       owned.has(channel.id) ||
       room.kind !== kind ||
       roles.size !== expected.length ||
-      !expected.every((id) => roles.has(id))
+      !expected.every((id) => roles.has(id)) ||
+      JSON.stringify(room.memberIds ?? []) !== JSON.stringify(guestRoster(game, sideId).map((p) => p.discordUserId).sort())
     )
       throw unavailable();
     return channel;
   }
-  return { teams, teamFor, permanent, sideRoom };
+  function sideRoom(game: EventGame, teamId: string, kind: "text" | "voice") {
+    const side = game.sides.find((s) => s.teams.some((t) => t.teamId === teamId));
+    return side ? sideRoomFor(game, side.id, kind) : null;
+  }
+  return { teams, teamFor, permanent, sideRoom, sideRoomFor };
 }
 
 type LiveRosterRow = Awaited<ReturnType<typeof liveRoster>>[number];
@@ -139,29 +143,38 @@ export async function teamAttendance(
   game: EventGame,
   teamId: string,
   resources: Awaited<ReturnType<typeof attendanceResources>>,
-  live?: LiveRosterRow
+  live?: LiveRosterRow,
+  sideId?: string
 ) {
   if (!rosterLocked(game))
     throw new EventRequestError("Lock the roster with /event-game lock first.");
-  if (game.sides.length && !game.teamIds.includes(teamId))
+  const guest = !game.teamIds.includes(teamId) && !!sideId && guestRoster(game, sideId).some((p) => p.teamId === teamId);
+  if (game.sides.length && !game.teamIds.includes(teamId) && !guest)
     throw new EventRequestError("This team is not selected to play.");
   if (!verifiedRosterTeam(game, teamId))
     throw new EventRequestError("This team's locked roster is incomplete.");
   const team = resources.teamFor(game, teamId);
   const text = resources.permanent(team, "text");
-  const voice =
-    resources.sideRoom(game, teamId, "voice") ??
-    resources.permanent(team, "voice");
+  const voice = sideId
+    ? resources.sideRoomFor(game, sideId, "voice")
+    : resources.sideRoom(game, teamId, "voice") ??
+      resources.permanent(team, "voice");
   if (
     text.type !== ChannelType.GuildText ||
-    voice.type !== ChannelType.GuildVoice ||
+    voice?.type !== ChannelType.GuildVoice ||
     !guild.available ||
     !guild.client.isReady() ||
     !guild.client.options.intents.has(GatewayIntentBits.GuildVoiceStates)
   )
     throw unavailable();
-  const row = live ?? (await liveRoster(guild, game, [teamId]))[0];
-  if (!row || row.teamId !== teamId) throw unavailable();
+  const fullRow = live ?? (await liveRoster(guild, game, [teamId]))[0];
+  if (!fullRow || fullRow.teamId !== teamId) throw unavailable();
+  const row = sideId ? {
+    ...fullRow,
+    expected: fullRow.expected.filter((p) => p.sideId === sideId),
+    inconsistent: fullRow.inconsistent.filter((p) => p.sideId === sideId),
+    withdrawn: fullRow.withdrawn.filter((p) => p.sideId === sideId),
+  } : fullRow;
   const valid = row.expected.filter((p) => !row.inconsistent.includes(p));
   const absent = valid.filter(
     (p) => guild.voiceStates.cache.get(p.discordUserId)?.channelId !== voice.id
@@ -185,7 +198,7 @@ export async function teamAttendance(
     const member = members.get(p.discordUserId);
     return (
       member?.status !== "fulfilled" ||
-      !member.value?.roles.cache.has(team.discordRoleId!)
+      (guest ? !member.value || !voice.permissionsFor(member.value)?.has(P.Connect | P.ViewChannel) : !member.value?.roles.cache.has(team.discordRoleId!))
     );
   });
   const missing = valid.filter(
@@ -230,7 +243,7 @@ export function resolveAttendanceContext(
       (r) => r.kind === "text" && r.channelId === channelId
     );
     return [
-      ...teams.map((team) => ({ game, ids: [team.id], temporary: false })),
+      ...teams.map((team) => ({ game, ids: [team.id], temporary: false, sideId: undefined as string | undefined })),
       ...rooms.flatMap((room) =>
         game.sides
           .filter((s) => room.key === s.id + ":text")
@@ -238,6 +251,7 @@ export function resolveAttendanceContext(
             game,
             ids: s.teams.map((t) => t.teamId),
             temporary: true,
+            sideId: s.id,
           }))
       ),
     ];
@@ -323,7 +337,7 @@ export async function eventMissing(
       where: { event, discordTextChannelId: interaction.channelId },
     }),
   ]);
-  const { game, ids, temporary } = resolveAttendanceContext(
+  const { game, ids, temporary, sideId } = resolveAttendanceContext(
     games,
     channelTeams,
     interaction.channelId
@@ -332,11 +346,16 @@ export async function eventMissing(
     interaction.member as GuildMember,
     "organiserRole"
   );
+  const guests = sideId ? guestRoster(game, sideId) : [];
+  const ownPick = guests.find((p) => p.discordUserId === interaction.user.id);
   if (!organiser) {
     const member = await db.eventTeamMembership.findFirst({
       where: {
         eventId: game.eventId,
-        teamId: { in: ids },
+        OR: [
+          { teamId: { in: ids } },
+          ...(ownPick ? [{ teamId: ownPick.teamId, signupId: ownPick.signupId }] : []),
+        ],
         signup: { discordUserId: interaction.user.id, status: "CONFIRMED" },
       },
     });
@@ -360,7 +379,7 @@ export async function eventMissing(
   const eligibility = await currentRosterEligibility(db, game);
   const attendance: Awaited<ReturnType<typeof teamAttendance>>[] = [];
   const warnings: string[] = [];
-  for (const id of ids) {
+  for (const id of [...new Set([...ids, ...guests.map((p) => p.teamId)])]) {
     const team = resources.teamFor(game, id);
     try {
       const eligible = eligibility.find((r) => r.teamId === id);
@@ -370,7 +389,8 @@ export async function eventMissing(
         game,
         id,
         resources,
-        rosterAvailability(game, id, eligible.eligible, null)
+        rosterAvailability(game, id, eligible.eligible, null),
+        sideId
       );
       attendance.push(a);
     } catch (error) {

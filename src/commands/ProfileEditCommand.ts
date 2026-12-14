@@ -55,6 +55,12 @@ type Session = {
   userId: string;
   latestIgn: string | null;
   discordName: string;
+  privateBinding?: {
+    guildId: string | null;
+    channelId: string | null;
+    messageId: string;
+    expiresAt: number;
+  };
 };
 
 type ProfileModel = {
@@ -91,10 +97,21 @@ export default class ProfileEditCommand implements Command {
   public async execute(
     interaction: ChatInputCommandInteraction
   ): Promise<void> {
+    await this.open(interaction);
+  }
+
+  public async open(
+    interaction: ChatInputCommandInteraction | ButtonInteraction
+  ): Promise<void> {
+    const privateView = interaction.isButton?.() === true;
+    const visibility = privateView
+      ? { flags: MessageFlags.Ephemeral as const }
+      : {};
     if (interaction.inGuild()) {
       if (!PermissionsUtil.isChannel(interaction, "botCommands")) {
         await interaction.reply({
           content: "Please use this in the bot commands channel.",
+          ...visibility,
         });
         return;
       }
@@ -104,10 +121,15 @@ export default class ProfileEditCommand implements Command {
     if (!player) {
       await interaction.reply({
         content: "No profile found yet — register first, then try again.",
+        ...visibility,
       });
       return;
     }
 
+    for (const [id, value] of this.sessions) {
+      if (value.privateBinding && value.privateBinding.expiresAt <= Date.now())
+        this.sessions.delete(id);
+    }
     if (this.sessions.has(interaction.user.id)) {
       await interaction.reply({
         content:
@@ -117,25 +139,83 @@ export default class ProfileEditCommand implements Command {
       return;
     }
 
-    this.sessions.set(interaction.user.id, {
+    if (
+      privateView &&
+      [...this.sessions.values()].filter((value) => value.privateBinding)
+        .length >= 512
+    ) {
+      await interaction.reply({
+        content: "Too many active editors. Please reopen /profile shortly.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    const session: Session = {
       playerId: player.id,
       userId: interaction.user.id,
       latestIgn: player.latestIGN ?? null,
       discordName: interaction.user.username,
-    });
+    };
+    this.sessions.set(interaction.user.id, session);
 
     const profile = await getProfileModel()?.findUnique({
       where: { playerId: player.id },
     });
     const view = this.buildMainView(player.latestIGN ?? null, profile);
-    await interaction.reply({ ...view });
+    try {
+      if (privateView) {
+        await interaction.deferReply(visibility);
+        session.privateBinding = {
+          guildId: interaction.guildId,
+          channelId: interaction.channelId,
+          messageId: (await interaction.fetchReply()).id,
+          expiresAt: Date.now() + 10 * 60_000,
+        };
+        await interaction.editReply({
+          ...view,
+          allowedMentions: { parse: [] },
+        });
+      } else await interaction.reply({ ...view });
+    } catch (error) {
+      if (this.sessions.get(interaction.user.id) === session)
+        this.sessions.delete(interaction.user.id);
+      throw error;
+    }
+  }
+
+  private async validSession(
+    session: Session,
+    interaction:
+      | ButtonInteraction
+      | StringSelectMenuInteraction
+      | import("discord.js").ModalSubmitInteraction
+  ): Promise<boolean> {
+    const binding = session.privateBinding;
+    if (
+      binding &&
+      (binding.expiresAt <= Date.now() ||
+        binding.guildId !== interaction.guildId ||
+        binding.channelId !== interaction.channelId ||
+        binding.messageId !== interaction.message?.id ||
+        (interaction.guildId &&
+          !PermissionsUtil.isChannel(
+            { channelId: interaction.channelId ?? undefined },
+            "botCommands"
+          )))
+    )
+      return false;
+    const player = await PrismaUtils.findPlayer(interaction.user.id);
+    return (
+      player?.id === session.playerId &&
+      player.discordSnowflake === interaction.user.id
+    );
   }
 
   public async handleButtonPress(
     interaction: ButtonInteraction
   ): Promise<void> {
     const session = this.sessions.get(interaction.user.id);
-    if (!session) {
+    if (!session || !(await this.validSession(session, interaction))) {
       await interaction.reply({
         content: "This profile session has expired. Run /profilecreate again.",
         flags: MessageFlags.Ephemeral,
@@ -203,7 +283,7 @@ export default class ProfileEditCommand implements Command {
     interaction: StringSelectMenuInteraction
   ): Promise<void> {
     const session = this.sessions.get(interaction.user.id);
-    if (!session) {
+    if (!session || !(await this.validSession(session, interaction))) {
       await interaction.reply({
         content: "This session expired — run /profilecreate to continue.",
         flags: MessageFlags.Ephemeral,
@@ -213,6 +293,23 @@ export default class ProfileEditCommand implements Command {
 
     const section = interaction.customId.split(":")[1] as SectionKey;
     const values = interaction.values;
+    if (section === "title") {
+      const profile = (await getProfileModel()?.findUnique({
+        where: { playerId: session.playerId },
+      })) as { unlockedTitles?: string[] } | null;
+      const unlocked = new Set(profile?.unlockedTitles ?? []);
+      if (
+        values.length !== 1 ||
+        !unlocked.has(values[0]) ||
+        !normalizeTitleIds(values).length
+      ) {
+        await interaction.reply({
+          content: "That title is not currently unlocked for your account.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+    }
     await this.saveSection(session.playerId, section, values);
     const profile = await getProfileModel()?.findUnique({
       where: { playerId: session.playerId },
@@ -225,9 +322,10 @@ export default class ProfileEditCommand implements Command {
     interaction: import("discord.js").ModalSubmitInteraction
   ): Promise<void> {
     const session = this.sessions.get(interaction.user.id);
-    if (!session) {
+    if (!session || !(await this.validSession(session, interaction))) {
       await interaction.reply({
         content: "This session expired — run /profilecreate to continue.",
+        flags: MessageFlags.Ephemeral,
       });
       return;
     }
@@ -238,6 +336,7 @@ export default class ProfileEditCommand implements Command {
     if (!value) {
       await interaction.reply({
         content: "Preferred name can't be empty.",
+        ...(session.privateBinding ? { flags: MessageFlags.Ephemeral } : {}),
       });
       return;
     }
@@ -247,6 +346,7 @@ export default class ProfileEditCommand implements Command {
         content:
           validation.feedback ??
           "Please remove any swears or slurs and try again.",
+        ...(session.privateBinding ? { flags: MessageFlags.Ephemeral } : {}),
       });
       return;
     }
@@ -260,7 +360,9 @@ export default class ProfileEditCommand implements Command {
       [value],
       profile
     );
-    await interaction.reply({ ...view });
+    if (session.privateBinding && interaction.isFromMessage())
+      await interaction.update({ ...view });
+    else await interaction.reply({ ...view });
   }
 
   private buildMainView(

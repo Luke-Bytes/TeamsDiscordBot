@@ -18,6 +18,11 @@ import {
   rosterAvailability,
 } from "../../src/logic/EventGameRosterState";
 
+import {
+  bulkIGNRefreshOptions,
+  bulkRefreshIGNs,
+} from "../../src/logic/BulkIGNRefresh";
+
 const primary = "a".repeat(32);
 const replacement = "b".repeat(32);
 
@@ -840,6 +845,170 @@ test("repair preview never writes and only commits reviewed same-UUID correction
     blocked = true;
   }
   assert(blocked, "CLOSING or uncertain delivery blocks repair");
+});
+
+test("global IGN maintenance previews and applies only verified same-account names", async () => {
+  const url = "mongodb+srv://test:secret@example.invalid/synthetic";
+  const previewOptions = bulkIGNRefreshOptions([], url);
+  assert(!previewOptions.apply, "Preview is read-only by default");
+  assert(
+    !JSON.stringify(previewOptions).includes("secret"),
+    "No database credentials in options"
+  );
+  for (const args of [
+    ["--apply"],
+    ["--apply", "--maintenance-confirmed", "--database", "wrong"],
+  ]) {
+    let rejected = false;
+    try {
+      bulkIGNRefreshOptions(args, url);
+    } catch {
+      rejected = true;
+    }
+    assert(rejected, "Unsafe apply rejected");
+  }
+  assert(
+    bulkIGNRefreshOptions(
+      [
+        "--apply",
+        "--maintenance-confirmed",
+        "--database",
+        previewOptions.database,
+      ],
+      url
+    ).apply,
+    "Confirmed target accepted"
+  );
+
+  const linked = {
+    id: "a",
+    discordSnowflake: "member",
+    primaryMinecraftAccount: primary,
+    latestIGN: "OldName",
+    minecraftAccounts: ["OldName"],
+  };
+  const blank = {
+    id: "b",
+    discordSnowflake: "blank",
+    primaryMinecraftAccount: null,
+    latestIGN: null,
+    minecraftAccounts: [],
+  };
+  const invalid = { ...blank, id: "c", primaryMinecraftAccount: "LegacyName" };
+  const unavailable = {
+    ...linked,
+    id: "d",
+    primaryMinecraftAccount: replacement,
+  };
+  const players = [linked, blank, invalid, unavailable];
+  const updatedAt = new Date("2026-01-01T00:00:00Z");
+  const signup = {
+    id: "signup",
+    eventId: "event",
+    status: "CONFIRMED",
+    minecraftUUID: primary,
+    minecraftUsername: "OldName",
+    updatedAt,
+  };
+  let writes = 0;
+  let transactions = 0;
+  let conflict = false;
+  let recovering = false;
+  let stale = false;
+  const db: any = {
+    player: {
+      findMany: async ({ where }: any) =>
+        structuredClone(players.filter((p) => !where.id || p.id > where.id.gt)),
+      findUnique: async ({ where }: any) =>
+        structuredClone(players.find((p) => p.id === where.id)),
+      findRaw: async () => (conflict ? [{ _id: "other" }] : []),
+      updateMany: async ({ data }: any) => {
+        writes++;
+        Object.assign(linked, data);
+        return { count: 1 };
+      },
+    },
+    eventSignup: {
+      findMany: async () => [structuredClone(signup)],
+      updateMany: async ({ data }: any) => {
+        writes++;
+        Object.assign(signup, data);
+        return { count: 1 };
+      },
+    },
+    standaloneEvent: {
+      findMany: async () => [{ id: "event", guildId: "guild", revision: 1 }],
+    },
+    eventGame: { count: async () => (recovering ? 1 : 0) },
+    $transaction: async (work: any) => {
+      transactions++;
+      if (stale) linked.latestIGN = "Concurrent";
+      return work(db);
+    },
+  };
+  const run = (apply: boolean) =>
+    bulkRefreshIGNs(
+      db,
+      apply,
+      () => {},
+      async (uuid) => (uuid === primary ? "NewName" : null),
+      async () => {}
+    );
+  const preview = await run(false);
+  assertEqual(preview.counts.proposed, 1, "One verified rename proposed");
+  assertEqual(preview.counts.unlinked, 1, "Blank profile skipped");
+  assertEqual(
+    preview.incomplete,
+    2,
+    "Invalid and unavailable identities reported"
+  );
+  assert(
+    writes === 0 && transactions === 0,
+    "Preview has no mutation or transaction"
+  );
+  conflict = true;
+  assertEqual(
+    (await run(true)).counts["review-required"],
+    1,
+    "Ownership conflict blocks apply"
+  );
+  conflict = false;
+  recovering = true;
+  assertEqual(
+    (await run(true)).counts["review-required"],
+    1,
+    "Recovery blocks apply"
+  );
+  recovering = false;
+  stale = true;
+  assertEqual(
+    (await run(true)).counts.unconfirmed,
+    1,
+    "Stale evidence cannot overwrite concurrent change"
+  );
+  assertEqual(writes, 0, "All blocked runs are write-free");
+  stale = false;
+  const applied = await run(true);
+  assertEqual(applied.counts.updated, 1, "Verified linked identity refreshed");
+  assertEqual(linked.latestIGN, "NewName", "Canonical IGN updated");
+  assertEqual(linked.primaryMinecraftAccount, primary, "Account stays linked");
+  assertEqual(
+    linked.minecraftAccounts.join(","),
+    "OldName,NewName",
+    "History recorded once"
+  );
+  assertEqual(
+    signup.minecraftUsername,
+    "NewName",
+    "Active compatibility name refreshed"
+  );
+  assertEqual(
+    signup.updatedAt.getTime(),
+    updatedAt.getTime(),
+    "Application edit timestamp preserved"
+  );
+  assertEqual((await run(true)).counts.unchanged, 1, "Repeat is idempotent");
+  assertEqual(writes, 2, "No redundant writes");
 });
 
 test("locked event roster projects same-account names without changing saved evidence", () => {

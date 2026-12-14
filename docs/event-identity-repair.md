@@ -6,7 +6,7 @@
 
 Player ID and Discord snowflake identify the person; the linked Minecraft UUID identifies the account. Current IGN is a mutable verified display attribute. Active signup UUID/name fields are compatibility records, not a second account. Frozen match/availability/participation snapshots and withdrawn/finished signup history are not rewritten. Legacy names in minecraftAccounts do not prove UUID ownership. No automatic account transfer, merge or creation is allowed by this repair.
 
-Same-account refresh uses EventIdentityRefresh with conditional Player and signup updates in one transaction, preserving signup updatedAt. The repair uses the same persistence path without changing event revision, only under exclusive writer access. There is no durable unique UUID constraint across processes. Existing explicit organiser corrections are separate. The legacy unrestricted IGN and account-change scripts now fail closed.
+Same-account refresh uses EventIdentityRefresh with conditional Player and signup updates in one transaction, preserving signup updatedAt. The repair uses the same persistence path without changing event revision, only under exclusive writer access. There is no durable unique UUID constraint across processes. Existing explicit organiser corrections are separate. The former account-change script is disabled; use the authorised organiser correction workflow. The existing global IGN refresh now uses the same verified persistence contract (see below).
 
 ## Preparation
 
@@ -48,6 +48,25 @@ Exit 0 means the requested operation completed (a preview may propose writes); 1
 Keep writers excluded on failure. Inspect the saved evidence and current database via approved read-only administrative tooling. Obtain a new preview; already-correct identities do not need rewriting. Never blindly reuse the old plan or assume an unconfirmed commit failed. Resolve conflicts explicitly. If a repair needs reversal, use the backup and saved before/after evidence to design a narrowly scoped conditional reversal in a transaction, checking every current field against the committed values and refusing any intervening changes. There is no automated rollback. Do not use a whole-database restore for routine reversal.
 
 After complete verification and release approval, deploy the validated bot through the normal human-operated rollout. Check current applications, team membership, locked rosters, existing announcement reactions, attendance and historical records. No repair action should replay announcements, recreate signups, alter roles or change match membership. Retain the protected reports according to the approved retention policy.
+
+## Routine global IGN refresh
+
+The existing `npm run update-db-igns` alias runs the separate global refresh, not the targeted retrospective repair. It checks all Player records in batches of 100, verifies existing UUIDs sequentially with a 500 ms pause between provider calls, and reports proposed Player and active signup changes. It never links or changes UUIDs. Blank unlinked profiles are skipped; malformed identity, ownership conflicts, incompatible active signup UUIDs, recovery states and unavailable providers are reported for review. Frozen and withdrawn/finished evidence stays unchanged.
+
+Preview and database identification:
+
+```sh
+npm run update-db-igns -- --identify-database
+npm run update-db-igns
+```
+
+The default is a database-read-only preview with external provider requests. Apply is deliberately global; follow the same verified backup, private output and exclusive writer requirements above. Independently confirm the configured database and set DB_FINGERPRINT to the exact printed fingerprint.
+
+```sh
+npm run update-db-igns -- --apply --maintenance-confirmed --database "$DB_FINGERPRINT"
+```
+
+Apply obtains fresh evidence for each player and rechecks identity inside the transaction; unlike the targeted repair, it does not bind to a previously reviewed whole-event plan. It preserves signup edit timestamps and does not advance event revision in maintenance mode. It reports confirmed writes separately from unconfirmed outcomes. Repeat the preview after applying to verify remaining discrepancies. Exit 0 means completed (preview may propose changes); 1 means fatal error or invalid invocation; 2 means one or more unresolved/unconfirmed identities. Do not run concurrently with the bot or other writers, or before the shared persistence release gate is met.
 
 ## Implementation status and limits
 

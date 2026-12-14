@@ -125,15 +125,24 @@ export default class WrappedCommand implements Command {
   }
 
   async execute(interaction: ChatInputCommandInteraction): Promise<void> {
-    await interaction.deferReply();
+    await this.open(interaction, interaction.options.getInteger("season"));
+  }
+
+  async open(
+    interaction: ChatInputCommandInteraction | ButtonInteraction,
+    requestedSeason: number | null
+  ): Promise<void> {
+    if (!interaction.deferred)
+      await interaction.deferReply(
+        interaction.isButton?.() ? { flags: MessageFlags.Ephemeral } : {}
+      );
     const player = await PrismaUtils.findPlayer(interaction.user.id);
     if (!player) {
       await interaction.editReply("Player not found. Use /register first.");
       return;
     }
     const activeSeason = await SeasonService.getActiveSeasonNumber();
-    const seasonNumber =
-      interaction.options.getInteger("season") ?? activeSeason - 1;
+    const seasonNumber = requestedSeason ?? activeSeason - 1;
     if (seasonNumber >= activeSeason) {
       await interaction.editReply(
         seasonNumber === activeSeason

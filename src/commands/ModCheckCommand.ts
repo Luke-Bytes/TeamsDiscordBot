@@ -1,6 +1,10 @@
 import {
   ChatInputCommandInteraction,
+  ButtonInteraction,
+  StringSelectMenuInteraction,
+  ModalSubmitInteraction,
   GuildMember,
+  UserContextMenuCommandInteraction,
   InteractionContextType,
   MessageFlags,
   SlashCommandBuilder,
@@ -16,6 +20,7 @@ import { normalizeHistoryUUID } from "../api/NameHistoryTypes";
 import { combinedHistorySummary } from "./NameHistoryPresentation";
 import { inspectAccountConsistency } from "../logic/ModerationIssues";
 import { verifyIGN } from "../logic/VerifyIGN";
+import { ModerationPunishmentPanel } from "./ModerationPunishmentPanel";
 import {
   buildModerationReview,
   observedMinecraftUUIDs,
@@ -26,7 +31,23 @@ export default class ModCheckCommand implements Command {
   name = "modcheck";
   description =
     "Review a player's moderation and account history (organisers only)";
-  buttonIds: string[] = [];
+  readonly interactionNamespace = "ux:mod:" as const;
+  private readonly panel = new ModerationPunishmentPanel();
+  readonly buttonIds = this.panel.buttonIds;
+  readonly selectMenuIds = this.panel.selectMenuIds;
+  readonly modalIds = this.panel.modalIds;
+
+  async handleButtonPress(interaction: ButtonInteraction): Promise<void> {
+    await this.panel.handleButton(interaction);
+  }
+  async handleSelectMenu(
+    interaction: StringSelectMenuInteraction
+  ): Promise<void> {
+    await this.panel.handleSelect(interaction);
+  }
+  async handleModalSubmit(interaction: ModalSubmitInteraction): Promise<void> {
+    await this.panel.handleModal(interaction);
+  }
 
   data = new SlashCommandBuilder()
     .setName(this.name)
@@ -40,12 +61,22 @@ export default class ModCheckCommand implements Command {
     );
 
   async execute(interaction: ChatInputCommandInteraction): Promise<void> {
+    await this.open(
+      interaction,
+      interaction.options.getString("player", true).trim()
+    );
+  }
+
+  async open(
+    interaction:
+      | ChatInputCommandInteraction
+      | UserContextMenuCommandInteraction,
+    input: string
+  ): Promise<void> {
     const guildId = interaction.guildId ?? interaction.guild?.id;
-    const member =
-      interaction.guild?.members.cache.get(interaction.user.id) ??
-      (await interaction.guild?.members
-        .fetch(interaction.user.id)
-        .catch(() => undefined));
+    const member = await interaction.guild?.members
+      .fetch({ user: interaction.user.id, force: true })
+      .catch(() => undefined);
     if (
       !guildId ||
       !PermissionsUtil.hasRole(
@@ -60,15 +91,19 @@ export default class ModCheckCommand implements Command {
       return;
     }
 
-    await interaction.deferReply();
-    const input = interaction.options.getString("player", true).trim();
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const identifier = input.replace(/^<@!?(\d+)>$/, "$1");
 
     try {
-      const player = await PrismaUtils.findPlayer(identifier);
+      const player = interaction.isUserContextMenuCommand?.()
+        ? await prismaClient.player.findUnique({
+            where: { discordSnowflake: identifier },
+          })
+        : await PrismaUtils.findPlayer(identifier);
       if (!player) {
         await interaction.editReply({
-          content: `No registered player found for \`${escapeText(input)}\`.`,
+          content:
+            "No linked player found. Ask the member to link their Minecraft account using /register first.",
           allowedMentions: { parse: [] },
         });
         return;
@@ -261,8 +296,24 @@ export default class ModCheckCommand implements Command {
               : external.slice(0, available - 1) + "…",
         });
       }
+      const currentMember = await interaction.guild?.members
+        .fetch({ user: interaction.user.id, force: true })
+        .catch(() => undefined);
+      if (!PermissionsUtil.hasRole(currentMember, "organiserRole")) {
+        await interaction.editReply(
+          "Your organiser permissions have changed. No review was displayed."
+        );
+        return;
+      }
       await interaction.editReply({
         embeds: [embed],
+        components: [
+          this.panel.entry(
+            interaction,
+            player,
+            (await interaction.fetchReply()).id
+          ),
+        ],
         allowedMentions: { parse: [] },
       });
     } catch (error) {

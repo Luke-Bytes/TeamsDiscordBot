@@ -1,5 +1,4 @@
 import {
-  ChatInputCommandInteraction,
   ButtonInteraction,
   EmbedBuilder,
   ActionRowBuilder,
@@ -9,6 +8,7 @@ import {
   MessageFlags,
 } from "discord.js";
 import {
+  TeamPickingResponse,
   TeamPickingSession,
   TeamPickingSessionState,
 } from "./TeamPickingSession";
@@ -42,7 +42,7 @@ export class RandomTeamPickingSession extends TeamPickingSession {
     this.mode = mode;
   }
 
-  public async initialize(interaction: ChatInputCommandInteraction) {
+  public async initialize(interaction: TeamPickingResponse) {
     const game = CurrentGameManager.getCurrentGame();
 
     //     this.proposedTeams = { ...game.teams };

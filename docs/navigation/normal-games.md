@@ -10,6 +10,10 @@ Start here for normal games, not standalone events. Paths are repository-relativ
 
 Flow: announcement preview → confirmed announcement/admission → registration and timed votes → captain/team selection → finalized teams → start → winner/end and MVP window → shutdown/persistence → cleanup checkpoint → reset. Cancellation is a separate pre-start path. Recheck the lifecycle token after asynchronous operations; do not bypass the roster queue, recovery gates or scenario automation restrictions.
 
+## Interactive entry points
+
+`/registered` and the registration/team feeds expose Game Status & Actions (`NormalGameFeedControls.ts`, `NormalGamePanel.ts`). Durable entry points carry the lifecycle token and reopen a private current-state view; they never adopt a newer match. The `ux:fw:` route belongs to RegisteredCommand. The organiser method selector (`ux:fwteam:`) uses owner-bound, expiring, single-use sessions and `NormalTeamGeneration.generateNormalTeams`, also used by `/team generate` under TeamCommand's existing roster queue. The existing picking previews and event-owned channel exclusion remain authoritative. Captain class-ban reminders and the panel use `CaptainClassBanControls.ts` (`ux:fwban:`); private selections share the slash ban operation and check captain identity, deadline, count and game token. Scenario prompt and dashboard entry points reuse existing scenario presentation. Other command workflows remain available through their existing shortcuts.
+
 ## Announcement, scheduling and votes
 
 | Request / search terms                                                     | First file and symbols                                                                                                                                                             | Deeper investigation / constraints                                                                                                                                                                                                                                                                                                |

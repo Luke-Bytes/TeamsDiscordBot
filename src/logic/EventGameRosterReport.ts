@@ -27,7 +27,7 @@ export function lockedRosterReport(
     if (!row) continue;
     for (const [label, players] of [
       ["Available substitutes", row.substitutes],
-      ["Withdrawn starters", row.withdrawn],
+      ["Locked players without a current checkmark", row.withdrawn],
       ["Inconsistent locked players", row.inconsistent],
     ] as const) {
       if (!players.length) continue;

@@ -6,10 +6,78 @@ import { eventTeamService } from "./EventTeamService";
 import { EventRequestError } from "./EventRequestError";
 import { escapeText } from "../util/Utils";
 import { reservedResource } from "./EventTeamDiscordResources";
+import { eventGameService } from "./EventGameService";
+import { gameRooms, roomAuditAction } from "./EventGameRoomState";
 
 const movingGuilds = new Set<string>();
+export function claimEventVoiceMove(guildId: string) {
+  if (movingGuilds.has(guildId))
+    throw new EventRequestError("An event voice move is already running. Try again when it finishes.");
+  movingGuilds.add(guildId);
+  return () => movingGuilds.delete(guildId);
+}
 
-/** Start gathers confirmed assigned members from any voice channel; end returns them from their own team VC. */
+/** Resolve persisted side voice rooms, including terminal games awaiting cleanup. */
+async function sideVoiceSources(
+  guild: Guild,
+  eventId: string,
+  teams: Awaited<ReturnType<typeof eventTeamService.list>>
+) {
+  const games = await eventGameService.list(guild.id, eventId, {
+    audit: { some: { action: roomAuditAction } },
+  });
+  const permanent = new Set(
+    teams.flatMap((team) => [
+      team.discordVoiceChannelId,
+      team.discordTextChannelId,
+      team.discordRoleId,
+    ])
+  );
+  const rooms = games.flatMap((game) =>
+    gameRooms(game).map((room) => ({ game, room }))
+  );
+  const counts = new Map<string, number>();
+  for (const { room } of rooms) {
+    if (room.channelId)
+      counts.set(room.channelId, (counts.get(room.channelId) ?? 0) + 1);
+  }
+  const sources = new Map<string, Set<string>>();
+  for (const { game, room } of rooms) {
+    const id = room.channelId;
+    if (
+      room.kind !== "voice" ||
+      !id ||
+      counts.get(id) !== 1 ||
+      permanent.has(id) ||
+      reservedResource(id)
+    )
+      continue;
+    const side = game.sides.find((s) => room.key === s.id + ":voice");
+    if (!side) continue;
+    const channel = await guild.channels.fetch(id).catch(() => null);
+    if (
+      !channel ||
+      channel.type !== ChannelType.GuildVoice ||
+      channel.guild.id !== guild.id ||
+      channel.parentId !== room.categoryId
+    )
+      continue;
+    for (const team of teams) {
+      if (
+        !side.teams.some((t) => t.teamId === team.id) ||
+        !team.discordRoleId ||
+        !room.roleIds.includes(team.discordRoleId)
+      )
+        continue;
+      const ids = sources.get(team.id) ?? new Set<string>();
+      ids.add(id);
+      sources.set(team.id, ids);
+    }
+  }
+  return sources;
+}
+
+/** Start gathers confirmed assigned members from any voice; end returns them from their own team or side VC. */
 export async function moveEventVoice(
   guild: Guild,
   event: StandaloneEvent,
@@ -19,11 +87,7 @@ export async function moveEventVoice(
     throw new EventRequestError(
       "Voice moves are only available for active events in this server."
     );
-  if (movingGuilds.has(guild.id))
-    throw new EventRequestError(
-      "An event voice move is already running. Try again when it finishes."
-    );
-  movingGuilds.add(guild.id);
+  const release = claimEventVoiceMove(guild.id);
   try {
     if (
       !guild.available ||
@@ -63,6 +127,10 @@ export async function moveEventVoice(
       const id = team.discordVoiceChannelId;
       if (id) channelCounts.set(id, (channelCounts.get(id) ?? 0) + 1);
     }
+    const sideSources =
+      direction === "end"
+        ? await sideVoiceSources(guild, event.id, teams)
+        : new Map<string, Set<string>>();
     const seen = new Set<string>();
     const results: string[] = [];
     let moved = 0,
@@ -76,17 +144,20 @@ export async function moveEventVoice(
         id && !reservedResource(id) && channelCounts.get(id) === 1
           ? await guild.channels.fetch(id).catch(() => null)
           : null;
-      if (
-        !channel ||
-        channel.type !== ChannelType.GuildVoice ||
-        channel.guild.id !== guild.id
-      ) {
+      const validTeamChannel =
+        channel?.type === ChannelType.GuildVoice &&
+        channel.guild.id === guild.id
+          ? channel
+          : null;
+      if (direction === "start" && !validTeamChannel) {
         results.push(
           `**${name}** — team VC unavailable; use /event team sync.`
         );
         continue;
       }
-      const to = direction === "start" ? channel : picking;
+      const allowedSources = sideSources.get(team.id) ?? new Set<string>();
+      if (validTeamChannel) allowedSources.add(validTeamChannel.id);
+      const to = direction === "start" ? validTeamChannel : picking;
       if (!to || to.type !== ChannelType.GuildVoice)
         throw new EventRequestError(
           "The destination voice channel is unavailable."
@@ -106,7 +177,7 @@ export async function moveEventVoice(
         }
         if (
           !source?.channelId ||
-          (direction === "end" && source.channelId !== channel.id)
+          (direction === "end" && !allowedSources.has(source.channelId))
         ) {
           teamSkipped++;
           continue;
@@ -123,7 +194,7 @@ export async function moveEventVoice(
           }
           if (
             !current?.channelId ||
-            (direction === "end" && current.channelId !== channel.id)
+            (direction === "end" && !allowedSources.has(current.channelId))
           ) {
             teamSkipped++;
             continue;
@@ -140,13 +211,13 @@ export async function moveEventVoice(
       already += teamAlready;
       failed += teamFailed;
       const skipLabel =
-        direction === "start" ? "not in voice" : "not in team VC";
+        direction === "start" ? "not in voice" : "not in team/side VC";
       results.push(
         `**${name}** — ${teamMoved} moved, ${teamAlready} already there, ${teamSkipped} ${skipLabel}${teamFailed ? `, ${teamFailed} failed` : ""}.`
       );
     }
-    return `Event voice move: ${direction === "start" ? "to team VCs" : "back to team picking"}\n${moved} moved · ${already} already there · ${skipped} ${direction === "start" ? "not in voice" : "not in team VC"} · ${failed} failed\n\n${results.join("\n")}`;
+    return `Event voice move: ${direction === "start" ? "to team VCs" : "back to team picking"}\n${moved} moved · ${already} already there · ${skipped} ${direction === "start" ? "not in voice" : "not in team/side VC"} · ${failed} failed\n\n${results.join("\n")}`;
   } finally {
-    movingGuilds.delete(guild.id);
+    release();
   }
 }

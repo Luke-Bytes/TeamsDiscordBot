@@ -15,7 +15,7 @@ Use the Friendly War announcement as the visual reference, not a universal layou
 | Short acknowledgement or validation | Plain text is fine; state what happened and what to do next.                                                                                                    |
 | Recovery/repair                     | Follow `commands/RecoverGameCommand` and `commands/FixGameCommand`; evidence, ownership and exact confirmation details take precedence over cosmetics.          |
 
-For interactive management panels, see the [shared interaction contract](navigation/discord-infrastructure.md#shared-interaction-contract-vc-pilot). Keep private controls reopenable via a slash command and show verified availability separately from saved state. Discord.js 14.18.0 supports up to five action rows, five buttons per button row, one select per select row, 25 string options and 100-character custom IDs. Do not silently omit valid choices.
+For interactive management panels, follow the [Discord interaction design guide](discord-interaction-design.md) and [shared interaction contract](navigation/discord-infrastructure.md#shared-interaction-contract-vc-pilot). Show current state and the next valid action; remove obsolete controls, use readable labels and short mobile-friendly rows, and distinguish saved changes from failed or uncertain delivery. Keep private controls reopenable via a slash command and show verified availability separately from saved state. Discord.js 14.18.0 supports up to five action rows, five buttons per button row, one select per select row, 25 string options and 100-character custom IDs. Do not silently omit valid choices.
 
 ## Visual and language conventions
 
