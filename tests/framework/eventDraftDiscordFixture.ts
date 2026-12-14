@@ -261,8 +261,12 @@ export function createEventDraftDiscordFixture(guildId: string) {
       calls.some(
         (c) =>
           c.method === "edit" &&
-          c.payload.content &&
-          !c.payload.content.includes("operation failed")
+          !c.payload.content?.includes("operation failed") &&
+          (Boolean(c.payload.content) ||
+            (c.payload.embeds ?? []).some((embed: any) => {
+              const data = embed.toJSON?.() ?? embed;
+              return Boolean(data.title && data.description);
+            }))
       ) &&
       !calls.some(
         (c) =>

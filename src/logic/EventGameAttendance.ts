@@ -107,7 +107,11 @@ export async function attendanceResources(guild: Guild, db = prismaClient) {
       throw unavailable();
     return channel;
   }
-  function sideRoomFor(game: EventGame, sideId: string, kind: "text" | "voice") {
+  function sideRoomFor(
+    game: EventGame,
+    sideId: string,
+    kind: "text" | "voice"
+  ) {
     const side = game.sides.find((s) => s.id === sideId);
     const room =
       side && gameRooms(game).find((r) => r.key === side.id + ":" + kind);
@@ -124,13 +128,20 @@ export async function attendanceResources(guild: Guild, db = prismaClient) {
       room.kind !== kind ||
       roles.size !== expected.length ||
       !expected.every((id) => roles.has(id)) ||
-      JSON.stringify(room.memberIds ?? []) !== JSON.stringify(guestRoster(game, sideId).map((p) => p.discordUserId).sort())
+      JSON.stringify(room.memberIds ?? []) !==
+        JSON.stringify(
+          guestRoster(game, sideId)
+            .map((p) => p.discordUserId)
+            .sort()
+        )
     )
       throw unavailable();
     return channel;
   }
   function sideRoom(game: EventGame, teamId: string, kind: "text" | "voice") {
-    const side = game.sides.find((s) => s.teams.some((t) => t.teamId === teamId));
+    const side = game.sides.find((s) =>
+      s.teams.some((t) => t.teamId === teamId)
+    );
     return side ? sideRoomFor(game, side.id, kind) : null;
   }
   return { teams, teamFor, permanent, sideRoom, sideRoomFor };
@@ -148,7 +159,10 @@ export async function teamAttendance(
 ) {
   if (!rosterLocked(game))
     throw new EventRequestError("Lock the roster with /event-game lock first.");
-  const guest = !game.teamIds.includes(teamId) && !!sideId && guestRoster(game, sideId).some((p) => p.teamId === teamId);
+  const guest =
+    !game.teamIds.includes(teamId) &&
+    !!sideId &&
+    guestRoster(game, sideId).some((p) => p.teamId === teamId);
   if (game.sides.length && !game.teamIds.includes(teamId) && !guest)
     throw new EventRequestError("This team is not selected to play.");
   if (!verifiedRosterTeam(game, teamId))
@@ -157,8 +171,8 @@ export async function teamAttendance(
   const text = resources.permanent(team, "text");
   const voice = sideId
     ? resources.sideRoomFor(game, sideId, "voice")
-    : resources.sideRoom(game, teamId, "voice") ??
-      resources.permanent(team, "voice");
+    : (resources.sideRoom(game, teamId, "voice") ??
+      resources.permanent(team, "voice"));
   if (
     text.type !== ChannelType.GuildText ||
     voice?.type !== ChannelType.GuildVoice ||
@@ -169,12 +183,14 @@ export async function teamAttendance(
     throw unavailable();
   const fullRow = live ?? (await liveRoster(guild, game, [teamId]))[0];
   if (!fullRow || fullRow.teamId !== teamId) throw unavailable();
-  const row = sideId ? {
-    ...fullRow,
-    expected: fullRow.expected.filter((p) => p.sideId === sideId),
-    inconsistent: fullRow.inconsistent.filter((p) => p.sideId === sideId),
-    withdrawn: fullRow.withdrawn.filter((p) => p.sideId === sideId),
-  } : fullRow;
+  const row = sideId
+    ? {
+        ...fullRow,
+        expected: fullRow.expected.filter((p) => p.sideId === sideId),
+        inconsistent: fullRow.inconsistent.filter((p) => p.sideId === sideId),
+        withdrawn: fullRow.withdrawn.filter((p) => p.sideId === sideId),
+      }
+    : fullRow;
   const valid = row.expected.filter((p) => !row.inconsistent.includes(p));
   const absent = valid.filter(
     (p) => guild.voiceStates.cache.get(p.discordUserId)?.channelId !== voice.id
@@ -198,7 +214,10 @@ export async function teamAttendance(
     const member = members.get(p.discordUserId);
     return (
       member?.status !== "fulfilled" ||
-      (guest ? !member.value || !voice.permissionsFor(member.value)?.has(P.Connect | P.ViewChannel) : !member.value?.roles.cache.has(team.discordRoleId!))
+      (guest
+        ? !member.value ||
+          !voice.permissionsFor(member.value)?.has(P.Connect | P.ViewChannel)
+        : !member.value?.roles.cache.has(team.discordRoleId!))
     );
   });
   const missing = valid.filter(
@@ -243,7 +262,12 @@ export function resolveAttendanceContext(
       (r) => r.kind === "text" && r.channelId === channelId
     );
     return [
-      ...teams.map((team) => ({ game, ids: [team.id], temporary: false, sideId: undefined as string | undefined })),
+      ...teams.map((team) => ({
+        game,
+        ids: [team.id],
+        temporary: false,
+        sideId: undefined as string | undefined,
+      })),
       ...rooms.flatMap((room) =>
         game.sides
           .filter((s) => room.key === s.id + ":text")
@@ -354,7 +378,9 @@ export async function eventMissing(
         eventId: game.eventId,
         OR: [
           { teamId: { in: ids } },
-          ...(ownPick ? [{ teamId: ownPick.teamId, signupId: ownPick.signupId }] : []),
+          ...(ownPick
+            ? [{ teamId: ownPick.teamId, signupId: ownPick.signupId }]
+            : []),
         ],
         signup: { discordUserId: interaction.user.id, status: "CONFIRMED" },
       },

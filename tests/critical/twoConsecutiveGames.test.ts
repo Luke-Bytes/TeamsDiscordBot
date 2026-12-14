@@ -53,9 +53,11 @@ function stubPrismaAndMojang() {
     usernameToUUID: MojangAPI.usernameToUUID,
     uuidToUsername: MojangAPI.uuidToUsername,
     findFirst: prismaClient.player.findFirst,
+    findRaw: prismaClient.player.findRaw,
     byDiscordSnowflake: prismaClient.player.byDiscordSnowflake,
     create: prismaClient.player.create,
     update: prismaClient.player.update,
+    transaction: prismaClient.$transaction,
     playerPunishment: prismaClient.playerPunishment,
     season: prismaClient.season,
     playerStats: prismaClient.playerStats,
@@ -86,6 +88,16 @@ function stubPrismaAndMojang() {
     }
     return null;
   };
+  (prismaClient as any).player.findRaw = async ({ filter }: any) => {
+    const regex = new RegExp(filter.$or[0].primaryMinecraftAccount.$regex, "i");
+    return [...idToPlayer.values()].filter(
+      (p) =>
+        p.id !== filter._id?.$ne &&
+        [p.primaryMinecraftAccount, ...p.minecraftAccounts].some((name) =>
+          regex.test(name ?? "")
+        )
+    );
+  };
   (prismaClient as any).player.byDiscordSnowflake = async (id: string) =>
     idToPlayer.get(id) || null;
   (prismaClient as any).player.create = async ({ data }: any) => {
@@ -106,6 +118,18 @@ function stubPrismaAndMojang() {
     if (rec) Object.assign(rec, data);
     return rec;
   };
+
+  (prismaClient as any).$transaction = async (work: any) =>
+    work({
+      player: {
+        findRaw: (args: any) => prismaClient.player.findRaw(args),
+        findUnique: async ({ where }: any) =>
+          [...idToPlayer.values()].find((row) => row.id === where.id) ?? null,
+        update: (args: any) => prismaClient.player.update(args),
+      },
+      eventSignup: { findMany: async () => [] },
+      standaloneEvent: { findMany: async () => [] },
+    });
 
   (prismaClient as any).playerPunishment = {
     findFirst: async () => null,
@@ -159,9 +183,11 @@ function stubPrismaAndMojang() {
     MojangAPI.usernameToUUID = originals.usernameToUUID;
     MojangAPI.uuidToUsername = originals.uuidToUsername;
     prismaClient.player.findFirst = originals.findFirst;
+    prismaClient.player.findRaw = originals.findRaw;
     prismaClient.player.byDiscordSnowflake = originals.byDiscordSnowflake;
     prismaClient.player.create = originals.create;
     prismaClient.player.update = originals.update;
+    prismaClient.$transaction = originals.transaction;
     (prismaClient as any).playerPunishment = originals.playerPunishment;
     (prismaClient as any).season = originals.season;
     (prismaClient as any).playerStats = originals.playerStats;

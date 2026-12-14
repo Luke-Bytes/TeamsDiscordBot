@@ -74,7 +74,7 @@ export async function generateNormalTeams(
   interaction: GenerationInteraction,
   method: string | null,
   token: string,
-  authorise: () => Promise<boolean>,
+  authorise: (refresh: boolean) => Promise<boolean>,
   initialize: (session: TeamPickingSession) => Promise<void>
 ) {
   const game = CurrentGameManager.getCurrentGame();
@@ -84,7 +84,7 @@ export async function generateNormalTeams(
     !game.isRestarting &&
     !game.isFinished &&
     game.getGameStartStatus() === "idle";
-  const isOrganiser = await authorise();
+  const isOrganiser = await authorise(false);
   if (!current()) {
     await interaction.editReply({
       content: "The game changed or team preparation is no longer open.",
@@ -187,7 +187,7 @@ export async function generateNormalTeams(
     }
   }
 
-  if (!current() || !(await authorise()) || !current()) {
+  if (!current() || !(await authorise(true)) || !current()) {
     await interaction.editReply({
       content:
         "The game or your organiser permission changed. No teams were generated.",
@@ -207,8 +207,11 @@ export async function generateNormalTeams(
     );
   }
 
-  if (!current()) {
-    await interaction.editReply("The game changed before team generation.");
+  if (!current() || !(await authorise(true)) || !current()) {
+    await interaction.editReply({
+      content:
+        "The game or your organiser permission changed. No teams were generated.",
+    });
     return;
   }
   switch (method) {

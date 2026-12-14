@@ -22,7 +22,10 @@ export function sideRosterPayload(
 ) {
   if (roleIds.length > 100)
     throw new EventRequestError("The side has too many roles to notify.");
-  const roles = [...roleIds.map((id) => "<@&" + id + ">"), ...memberIds.map((id) => "<@" + id + ">")].join(" ");
+  const roles = [
+    ...roleIds.map((id) => "<@&" + id + ">"),
+    ...memberIds.map((id) => "<@" + id + ">"),
+  ].join(" ");
   const label = side.colour
     ? colours[side.colour] +
       " " +
@@ -143,7 +146,11 @@ export async function syncRoomRoster(
     try {
       message = await channel.send({
         ...freshPayload,
-        allowedMentions: { parse: [], roles: room.roleIds, users: room.memberIds ?? [] },
+        allowedMentions: {
+          parse: [],
+          roles: room.roleIds,
+          users: room.memberIds ?? [],
+        },
         nonce: room.token.replace(/-/g, "").slice(0, 24),
         enforceNonce: true,
       });

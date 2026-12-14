@@ -30,8 +30,8 @@ Flags describe stored-data discrepancies or possible technical issues, **not che
 
 ## Reading identity and alt-account signals
 
-- `minecraftAccounts` contains stored usernames, **not an authoritative Minecraft UUID or name-change history**. Several usernames may belong to one Minecraft account.
-- Current player records keep only the primary UUID. A `/username update` replaces it and does not retain a dedicated update log. Historical event signups can show additional UUIDs, but a complete lifetime account-switch count is **not available**. The review reports how many distinct UUIDs were actually observed, not an invented number of switches.
+- `minecraftAccounts` contains mixed historical usernames and legacy UUID claims, **not an authoritative current-account list or complete name-change history**. Several usernames may belong to one Minecraft account.
+- Only the primary UUID is current. A confirmed `/username update` account correction preserves the old UUID in history, but does not retain a dedicated chronological correction log. Historical event signups may show additional UUIDs; a complete lifetime account-switch count is **not available**.
 - If the same UUID is recorded against another Discord ID in a player link or this server's event signups, the embed shows that specific overlap as a **possible** alt indicator. This can also reflect a transferred or shared Minecraft account. A lack of overlaps is not evidence that someone has no alternate account.
 - An observed overlap is **not proof of the same person**. Organisers should review the context and underlying records before any disciplinary action; do not infer an alt from usernames alone.
 

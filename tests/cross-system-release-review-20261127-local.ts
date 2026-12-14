@@ -135,6 +135,8 @@ test("cross-system: punishment committed during final statistics read blocks ros
   const oldLookup = MojangAPI.usernameToUUID;
   const oldReverse = MojangAPI.uuidToUsername;
   const oldPlayer = PlayerInstance.byDiscordSnowflake;
+  const oldFindRaw = prismaClient.player.findRaw;
+  const oldTransaction = prismaClient.$transaction;
   const oldPunishment = (prismaClient as any).playerPunishment;
   const entered = gate(),
     release = gate();
@@ -157,6 +159,16 @@ test("cross-system: punishment committed during final statistics read blocks ros
   try {
     MojangAPI.usernameToUUID = async () => uuid;
     MojangAPI.uuidToUsername = async () => "PlayerName";
+    (prismaClient as any).player.findRaw = async () => [];
+    (prismaClient as any).$transaction = async (work: any) =>
+      work({
+        player: {
+          findRaw: async () => [],
+          findUnique: async () => ({ ...row }),
+        },
+        eventSignup: { findMany: async () => [] },
+        standaloneEvent: { findMany: async () => [] },
+      });
     (prismaClient as any).playerPunishment = {
       findFirst: async ({ where }: any) => {
         assert.equal(where.playerId, row.id);
@@ -233,6 +245,8 @@ test("cross-system: punishment committed during final statistics read blocks ros
     MojangAPI.usernameToUUID = oldLookup;
     MojangAPI.uuidToUsername = oldReverse;
     PlayerInstance.byDiscordSnowflake = oldPlayer;
+    prismaClient.player.findRaw = oldFindRaw;
+    prismaClient.$transaction = oldTransaction;
     (prismaClient as any).playerPunishment = oldPunishment;
   }
 });

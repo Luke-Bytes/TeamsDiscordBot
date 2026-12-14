@@ -194,6 +194,16 @@ export class DraftTeamPickingSession extends TeamPickingSession {
   }
 
   public async initialize(interaction: TeamPickingResponse) {
+    await this.start((content) => interaction.editReply({ content }));
+  }
+
+  /** Start independently of a command response; automatic starts need no interaction. */
+  public async start(notify?: (content: string) => Promise<unknown>) {
+    const reject = async (content: string) => {
+      this.state = "cancelled";
+      if (notify)
+        await bestEffortPresentation("draft.rejected", () => notify(content));
+    };
     const teamPickingChannel = Channels.teamPicking;
     const game = CurrentGameManager.getCurrentGame();
 
@@ -204,34 +214,26 @@ export class DraftTeamPickingSession extends TeamPickingSession {
     this.blueCaptain = game.getCaptainOfTeam("BLUE");
 
     if (!this.redCaptain && !this.blueCaptain) {
-      await interaction.editReply({
-        content:
-          "The teams do not have captains. Please use `/captain set` to set the captains of the teams.",
-      });
-      this.state = "cancelled";
+      await reject(
+        "The teams do not have captains. Please use `/captain set` to set the captains of the teams."
+      );
       return;
     } else if (!this.redCaptain) {
-      await interaction.editReply({
-        content:
-          "Red team does not have a captain. Please use `/captain set` to set the captains of Red team.",
-      });
-      this.state = "cancelled";
+      await reject(
+        "Red team does not have a captain. Please use `/captain set` to set the captains of Red team."
+      );
       return;
     } else if (!this.blueCaptain) {
-      await interaction.editReply({
-        content:
-          "Blue team does not have a captain. Please use `/captain set` to set the captains of Blue team.",
-      });
-      this.state = "cancelled";
+      await reject(
+        "Blue team does not have a captain. Please use `/captain set` to set the captains of Blue team."
+      );
       return;
     }
 
     if (this.proposedTeams.UNDECIDED.length % 2 !== 0) {
-      await interaction.editReply({
-        content:
-          "Draft picking requires an even number of undecided players. Please add or remove a player before starting.",
-      });
-      this.state = "cancelled";
+      await reject(
+        "Draft picking requires an even number of undecided players. Please add or remove a player before starting."
+      );
       return;
     }
 
@@ -279,11 +281,10 @@ export class DraftTeamPickingSession extends TeamPickingSession {
 
     // The command was already deferred. Failure to report the successful
     // start must not cancel an otherwise working draft.
-    await bestEffortPresentation("draft.started", () =>
-      interaction.editReply({
-        content: `Started a ${modeLabel} session in <#${teamPickingChannel.id}>`,
-      })
-    );
+    if (notify)
+      await bestEffortPresentation("draft.started", () =>
+        notify(`Started a ${modeLabel} session in <#${teamPickingChannel.id}>`)
+      );
   }
 
   private createDraftEmbed(finalized: boolean, finalizeFooter = true) {

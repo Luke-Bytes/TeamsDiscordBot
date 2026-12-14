@@ -127,9 +127,9 @@ test("event rosters use the linked identity for active applications but retain f
   assertEqual(playerQueries, 2, "finished event does not query live identity");
 });
 
-test("event signup cannot roll a linked player's updated username back to a supplied old alias", async () => {
-  const oldLookup = MojangAPI.usernameToUUID;
-  (MojangAPI as any).usernameToUUID = async () => primary;
+test("event signup and editing refresh a linked UUID using verified current names", async () => {
+  const originalForward = MojangAPI.usernameToUUID;
+  const originalReverse = MojangAPI.uuidToUsername;
   const event = {
     id: "event",
     guildId: "guild",
@@ -141,173 +141,320 @@ test("event signup cannot roll a linked player's updated username back to a supp
     questions: [],
   };
   const linked = {
+    id: "player",
     discordSnowflake: "user",
     primaryMinecraftAccount: primary,
     latestIGN: "CurrentName",
-    minecraftAccounts: ["BeforeUpdate"],
+    minecraftAccounts: ["BeforeUpdate", "CurrentName"],
   };
-  let changedPlayer = 0;
+  let inTransaction = false;
+  let verifiedName = "Renamed";
+  let forwardUUID = primary;
   let signup: any;
   const db: any = {
     player: {
-      findUnique: async () => linked,
-      findFirst: async () => null,
+      findUnique: async () => ({
+        ...linked,
+        minecraftAccounts: [...linked.minecraftAccounts],
+      }),
+      findRaw: async () => [],
+      updateMany: async ({ data }: any) => {
+        Object.assign(linked, data);
+        return { count: 1 };
+      },
       upsert: async () => {
-        changedPlayer++;
-        throw new Error("must not write existing Player");
+        throw new Error("must not initialise a linked Player");
       },
     },
     standaloneEvent: {
       findFirst: async () => event,
+      findMany: async () => [event],
       updateMany: async () => ({ count: 1 }),
     },
     eventGuildState: { findUnique: async () => ({ currentEventId: "event" }) },
     eventSignup: {
-      findUnique: async () => null,
-      findMany: async () => [],
+      findUnique: async () => signup,
+      findMany: async ({ where }: any) =>
+        signup &&
+        (typeof where.status === "string"
+          ? signup.status === where.status
+          : where.status.in.includes(signup.status))
+          ? [{ ...signup }]
+          : [],
+      updateMany: async ({ data }: any) => {
+        assertEqual(
+          data.updatedAt,
+          signup.updatedAt,
+          "identity-only sync preserves edit token"
+        );
+        Object.assign(signup, data);
+        return { count: 1 };
+      },
       count: async () => 0,
-      upsert: async ({ create }: any) => {
-        signup = create;
-        return create;
+      upsert: async ({ create, update }: any) => {
+        signup = {
+          ...(signup ? { ...signup, ...update } : create),
+          id: "signup",
+          updatedAt: new Date(),
+        };
+        return signup;
       },
     },
-    $transaction: async (op: any) => op(db),
+    $transaction: async (op: any) => {
+      inTransaction = true;
+      try {
+        return await op(db);
+      } finally {
+        inTransaction = false;
+      }
+    },
   };
-
   try {
+    MojangAPI.usernameToUUID = async () => {
+      assert(!inTransaction, "forward lookup outside transaction");
+      return forwardUUID;
+    };
+    MojangAPI.uuidToUsername = async (uuid, fresh) => {
+      assert(
+        !inTransaction && fresh === true,
+        "fresh profile outside transaction"
+      );
+      assertEqual(uuid, primary, "never switch the linked UUID");
+      return verifiedName;
+    };
     const service = new EventService(db);
-    const result = await service.signup("guild", "event", "user", {
+    forwardUUID = replacement;
+    let rejected = false;
+    try {
+      await service.identity("user", "CurrentName");
+    } catch (error) {
+      rejected = /different linked Minecraft account/.test(String(error));
+    }
+    assert(
+      rejected,
+      "a recycled stored name must not bypass explicit account verification"
+    );
+    forwardUUID = primary;
+    const form = await service.identity("user", "BeforeUpdate");
+    assertEqual(
+      linked.latestIGN,
+      "CurrentName",
+      "opening a form does not mutate Player"
+    );
+    const app = {
       answers: {},
       formRevision: 0,
       acceptedTerms: true,
-      minecraftUsername: "BeforeUpdate",
-    });
+      expectedMinecraftUUID: form.uuid,
+    };
+    const result = await service.signup("guild", "event", "user", app);
     assertEqual(
       result.minecraftUsername,
-      "CurrentName",
-      "signup uses canonical linked IGN"
+      "Renamed",
+      "signup uses verified current name"
     );
-    assertEqual(signup.minecraftUUID, primary, "signup uses linked UUID");
-    assertEqual(linked.latestIGN, "CurrentName", "player stays canonical");
+    assertEqual(linked.latestIGN, "Renamed", "canonical name refreshed");
+    assertEqual(linked.primaryMinecraftAccount, primary, "UUID unchanged");
+    verifiedName = "RenamedAgain";
+    await service.signup("guild", "event", "user", {
+      ...app,
+      editing: true,
+      expectedSignupUpdatedAt: signup.updatedAt,
+    });
     assertEqual(
-      changedPlayer,
-      0,
-      "event signup never updates existing linked player"
+      signup.minecraftUsername,
+      "RenamedAgain",
+      "edit refreshes name"
+    );
+    assertEqual(
+      linked.latestIGN,
+      "RenamedAgain",
+      "edit refreshes canonical name"
+    );
+    assert(
+      linked.minecraftAccounts.includes("Renamed"),
+      "verified history retained"
+    );
+
+    // An unchanged newer observation still fences a slower older provider result.
+    let entered!: () => void;
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+    MojangAPI.uuidToUsername = async () => {
+      if (++calls === 1) {
+        entered();
+        await gate;
+        return "DelayedOldName";
+      }
+      return "RenamedAgain";
+    };
+    const delayed = service.signup("guild", "event", "user", app).then(
+      () => false,
+      (error) => /newer Minecraft verification/.test(String(error))
+    );
+    try {
+      await waiting;
+      await service.signup("guild", "event", "user", app);
+    } finally {
+      release();
+    }
+    assert(await delayed, "newer unchanged submission fences a delayed rename");
+    assertEqual(
+      linked.latestIGN,
+      "RenamedAgain",
+      "older observation cannot overwrite Player"
+    );
+    assertEqual(
+      signup.minecraftUsername,
+      "RenamedAgain",
+      "older observation cannot overwrite signup"
+    );
+
+    MojangAPI.uuidToUsername = async () => null;
+    await service.signup("guild", "event", "user", app);
+    assertEqual(
+      linked.latestIGN,
+      "RenamedAgain",
+      "outage preserves stored name"
+    );
+    assertEqual(
+      signup.minecraftUsername,
+      "RenamedAgain",
+      "outage uses prior verified name"
     );
   } finally {
-    (MojangAPI as any).usernameToUUID = oldLookup;
+    MojangAPI.usernameToUUID = originalForward;
+    MojangAPI.uuidToUsername = originalReverse;
   }
 });
 
 test("event service persists disclosure only for explicitly acknowledged submissions", async () => {
-  const event = {
-    id: "event",
-    guildId: "guild",
-    state: "OPEN",
-    revision: 0,
-    formRevision: 2,
-    capacity: null,
-    signupDeadline: null,
-    questions: [],
-  };
-  const linked = { primaryMinecraftAccount: primary, latestIGN: "CurrentName" };
-  let stored: any;
-  let writes = 0;
-  const db: any = {
-    player: { findUnique: async () => linked, findFirst: async () => null },
-    standaloneEvent: {
-      findFirst: async () => event,
-      updateMany: async () => ({ count: 1 }),
-    },
-    eventGuildState: { findUnique: async () => ({ currentEventId: "event" }) },
-    eventSignup: {
-      findUnique: async () => stored,
-      findMany: async () => [],
-      count: async () => 0,
-      upsert: async ({ create, update }: any) => {
-        stored = {
-          ...(!stored ? create : { ...stored, ...update }),
-          id: "signup",
-          updatedAt: new Date(++writes),
-        };
-        return stored;
+  const reverse = MojangAPI.uuidToUsername;
+  MojangAPI.uuidToUsername = async () => null;
+  try {
+    const event = {
+      id: "event",
+      guildId: "guild",
+      state: "OPEN",
+      revision: 0,
+      formRevision: 2,
+      capacity: null,
+      signupDeadline: null,
+      questions: [],
+    };
+    const linked = {
+      primaryMinecraftAccount: primary,
+      latestIGN: "CurrentName",
+    };
+    let stored: any;
+    let writes = 0;
+    const db: any = {
+      player: { findUnique: async () => linked, findRaw: async () => [] },
+      standaloneEvent: {
+        findFirst: async () => event,
+        updateMany: async () => ({ count: 1 }),
       },
-    },
-    $transaction: async (op: any) => op(db),
-  };
-  const service = new EventService(db);
-  const app = { answers: {}, formRevision: 2, acceptedTerms: true };
-  await service.signup("guild", "event", "user", app);
-  assert(
-    !hasCurrentEventDraftDisclosure(stored),
-    "Legacy caller does not grant consent"
-  );
-  // Simulate an application written before the optional field existed.
-  delete stored.draftDisclosureVersion;
-  const edit = {
-    ...app,
-    editing: true,
-    expectedSignupUpdatedAt: stored.updatedAt,
-  };
-  for (const [invalid, expected] of [
-    [{ ...edit, acceptedTerms: false }, "current form"],
-    [{ ...edit, formRevision: 1 }, "current form"],
-    [
-      { ...edit, expectedSignupUpdatedAt: new Date(0) },
-      "changed while editing",
-    ],
-    [
-      { ...edit, draftDisclosureVersion: 999 },
-      "current event draft disclosure",
-    ],
-  ] as const) {
-    let rejected = false;
-    try {
-      await service.signup("guild", "event", "user", {
-        draftDisclosureVersion: EVENT_DRAFT_DISCLOSURE_VERSION,
-        ...invalid,
-      });
-    } catch (error) {
-      rejected = String(error).includes(expected);
+      eventGuildState: {
+        findUnique: async () => ({ currentEventId: "event" }),
+      },
+      eventSignup: {
+        findUnique: async () => stored,
+        findMany: async () => [],
+        count: async () => 0,
+        upsert: async ({ create, update }: any) => {
+          stored = {
+            ...(!stored ? create : { ...stored, ...update }),
+            id: "signup",
+            updatedAt: new Date(++writes),
+          };
+          return stored;
+        },
+      },
+      $transaction: async (op: any) => op(db),
+    };
+    const service = new EventService(db);
+    const app = { answers: {}, formRevision: 2, acceptedTerms: true };
+    await service.signup("guild", "event", "user", app);
+    assert(
+      !hasCurrentEventDraftDisclosure(stored),
+      "Legacy caller does not grant consent"
+    );
+    // Simulate an application written before the optional field existed.
+    delete stored.draftDisclosureVersion;
+    const edit = {
+      ...app,
+      editing: true,
+      expectedSignupUpdatedAt: stored.updatedAt,
+    };
+    for (const [invalid, expected] of [
+      [{ ...edit, acceptedTerms: false }, "current form"],
+      [{ ...edit, formRevision: 1 }, "current form"],
+      [
+        { ...edit, expectedSignupUpdatedAt: new Date(0) },
+        "changed while editing",
+      ],
+      [
+        { ...edit, draftDisclosureVersion: 999 },
+        "current event draft disclosure",
+      ],
+    ] as const) {
+      let rejected = false;
+      try {
+        await service.signup("guild", "event", "user", {
+          draftDisclosureVersion: EVENT_DRAFT_DISCLOSURE_VERSION,
+          ...invalid,
+        });
+      } catch (error) {
+        rejected = String(error).includes(expected);
+      }
+      assert(rejected, "Invalid form cannot acknowledge disclosure");
     }
-    assert(rejected, "Invalid form cannot acknowledge disclosure");
+    assertEqual(writes, 1, "Invalid reviews never update signup");
+    assert(
+      !hasCurrentEventDraftDisclosure(stored),
+      "Historical missing field remains unacknowledged"
+    );
+    await service.signup("guild", "event", "user", {
+      ...edit,
+      draftDisclosureVersion: EVENT_DRAFT_DISCLOSURE_VERSION,
+    });
+    assert(
+      hasCurrentEventDraftDisclosure(stored),
+      "Accepted current version persisted"
+    );
+    const newEdit = { ...edit, expectedSignupUpdatedAt: stored.updatedAt };
+    await service.signup("guild", "event", "user", newEdit);
+    assert(
+      !hasCurrentEventDraftDisclosure(stored),
+      "Unacknowledged replacement clears old consent"
+    );
+    stored = undefined;
+    await service.signup("guild", "event", "user", {
+      ...app,
+      draftDisclosureVersion: EVENT_DRAFT_DISCLOSURE_VERSION,
+    });
+    assert(
+      hasCurrentEventDraftDisclosure(stored),
+      "New signup can explicitly acknowledge disclosure"
+    );
+  } finally {
+    MojangAPI.uuidToUsername = reverse;
   }
-  assertEqual(writes, 1, "Invalid reviews never update signup");
-  assert(
-    !hasCurrentEventDraftDisclosure(stored),
-    "Historical missing field remains unacknowledged"
-  );
-  await service.signup("guild", "event", "user", {
-    ...edit,
-    draftDisclosureVersion: EVENT_DRAFT_DISCLOSURE_VERSION,
-  });
-  assert(
-    hasCurrentEventDraftDisclosure(stored),
-    "Accepted current version persisted"
-  );
-  const newEdit = { ...edit, expectedSignupUpdatedAt: stored.updatedAt };
-  await service.signup("guild", "event", "user", newEdit);
-  assert(
-    !hasCurrentEventDraftDisclosure(stored),
-    "Unacknowledged replacement clears old consent"
-  );
-  stored = undefined;
-  await service.signup("guild", "event", "user", {
-    ...app,
-    draftDisclosureVersion: EVENT_DRAFT_DISCLOSURE_VERSION,
-  });
-  assert(
-    hasCurrentEventDraftDisclosure(stored),
-    "New signup can explicitly acknowledge disclosure"
-  );
 });
 
 test("unlinked event form requires fresh verification and cannot silently switch UUID", async () => {
   const original = MojangAPI.usernameToUUID;
+  const originalReverse = MojangAPI.uuidToUsername;
   let resolved: string | null = primary;
   let transactions = 0;
   const db: any = {
-    player: { findUnique: async () => null, findFirst: async () => null },
+    player: { findUnique: async () => null, findRaw: async () => [] },
     $transaction: async () => {
       transactions++;
       throw new Error("unexpected write");
@@ -327,9 +474,11 @@ test("unlinked event form requires fresh verification and cannot silently switch
       minecraftUsername: verified.username,
       expectedMinecraftUUID: verified.uuid,
     };
+    MojangAPI.uuidToUsername = async () => null;
     for (const [next, message] of [
       [null, "Could not verify"],
       [replacement, "account changed"],
+      [primary, "identity service is unavailable"],
     ] as const) {
       resolved = next;
       let rejected = false;
@@ -343,17 +492,17 @@ test("unlinked event form requires fresh verification and cannot silently switch
     assertEqual(transactions, 0, "verification failure never reaches writes");
   } finally {
     MojangAPI.usernameToUUID = original;
+    MojangAPI.uuidToUsername = originalReverse;
   }
 });
 
 test("an event form started before an account switch cannot overwrite the new linked account", async () => {
-  let reads = 0;
   let signups = 0;
   const db: any = {
     player: {
       findUnique: async () => ({
-        primaryMinecraftAccount: reads++ === 0 ? primary : replacement,
-        latestIGN: reads === 1 ? "BeforeUpdate" : "CurrentName",
+        primaryMinecraftAccount: replacement,
+        latestIGN: "CurrentName",
       }),
       findFirst: async () => null,
       upsert: async () => {
@@ -385,10 +534,10 @@ test("an event form started before an account switch cannot overwrite the new li
       answers: {},
       formRevision: 0,
       acceptedTerms: true,
-      minecraftUsername: "BeforeUpdate",
+      expectedMinecraftUUID: primary,
     });
   } catch (error) {
-    rejected = String(error).includes("linked Minecraft account changed");
+    rejected = /account changed/i.test(String(error));
   }
   assert(rejected, "stale account changes force a fresh form");
   assertEqual(signups, 0, "stale form cannot create or edit a signup");
@@ -397,11 +546,14 @@ test("an event form started before an account switch cannot overwrite the new li
 test("username identity mutation updates live signups atomically and preserves history", async () => {
   const db = prismaClient as any;
   const originalTransaction = db.$transaction;
+  const originalFind = db.player.findUnique;
+  const originalReverse = MojangAPI.uuidToUsername;
   const player = {
     id: "player",
     discordSnowflake: "user",
     primaryMinecraftAccount: primary,
     latestIGN: "BeforeUpdate",
+    minecraftAccounts: ["BeforeUpdate"],
   };
   const rows = [
     {
@@ -444,34 +596,45 @@ test("username identity mutation updates live signups atomically and preserves h
       minecraftUsername: "Other",
       minecraftUUID: primary,
     },
-  ];
+  ].map((row, index) => ({
+    ...row,
+    id: "signup-" + index,
+    updatedAt: new Date(123),
+  }));
+  let lockedGame = false;
   let failSync = false;
   let conflictingOwner = false;
+  db.player.findUnique = async () => ({
+    ...player,
+    minecraftAccounts: [...player.minecraftAccounts],
+  });
+  MojangAPI.uuidToUsername = async (uuid) =>
+    uuid === replacement ? "CurrentName" : "Stale";
   db.$transaction = async (callback: any) => {
     // Commit only when every operation succeeds, matching Mongo transactions.
     const pendingPlayer = { ...player };
     const pendingRows = rows.map((row) => ({ ...row }));
     const tx = {
       player: {
-        findFirst: async ({ where }: any) => {
+        findUnique: async () => ({ ...pendingPlayer }),
+        findRaw: async ({ filter }: any) => {
           assertEqual(
-            where.NOT.id,
+            filter._id.$ne,
             player.id,
             "Recheck excludes original owner"
           );
           assertEqual(
-            where.OR[0].primaryMinecraftAccount.mode,
-            "insensitive",
-            "Recheck catches differently cased UUID ownership"
+            filter.$or[1].minecraftAccounts.$options,
+            "i",
+            "mixed-case history checked"
           );
-          return conflictingOwner ? { id: "concurrent-owner" } : null;
+          return conflictingOwner ? [{ _id: "concurrent-owner" }] : [];
         },
         updateMany: async ({ where, data }: any) => {
           if (
             where.id !== pendingPlayer.id ||
             where.primaryMinecraftAccount !==
-              pendingPlayer.primaryMinecraftAccount ||
-            where.latestIGN !== pendingPlayer.latestIGN
+              pendingPlayer.primaryMinecraftAccount
           )
             return { count: 0 };
           Object.assign(pendingPlayer, data);
@@ -483,41 +646,36 @@ test("username identity mutation updates live signups atomically and preserves h
           assertEqual(
             where.state.in.join(","),
             "OPEN,CLOSED",
-            "only currently open or closed events are selected"
+            "active events only"
           );
-          return [{ id: "open" }, { id: "closed" }];
+          return [
+            { id: "open", guildId: "one" },
+            { id: "closed", guildId: "two" },
+          ];
         },
+        findFirst: async ({ where }: any) => ({
+          id: where.id,
+          guildId: where.guildId,
+          revision: 0,
+          state: "OPEN",
+        }),
+        updateMany: async () => ({ count: 1 }),
       },
+      eventGame: { count: async () => (lockedGame ? 1 : 0) },
       eventSignup: {
-        updateMany: async ({ where, data }: any) => {
-          assertEqual(
-            where.discordUserId,
-            "user",
-            "scope by the player Discord ID"
-          );
-          assertEqual(
-            where.status.in.join(","),
-            "CONFIRMED,RESERVE",
-            "only active applications"
-          );
-          assertEqual(
-            where.eventId.in.join(","),
-            "open,closed",
-            "only live event IDs"
-          );
-          if (failSync) throw new Error("Event sync failed");
-          let updated = 0;
-          for (const row of pendingRows) {
-            if (
+        findMany: async ({ where }: any) =>
+          pendingRows.filter(
+            (row) =>
               row.discordUserId === where.discordUserId &&
-              where.status.in.includes(row.status) &&
-              where.eventId.in.includes(row.eventId)
-            ) {
-              Object.assign(row, data);
-              updated++;
-            }
-          }
-          return { count: updated };
+              where.status.in.includes(row.status)
+          ),
+        updateMany: async ({ where, data }: any) => {
+          if (failSync) throw new Error("Event sync failed");
+          const row = pendingRows.find((row) => row.id === where.id);
+          if (!row) return { count: 0 };
+          assertEqual(data.updatedAt, row.updatedAt, "edit tokens preserved");
+          Object.assign(row, data);
+          return { count: 1 };
         },
       },
     };
@@ -579,6 +737,50 @@ test("username identity mutation updates live signups atomically and preserves h
     );
 
     failSync = false;
+    lockedGame = true;
+    let blocked = false;
+    try {
+      await updatePlayerIdentityAndEventSignups(
+        player,
+        primary,
+        replacement,
+        "CurrentName"
+      );
+    } catch (error) {
+      blocked = /locked or ongoing/.test(String(error));
+    }
+    assert(blocked, "locked game prevents account correction");
+    assertEqual(
+      player.primaryMinecraftAccount,
+      primary,
+      "locked roster protects canonical account"
+    );
+    // Withdrawal retains the signup and can leave frozen roster evidence.
+    const originalStatuses = [rows[0].status, rows[1].status];
+    rows[0].status = rows[1].status = "WITHDRAWN";
+    try {
+      let withdrawnBlocked = false;
+      try {
+        await updatePlayerIdentityAndEventSignups(
+          player,
+          primary,
+          replacement,
+          "CurrentName"
+        );
+      } catch (error) {
+        withdrawnBlocked = /locked or ongoing/.test(String(error));
+      }
+      assert(withdrawnBlocked, "withdrawal does not bypass locked-game safety");
+      assertEqual(player.primaryMinecraftAccount, primary, "account preserved");
+      assertEqual(
+        rows[0].minecraftUUID,
+        primary,
+        "withdrawn evidence preserved"
+      );
+    } finally {
+      [rows[0].status, rows[1].status] = originalStatuses;
+    }
+    lockedGame = false;
     const updated = await updatePlayerIdentityAndEventSignups(
       player,
       primary,
@@ -631,6 +833,8 @@ test("username identity mutation updates live signups atomically and preserves h
     );
   } finally {
     db.$transaction = originalTransaction;
+    db.player.findUnique = originalFind;
+    MojangAPI.uuidToUsername = originalReverse;
   }
 });
 

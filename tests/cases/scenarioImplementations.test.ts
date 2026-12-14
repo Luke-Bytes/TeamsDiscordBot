@@ -1148,7 +1148,15 @@ test("Draft Roulette retains its ordinary named hands and does not query masked 
       isSendable: () => true,
       send: async () => ({ id: String(++counter), edit: async () => {} }),
     };
-    await session.initialize({ editReply: async () => {} });
+    await session.start(async () => {
+      throw new Error("Optional response expired");
+    });
+    assertEqual(
+      session.getState(),
+      "inProgress",
+      "Draft survives optional response failure"
+    );
+    assert(!!session.turnMessage, "Essential turn controls published");
     const progress = data().draft;
     assertEqual(queries, 0, "roulette does not need card statistics");
     assertEqual(progress.cardHints, undefined, "roulette state unchanged");

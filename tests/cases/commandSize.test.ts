@@ -37,6 +37,7 @@ test("all registered commands fit Discord's aggregate size limit in both scopes"
       "Old group is no longer registered"
     );
     const expected = [
+      "manage",
       "announce",
       "sides",
       "rooms",
@@ -65,7 +66,7 @@ test("all registered commands fit Discord's aggregate size limit in both scopes"
         "options" in games &&
         JSON.stringify(games.options?.map((o) => o.name)) ===
           JSON.stringify(expected),
-      "All 22 match operations retained"
+      "All 22 match operations retained with management entry"
     );
   }
 });

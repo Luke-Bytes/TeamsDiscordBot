@@ -126,14 +126,16 @@ export async function addRosterPlayers(
     throw new EventRequestError("Lock a scheduled game before adding players.");
   if (!inputs.length)
     throw new EventRequestError("Select at least one player.");
-  return eventGameService.mutate(
+  return eventGameService.mutateRoster(
     guild.id,
     game.eventId,
     game.number,
     async (tx, current) => {
       assertGameRevision(current, game.revision);
       if (!rosterLocked(current) || current.status !== "SCHEDULED")
-        throw new EventRequestError("This game no longer has an editable roster.");
+        throw new EventRequestError(
+          "This game no longer has an editable roster."
+        );
       const eligible = (await currentRosterEligibility(tx, current))
         .filter((row) => verifiedRosterTeam(current, row.teamId))
         .flatMap((row) => row.eligible);
@@ -166,28 +168,62 @@ export async function assignRosterSide(
   input: string,
   destination: string
 ) {
-  return eventGameService.mutate(guild.id, game.eventId, game.number, async (tx, current) => {
-    assertGameRevision(current, game.revision);
-    if (!rosterLocked(current) || current.status !== "SCHEDULED" || current.sides.length < 2)
-      throw new EventRequestError("Lock the roster and select playing sides before picking guests.");
-    if (gameRooms(current).length)
-      throw new EventRequestError("Clear the temporary rooms before changing guest picks.");
-    const player = resolveRosterPlayer(effectiveRoster(current), input);
-    if (current.sides.some((s) => s.teams.some((t) => t.teamId === player.teamId)))
-      throw new EventRequestError("This player is already on a playing team's side.");
-    const sideId = destination.toLowerCase() === "pool" ? "" : resolveGameSide(destination, current.sides);
-    if (player.sideId === sideId) return current;
-    const rows = await currentRosterEligibility(tx, current);
-    if (sideId && !rows.some((row) => row.eligible.some((p) => sameRosterIdentity(p, player))))
-      throw new EventRequestError("This player is no longer eligible for this event game.");
-    return tx.eventGame.update({
-      where: { id: current.id },
-      data: {
-        revision: { increment: 1 },
-        audit: { push: audit(rosterAssignAction, actor, null, player.sideId, { player, sideId }) },
-      },
-    });
-  });
+  return eventGameService.mutateRoster(
+    guild.id,
+    game.eventId,
+    game.number,
+    async (tx, current) => {
+      assertGameRevision(current, game.revision);
+      if (
+        !rosterLocked(current) ||
+        current.status !== "SCHEDULED" ||
+        current.sides.length < 2
+      )
+        throw new EventRequestError(
+          "Lock the roster and select playing sides before picking guests."
+        );
+      if (gameRooms(current).length)
+        throw new EventRequestError(
+          "Clear the temporary rooms before changing guest picks."
+        );
+      const player = resolveRosterPlayer(effectiveRoster(current), input);
+      if (
+        current.sides.some((s) =>
+          s.teams.some((t) => t.teamId === player.teamId)
+        )
+      )
+        throw new EventRequestError(
+          "This player is already on a playing team's side."
+        );
+      const sideId =
+        destination.toLowerCase() === "pool"
+          ? ""
+          : resolveGameSide(destination, current.sides);
+      if (player.sideId === sideId) return current;
+      const rows = await currentRosterEligibility(tx, current);
+      if (
+        sideId &&
+        !rows.some((row) =>
+          row.eligible.some((p) => sameRosterIdentity(p, player))
+        )
+      )
+        throw new EventRequestError(
+          "This player is no longer eligible for this event game."
+        );
+      return tx.eventGame.update({
+        where: { id: current.id },
+        data: {
+          revision: { increment: 1 },
+          audit: {
+            push: audit(rosterAssignAction, actor, null, player.sideId, {
+              player,
+              sideId,
+            }),
+          },
+        },
+      });
+    }
+  );
 }
 
 export async function swapRosterPlayer(
@@ -211,7 +247,7 @@ export async function swapRosterPlayer(
     throw new EventRequestError(
       "Incoming player is not an available substitute from the same team."
     );
-  return eventGameService.mutate(
+  return eventGameService.mutateRoster(
     guild.id,
     game.eventId,
     game.number,
@@ -222,8 +258,14 @@ export async function swapRosterPlayer(
         await currentRosterEligibility(tx, current)
       ).find((r) => r.teamId === outgoing.teamId);
       const roster = effectiveRoster(current);
-      if (outgoing.sideId && !current.teamIds.includes(outgoing.teamId) && gameRooms(current).length)
-        throw new EventRequestError("Clear temporary rooms before swapping an individually picked guest.");
+      if (
+        outgoing.sideId &&
+        !current.teamIds.includes(outgoing.teamId) &&
+        gameRooms(current).length
+      )
+        throw new EventRequestError(
+          "Clear temporary rooms before swapping an individually picked guest."
+        );
       if (
         !roster.some((p) => sameRosterIdentity(p, outgoing)) ||
         !currentEligible?.canRead ||

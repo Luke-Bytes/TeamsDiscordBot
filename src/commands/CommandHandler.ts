@@ -291,16 +291,20 @@ export class CommandHandler {
         ? () => {}
         : GameRecoveryCoordinator.enterOperation();
     if (!done) {
-      if (interaction.isRepliable()) {
-        try {
+      try {
+        if (interaction.isAutocomplete()) {
+          if (!interaction.responded) await interaction.respond([]);
+        } else if (interaction.isRepliable()) {
           await interaction.reply({
             content:
               GameRecoveryCoordinator.getBlockReason() ??
               "Game recovery is in progress.",
           });
-        } catch (error) {
-          console.warn("Failed to acknowledge blocked interaction", error);
         }
+      } catch (error) {
+        console.warn(
+          `Failed to acknowledge blocked interaction code=${discordErrorCode(error) ?? "other"}`
+        );
       }
       return;
     }
@@ -366,7 +370,9 @@ export class CommandHandler {
               commandAuditLog(
                 chatInteraction.user.tag,
                 chatInteraction.commandName,
-                chatInteraction.options.data
+                chatInteraction.commandName === "plan"
+                  ? []
+                  : chatInteraction.options.data
               )
             );
 
@@ -407,14 +413,14 @@ export class CommandHandler {
             cmd.name === interaction.commandName &&
             commandType(cmd) === ApplicationCommandType.ChatInput
         );
-        if (command?.handleAutocomplete) {
-          if (
-            requiresGuild(command) &&
-            !interaction.guildId &&
-            !interaction.guild
-          )
-            await interaction.respond([]);
-          else await command.handleAutocomplete(interaction);
+        if (
+          !command?.handleAutocomplete ||
+          (requiresGuild(command) && !interaction.guildId && !interaction.guild)
+        ) {
+          await interaction.respond([]);
+        } else {
+          await command.handleAutocomplete(interaction);
+          if (interaction.responded === false) await interaction.respond([]);
         }
       } else if (
         interaction.isButton() ||
@@ -456,13 +462,23 @@ export class CommandHandler {
       // Never print requestBody: interaction tokens can be embedded in it.
       console.error(
         `Interaction failed command=${"commandName" in interaction ? interaction.commandName : "component"} guild=${interaction.guildId ?? "dm"} code=${discordErrorCode(error) ?? "other"}`,
-        interaction.isModalSubmit()
-          ? "Modal processing failed"
-          : error instanceof Error
-            ? error.message
-            : String(error)
+        // Error messages can contain private plan data or Discord request details.
+        error instanceof Error ? error.name : "Non-error rejection"
       );
-      if (!interaction.isRepliable() || isUnknownInteraction(error)) return;
+      if (isUnknownInteraction(error)) return;
+      if (interaction.isAutocomplete()) {
+        if (!interaction.responded) {
+          try {
+            await interaction.respond([]);
+          } catch (replyError) {
+            console.warn(
+              `Autocomplete response failed code=${discordErrorCode(replyError) ?? "other"}`
+            );
+          }
+        }
+        return;
+      }
+      if (!interaction.isRepliable()) return;
 
       try {
         if (interaction.deferred || interaction.replied) {

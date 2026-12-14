@@ -1,7 +1,8 @@
-import type { Player } from "@prisma/client";
+import type { EventSignup, Player } from "@prisma/client";
 import { MojangAPI } from "../api/MojangAPI";
 import { RegistrationIdentity } from "../database/RegistrationIdentity";
 import { prismaClient } from "../database/prismaClient";
+import { EventRequestError } from "./EventRequestError";
 import {
   eventTransaction,
   lockEvent,
@@ -32,32 +33,38 @@ export function sameIdentity(a: LinkedIdentity, b: LinkedIdentity) {
 export async function assertUUIDOwner(
   tx: Pick<EventTransaction, "player">,
   uuid: string,
-  playerId: string
+  playerId?: string
 ) {
   if (!MojangAPI.validUUID(uuid)) throw new Error("Invalid linked UUID.");
   const match = { $regex: "^" + uuid + "$", $options: "i" };
   const owners = await tx.player.findRaw({
     filter: {
-      _id: { $ne: playerId },
+      ...(playerId === undefined ? {} : { _id: { $ne: playerId } }),
       $or: [{ primaryMinecraftAccount: match }, { minecraftAccounts: match }],
     },
     options: { projection: { _id: 1 }, limit: 1 },
   });
   if (!Array.isArray(owners) || owners.length)
-    throw new Error(RegistrationIdentity.ownershipConflict);
+    throw new EventRequestError(RegistrationIdentity.ownershipConflict);
 }
 
 export async function activeIdentitySignups(
   tx: Pick<EventTransaction, "standaloneEvent" | "eventSignup">,
-  discordUserId: string
+  discordUserId: string,
+  includeWithdrawn = false
 ) {
   const rows = await tx.eventSignup.findMany({
     where: {
       discordUserId,
-      status: { in: ["CONFIRMED", "RESERVE"] },
+      status: {
+        in: includeWithdrawn
+          ? ["CONFIRMED", "RESERVE", "WITHDRAWN"]
+          : ["CONFIRMED", "RESERVE"],
+      },
     },
     orderBy: { id: "asc" },
   });
+  if (!rows.length) return [];
   const events = await tx.standaloneEvent.findMany({
     where: {
       id: { in: rows.map((row) => row.eventId) },
@@ -70,6 +77,64 @@ export async function activeIdentitySignups(
     const event = active.get(row.eventId);
     return event ? [{ row, event }] : [];
   });
+}
+
+/** Batched display-only projection; no provider requests or writes. */
+export async function projectActiveSignupIdentities(
+  db: Pick<EventTransaction, "player">,
+  state: string,
+  rows: EventSignup[]
+): Promise<EventSignup[]> {
+  if (!["OPEN", "CLOSED"].includes(state)) return rows;
+
+  // Active applications display the current linked account, even if another
+  // registration workflow changed Player since the event was signed up for.
+  // Finished events and withdrawn applications retain their saved history.
+  const ids = rows
+    .filter((row) => ["CONFIRMED", "RESERVE"].includes(row.status))
+    .map((row) => row.discordUserId);
+  if (!ids.length) return rows;
+  const players = await db.player.findMany({
+    where: { discordSnowflake: { in: ids } },
+    select: {
+      discordSnowflake: true,
+      primaryMinecraftAccount: true,
+      latestIGN: true,
+    },
+  });
+  const byDiscord = new Map(players.map((p) => [p.discordSnowflake, p]));
+  return rows.map((row) => {
+    if (!["CONFIRMED", "RESERVE"].includes(row.status)) return row;
+    const player = byDiscord.get(row.discordUserId);
+    return MojangAPI.validUUID(player?.primaryMinecraftAccount) &&
+      MojangAPI.validateUsername(player.latestIGN ?? "")
+      ? {
+          ...row,
+          minecraftUUID: player.primaryMinecraftAccount,
+          minecraftUsername: player.latestIGN!,
+        }
+      : row;
+  });
+}
+
+/** Fail closed rather than silently replacing incompatible active accounts. */
+export async function compatibleActiveIdentitySignups(
+  tx: Pick<EventTransaction, "standaloneEvent" | "eventSignup">,
+  discordUserId: string,
+  uuid: string
+) {
+  const signups = await activeIdentitySignups(tx, discordUserId);
+  if (
+    signups.some(
+      ({ row }) =>
+        !MojangAPI.validUUID(row.minecraftUUID) ||
+        row.minecraftUUID.toLowerCase() !== uuid.toLowerCase()
+    )
+  )
+    throw new EventRequestError(
+      "Conflicting active event account; organiser review required."
+    );
+  return signups;
 }
 
 /** Read-only checks shared by preview and conditional persistence. */
@@ -85,17 +150,11 @@ export async function inspectVerifiedIdentity(
   if (!current || !sameIdentity(current, expected))
     throw new Error("Stored identity changed; obtain fresh verification.");
   await assertUUIDOwner(tx, uuid, expected.id);
-  const signups = await activeIdentitySignups(tx, expected.discordSnowflake);
-  if (
-    signups.some(
-      ({ row }) =>
-        !MojangAPI.validUUID(row.minecraftUUID) ||
-        row.minecraftUUID.toLowerCase() !== uuid.toLowerCase()
-    )
-  )
-    throw new Error(
-      "Conflicting active event account; organiser review required."
-    );
+  const signups = await compatibleActiveIdentitySignups(
+    tx,
+    expected.discordSnowflake,
+    uuid
+  );
 
   const changed = signups.filter(({ row }) => row.minecraftUsername !== name);
   if (
@@ -135,14 +194,17 @@ export async function assertIdentityMaintenanceReady(
 
 /**
  * Persist a freshly verified same-account name. Caller owns the identity queue
- * and transaction. No provider calls, account switching, or historical writes.
- * Maintenance mode requires externally enforced exclusive writer access.
+ * and transaction, and must accept fresh evidence through observe() first.
+ * Pass an alreadyLockedEventId only for an event locked by this transaction.
+ * No provider calls, account switching, or historical writes. Maintenance
+ * mode instead requires externally enforced exclusive writer access.
  */
 export async function persistVerifiedIdentity(
   tx: EventTransaction,
   expected: LinkedIdentity,
   name: string,
-  maintenance = false
+  maintenance = false,
+  alreadyLockedEventId?: string
 ) {
   const { current, signups, changed, accounts, playerChanged, uuid } =
     await inspectVerifiedIdentity(tx, expected, name);
@@ -156,6 +218,7 @@ export async function persistVerifiedIdentity(
     for (const event of changed
       .map((entry) => entry.event)
       .sort((a, b) => a.id.localeCompare(b.id))) {
+      if (event.id === alreadyLockedEventId) continue;
       const locked = await lockEvent(tx, event.guildId, event.id);
       if (!["OPEN", "CLOSED"].includes(locked.state))
         throw new Error("Event is no longer active.");
@@ -218,26 +281,31 @@ export function refreshLinkedIdentity(
   if ((recent.get(discordUserId) ?? 0) > Date.now())
     return Promise.resolve("busy");
   if (pending.size >= maxConcurrent) return Promise.resolve("busy");
-  const work = (async (): Promise<RefreshOutcome> => {
-    const player = await db.player.findUnique({
-      where: { discordSnowflake: discordUserId },
-    });
-    if (!player || !MojangAPI.validUUID(player.primaryMinecraftAccount))
-      return "missing";
-    const name = await MojangAPI.uuidToUsername(
-      player.primaryMinecraftAccount,
-      true
-    );
-    if (!name) return "unavailable";
-    await RegistrationIdentity.serializeMutation(() =>
-      eventTransaction(db, async (tx) => {
-        if (eligible && !(await eligible(tx)))
-          throw new Error("Registration changed.");
-        return persistVerifiedIdentity(tx, player, name);
-      })
-    );
-    return "verified";
-  })()
+  const work = RegistrationIdentity.observe(
+    discordUserId,
+    async (accept): Promise<RefreshOutcome> => {
+      const player = await db.player.findUnique({
+        where: { discordSnowflake: discordUserId },
+      });
+      if (!player || !MojangAPI.validUUID(player.primaryMinecraftAccount))
+        return "missing";
+      const name = await MojangAPI.uuidToUsername(
+        player.primaryMinecraftAccount,
+        true
+      );
+      if (!name) return "unavailable";
+      await RegistrationIdentity.serializeMutation(() => {
+        if (!accept())
+          throw new Error("A newer identity observation was accepted.");
+        return eventTransaction(db, async (tx) => {
+          if (eligible && !(await eligible(tx)))
+            throw new Error("Registration changed.");
+          return persistVerifiedIdentity(tx, player, name);
+        });
+      });
+      return "verified";
+    }
+  )
     .catch((): RefreshOutcome => "conflict")
     .finally(() => {
       pending.delete(discordUserId);

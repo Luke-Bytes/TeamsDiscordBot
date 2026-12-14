@@ -3,7 +3,6 @@ import {
   ButtonBuilder,
   ButtonInteraction,
   ButtonStyle,
-  ChatInputCommandInteraction,
   EmbedBuilder,
   Message,
   MessageFlags,
@@ -14,9 +13,11 @@ import type { GameInstance } from "../../../database/GameInstance";
 import { GameInstance as Game } from "../../../database/GameInstance";
 import { Channels } from "../../../Channels";
 import { escapeIgn } from "../../../util/Utils";
+import { bestEffortPresentation } from "../../../util/DiscordFailures";
 import { addPlayerListFields } from "../../../util/PlayerListFields";
 import TeamCommand from "../../../commands/TeamCommand";
 import {
+  TeamPickingResponse,
   TeamPickingSession,
   TeamPickingSessionState,
 } from "../../teams/TeamPickingSession";
@@ -227,7 +228,12 @@ export class ScenarioDraftSession extends TeamPickingSession {
       ],
     };
   }
-  async initialize(interaction: ChatInputCommandInteraction): Promise<void> {
+  async initialize(interaction: TeamPickingResponse): Promise<void> {
+    await this.start((content) => interaction.editReply(content));
+  }
+
+  /** The scenario activation hook does not own a slash-command interaction. */
+  async start(notify?: (content: string) => Promise<unknown>): Promise<void> {
     if (!Channels.teamPicking?.isSendable())
       throw new Error("Team picking channel is unavailable.");
     const red = this.game.getCaptainOfTeam("RED")?.discordSnowflake;
@@ -293,9 +299,10 @@ export class ScenarioDraftSession extends TeamPickingSession {
       `**${this.mode === "masked" ? "Masked Draft" : "Draft Roulette"} starts!** ${first} has the first pick. Captains have two minutes for the first pick and one minute thereafter. Organiser confirmation and role sync occur only after all selections.`
     );
     await this.publishTurn();
-    await interaction.editReply(
-      "Scenario draft has started in the team picking channel."
-    );
+    if (notify)
+      await bestEffortPresentation("scenario-draft.started", () =>
+        notify("Scenario draft has started in the team picking channel.")
+      );
   }
   private async publishTurn(): Promise<void> {
     if (this.state !== "inProgress" || !this.progress || this.progress.finished)

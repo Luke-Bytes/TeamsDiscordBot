@@ -43,7 +43,14 @@ export function gameRooms(game: Pick<EventGame, "audit">): GameRoom[] {
       new Set(value.roleIds).size !== value.roleIds.length ||
       (value.memberIds !== undefined &&
         (!Array.isArray(value.memberIds) ||
-          value.memberIds.some((id) => typeof id !== "string" || !/^\d{17,20}$/.test(id) || value.roleIds.includes(id) || id === value.botId || id === value.organiserId) ||
+          value.memberIds.some(
+            (id) =>
+              typeof id !== "string" ||
+              !/^\d{17,20}$/.test(id) ||
+              value.roleIds.includes(id) ||
+              id === value.botId ||
+              id === value.organiserId
+          ) ||
           new Set(value.memberIds).size !== value.memberIds.length ||
           value.memberIds.length + value.roleIds.length + 3 > 100)) ||
       !(

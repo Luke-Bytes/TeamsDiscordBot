@@ -95,6 +95,240 @@ import { GameRecoveryCoordinator } from "../../src/logic/ActiveGameRecovery";
 import { ConfigManager } from "../../src/ConfigManager";
 import { createChatInputInteraction } from "../framework/mocks";
 
+import { EventGameManagementPanel } from "../../src/commands/EventGameManagementPanel";
+import {
+  gameActions,
+  pageChoices,
+} from "../../src/commands/EventGameManagementViews";
+import {
+  chooseGameSelection,
+  selectionState,
+  saveGameSelection,
+} from "../../src/commands/EventGamePanelSelections";
+import {
+  claimEventVoiceMove,
+  requireEventVoiceClaim,
+  withEventVoiceMutation,
+} from "../../src/logic/EventVoiceMoveClaim";
+import type {
+  ChatInputCommandInteraction,
+  ButtonInteraction,
+  StringSelectMenuInteraction,
+  InteractionEditReplyOptions,
+  GuildMember,
+} from "discord.js";
+import type { StandaloneEvent } from "@prisma/client";
+
+test("match management binds confirmations to owner, original match and revision", async () => {
+  const eventId = "012345678901234567890123";
+  let current = fixture({
+    id: "112345678901234567890123",
+    eventId,
+    status: "SCHEDULED",
+    result: null,
+    audit: [savedRosterAudit("LOCK_ROSTER", "organiser")],
+  });
+  const original = {
+    get: eventService.get,
+    gameGet: eventGameService.get,
+    start: eventGameService.start,
+  };
+  let allowed = true,
+    writes = 0;
+  const member = {
+    roles: { cache: new Set([ConfigManager.getConfig().roles.organiserRole]) },
+  } as unknown as GuildMember;
+  const guild = {
+    id: "guild",
+    members: {
+      fetch: async () => (allowed ? member : { roles: { cache: new Set() } }),
+    },
+  } as unknown as Guild;
+  const panel = new EventGameManagementPanel();
+  let payload: InteractionEditReplyOptions | undefined;
+  let error = "";
+  const editReply = async (p: InteractionEditReplyOptions) => {
+    payload = p;
+  };
+  const base = {
+    guild,
+    guildId: guild.id,
+    channelId: "channel",
+    user: { id: "organiser" },
+    member,
+    editReply,
+  };
+  function id(action: string) {
+    const rows = payload?.components as readonly {
+      toJSON(): { components: { custom_id?: string }[] };
+    }[];
+    const component = rows
+      .flatMap((row) => row.toJSON().components)
+      .find((c) => c.custom_id?.startsWith("ux:eg:" + action + ":"));
+    assert(component?.custom_id, "Expected " + action + " control");
+    return component!.custom_id!;
+  }
+  async function open(user = "organiser") {
+    await panel.open({
+      ...base,
+      user: { id: user },
+      options: { getString: () => eventId, getInteger: () => 1 },
+    } as unknown as ChatInputCommandInteraction);
+  }
+  async function control(customId: string, value?: string, user = "organiser") {
+    error = "";
+    const i = {
+      ...base,
+      user: { id: user },
+      customId,
+      values: value ? [value] : [],
+      isButton: () => value === undefined,
+      isStringSelectMenu: () => value !== undefined,
+      isModalSubmit: () => false,
+      deferUpdate: async () => {},
+      reply: async (p: { content: string }) => {
+        error = p.content;
+      },
+      followUp: async (p: { content: string }) => {
+        error = p.content;
+      },
+    };
+    await panel.handle(
+      i as unknown as ButtonInteraction | StringSelectMenuInteraction
+    );
+  }
+  try {
+    eventService.get = async () =>
+      ({ id: eventId, state: "OPEN", title: "Cup" }) as StandaloneEvent;
+    eventGameService.get = async (guildId, event, number) => {
+      assertEqual(guildId, guild.id, "Guild bound");
+      assertEqual(event, eventId, "Event bound");
+      assertEqual(number, 1, "Original match bound");
+      return current;
+    };
+    eventGameService.start = async (
+      _guild,
+      event,
+      number,
+      _actor,
+      _at,
+      revision
+    ) => {
+      assertEqual(event, eventId, "Saved event");
+      assertEqual(number, 1, "Saved match");
+      assertEqual(revision, current.revision, "Revision at write");
+      writes++;
+      current = {
+        ...current,
+        status: "IN_PROGRESS",
+        revision: current.revision + 1,
+      };
+      return current;
+    };
+    await open();
+    await control(id("select"), "start");
+    const first = id("confirm");
+    await control(first, undefined, "another");
+    assert(error.includes("another organiser"), "Foreign owner refused");
+    await open("second");
+    await control(id("select"), "start", "second");
+    const second = id("confirm");
+    await control(first);
+    assertEqual(writes, 1, "Confirmed once");
+    await control(first);
+    assert(error.length > 0, "Replay rejected");
+    await control(second, undefined, "second");
+    assert(error.length > 0, "Competing stale revision rejected");
+    assertEqual(writes, 1, "No duplicate mutation");
+    current = { ...current, status: "SCHEDULED" };
+    await open();
+    await control(id("select"), "start");
+    allowed = false;
+    await control(id("confirm"));
+    assert(error.includes("no longer have permission"), "Fresh role check");
+    assertEqual(writes, 1, "Role loss blocks writes");
+  } finally {
+    eventService.get = original.get;
+    eventGameService.get = original.gameGet;
+    eventGameService.start = original.start;
+  }
+});
+
+test("match selections page all candidates and append two without replacement", async () => {
+  const game = fixture({ status: "SCHEDULED", result: null });
+  const players = Array.from({ length: 53 }, (_, index) =>
+    player(String(index), teams[0].id, sides[0].id)
+  );
+  const initial = selectionState(
+    { eventId: game.eventId, game },
+    { mode: "add", players, selected: [] }
+  );
+  assert(initial.kind === "select", "Selection opened");
+  if (initial.kind !== "select") return;
+  const pages = [0, 1, 2].flatMap(
+    (index) => pageChoices(initial.choices, index).items
+  );
+  assertEqual(
+    new Set(pages.map((p) => p.value)).size,
+    53,
+    "Every player remains selectable"
+  );
+  const first = await chooseGameSelection({} as Guild, initial, "0");
+  if (first.kind !== "select") throw new Error("Expected selection");
+  const second = await chooseGameSelection({} as Guild, first, "52");
+  if (second.kind !== "select") throw new Error("Expected selection");
+  const confirmed = saveGameSelection(second);
+  assert(
+    confirmed.kind === "confirm" && confirmed.mutation.action === "add",
+    "Append operation selected"
+  );
+  if (confirmed.kind === "confirm" && confirmed.mutation.action === "add")
+    assertEqual(
+      confirmed.mutation.players.join(","),
+      "0,52",
+      "Both late players retained"
+    );
+  assert(
+    !gameActions(fixture(), false).some((c) => c.value === "start"),
+    "Finished events read-only"
+  );
+});
+
+test("voice and roster operation admission prevents overlapping same-event changes", async () => {
+  const release = claimEventVoiceMove("guild-test", "match-event");
+  try {
+    let blocked = false;
+    try {
+      await withEventVoiceMutation("guild-test", "match-event", async () => {
+        throw new Error("must not enter");
+      });
+    } catch (e) {
+      blocked =
+        e instanceof Error && e.message.includes("voice or room operation");
+    }
+    assert(blocked, "Same event mutation blocked before transaction");
+    assertEqual(
+      await withEventVoiceMutation("guild-test", "other-event", async () => 42),
+      42,
+      "Independent event not blocked"
+    );
+    rejects(() => claimEventVoiceMove("guild-test", "other-event"));
+    requireEventVoiceClaim("guild-test", release);
+  } finally {
+    release();
+  }
+  await withEventVoiceMutation("guild-test", "match-event", async () => {
+    rejects(() => claimEventVoiceMove("guild-test", "match-event"));
+  });
+  const next = claimEventVoiceMove("guild-test", "match-event");
+  try {
+    release();
+    requireEventVoiceClaim("guild-test", next);
+  } finally {
+    next();
+  }
+});
+
 const teams = ["eggs", "wized", "meramii", "banting"].map((name, i) => ({
   id: "id" + i,
   name,
@@ -174,37 +408,115 @@ function savedRosterAudit(
 }
 test("individual guests retain their team and receive only their selected side's access", () => {
   const selected = parseGameSides("red=eggs|blue=wized", teams);
-  const a = { ...player("20000000000000001", teams[2].id, ""), minecraftUsername: "GuestOne" };
-  const b = { ...player("20000000000000002", teams[2].id, ""), minecraftUsername: "GuestTwo" };
-  const c = { ...player("20000000000000003", teams[2].id, ""), minecraftUsername: "GuestThree" };
+  const a = {
+    ...player("20000000000000001", teams[2].id, ""),
+    minecraftUsername: "GuestOne",
+  };
+  const b = {
+    ...player("20000000000000002", teams[2].id, ""),
+    minecraftUsername: "GuestTwo",
+  };
+  const c = {
+    ...player("20000000000000003", teams[2].id, ""),
+    minecraftUsername: "GuestThree",
+  };
   const game = fixture({
     sides: selected,
     teamIds: selected.flatMap((side) => side.teams.map((team) => team.teamId)),
     invitedTeams: teams.map((team) => ({ teamId: team.id, name: team.name })),
-    availability: [{ teamId: a.teamId, verified: true, eligible: [a, b, c], available: [a, b] }],
+    availability: [
+      {
+        teamId: a.teamId,
+        verified: true,
+        eligible: [a, b, c],
+        available: [a, b],
+      },
+    ],
     audit: [
       savedRosterAudit("LOCK_ROSTER", "organiser"),
-      savedRosterAudit("ASSIGN_ROSTER_SIDE", "organiser", null, null, { player: a, sideId: selected[0].id }),
-      savedRosterAudit("ASSIGN_ROSTER_SIDE", "organiser", null, null, { player: b, sideId: selected[1].id }),
+      savedRosterAudit("ASSIGN_ROSTER_SIDE", "organiser", null, null, {
+        player: a,
+        sideId: selected[0].id,
+      }),
+      savedRosterAudit("ASSIGN_ROSTER_SIDE", "organiser", null, null, {
+        player: b,
+        sideId: selected[1].id,
+      }),
     ],
   });
-  assertEqual(guestRoster(game, selected[0].id)[0].signupId, a.signupId, "Red guest");
-  assertEqual(guestRoster(game, selected[1].id)[0].signupId, b.signupId, "Blue guest");
-  assertEqual(participantTeams(game).filter((team) => team.id === a.teamId).length, 1, "Original guest team recorded once");
+  assertEqual(
+    guestRoster(game, selected[0].id)[0].signupId,
+    a.signupId,
+    "Red guest"
+  );
+  assertEqual(
+    guestRoster(game, selected[1].id)[0].signupId,
+    b.signupId,
+    "Blue guest"
+  );
+  assertEqual(
+    participantTeams(game).filter((team) => team.id === a.teamId).length,
+    1,
+    "Original guest team recorded once"
+  );
   const grants = roomOverwrites("guild", {
-    key: "red:voice", token: "token", kind: "voice", voiceAccess: "connect-only",
-    name: "eggs", categoryId: "category", roleIds: ["role-eggs"],
-    memberIds: [a.discordUserId], organiserId: "organiser", botId: "bot",
-    channelId: null, removed: false,
+    key: "red:voice",
+    token: "token",
+    kind: "voice",
+    voiceAccess: "connect-only",
+    name: "eggs",
+    categoryId: "category",
+    roleIds: ["role-eggs"],
+    memberIds: [a.discordUserId],
+    organiserId: "organiser",
+    botId: "bot",
+    channelId: null,
+    removed: false,
   });
   assertEqual(grants[0].deny, P.Connect, "Everyone denied only Connect");
-  assertEqual(grants.find((grant) => grant.id === a.discordUserId)?.allow, P.Connect, "Guest can connect");
-  assert(!grants.some((grant) => grant.id === b.discordUserId || grant.id === "role-meramii"), "Opposite guest and source team not granted access");
-  const swapped = { ...game, audit: [...game.audit, savedRosterAudit("SWAP_ROSTER", "organiser", null, a, c)] };
-  assertEqual(guestRoster(swapped, selected[0].id)[0].signupId, c.signupId, "Guest replacement inherits selected side");
-  const returned = { ...game, audit: [...game.audit, savedRosterAudit("ASSIGN_ROSTER_SIDE", "organiser", null, null, { player: a, sideId: "" })] };
-  assertEqual(guestRoster(returned).length, 1, "Returning to pool removes the assignment");
-  assertEqual(effectiveRoster(returned).length, 2, "Returning to pool preserves the roster");
+  assertEqual(
+    grants.find((grant) => grant.id === a.discordUserId)?.allow,
+    P.Connect,
+    "Guest can connect"
+  );
+  assert(
+    !grants.some(
+      (grant) => grant.id === b.discordUserId || grant.id === "role-meramii"
+    ),
+    "Opposite guest and source team not granted access"
+  );
+  const swapped = {
+    ...game,
+    audit: [
+      ...game.audit,
+      savedRosterAudit("SWAP_ROSTER", "organiser", null, a, c),
+    ],
+  };
+  assertEqual(
+    guestRoster(swapped, selected[0].id)[0].signupId,
+    c.signupId,
+    "Guest replacement inherits selected side"
+  );
+  const returned = {
+    ...game,
+    audit: [
+      ...game.audit,
+      savedRosterAudit("ASSIGN_ROSTER_SIDE", "organiser", null, null, {
+        player: a,
+        sideId: "",
+      }),
+    ],
+  };
+  assertEqual(
+    guestRoster(returned).length,
+    1,
+    "Returning to pool removes the assignment"
+  );
+  assertEqual(
+    effectiveRoster(returned).length,
+    2,
+    "Returning to pool preserves the roster"
+  );
 });
 
 test("lock confirmation uses structured roster fields, truthful status and bounded pages", () => {
@@ -412,15 +724,26 @@ test("locked rosters preserve original evidence and derive live substitutes and 
     ],
   };
   assertEqual(
-    effectiveRoster(added).map((p) => p.signupId).join(","),
+    effectiveRoster(added)
+      .map((p) => p.signupId)
+      .join(","),
     [a, b, c].map((p) => p.signupId).join(","),
     "Late additions do not replace starters"
   );
-  assertEqual(added.availability[0].available.length, 1, "Frozen evidence retained");
-  rejects(() => effectiveRoster({
-    ...added,
-    audit: [...added.audit, savedRosterAudit("ADD_ROSTER", "actor", null, undefined, [b])],
-  }));
+  assertEqual(
+    added.availability[0].available.length,
+    1,
+    "Frozen evidence retained"
+  );
+  rejects(() =>
+    effectiveRoster({
+      ...added,
+      audit: [
+        ...added.audit,
+        savedRosterAudit("ADD_ROSTER", "actor", null, undefined, [b]),
+      ],
+    })
+  );
   const reconfirmed = rosterAvailability(
     swapped,
     a.teamId,
@@ -1022,7 +1345,11 @@ test("event game side rooms are private, persisted, retryable and cleaned up wit
     game = { ...game, status: "COMPLETED" };
     redChannel.members.set("present", {});
     await failed(() => run());
-    assertEqual(gameRooms(game).length, 4, "Occupied voice prevents room cleanup");
+    assertEqual(
+      gameRooms(game).length,
+      4,
+      "Occupied voice prevents room cleanup"
+    );
     redChannel.members.clear();
     discord.failDelete.add(red.channelId);
     await failed(() => run());

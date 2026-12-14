@@ -2,7 +2,11 @@ import { randomUUID } from "crypto";
 import type { EventGame, EventGameAvailability } from "@prisma/client";
 import type { Guild } from "discord.js";
 import { prismaClient } from "../database/prismaClient";
-import { eventGameService, audit } from "./EventGameService";
+import {
+  eventGameService,
+  audit,
+  assertGameRevision,
+} from "./EventGameService";
 import { eligiblePlayers } from "./EventGameRules";
 import { reactionUsers } from "./EventGameDiscord";
 import type { EventTransaction } from "./EventTransaction";
@@ -102,7 +106,8 @@ export async function closeAvailability(
   g: EventGame,
   actor: string,
   acceptUnknown: boolean,
-  activateRoster = false
+  activateRoster = false,
+  expectedRevision?: number
 ) {
   if (
     activateRoster &&
@@ -111,11 +116,13 @@ export async function closeAvailability(
   )
     await reconcileBeforeLock(guild, g).catch(() => undefined);
   const token = randomUUID();
-  const closing = await eventGameService.mutate(
+  const closing = await eventGameService.mutateRoster(
     guild.id,
     g.eventId,
     g.number,
     async (tx, current) => {
+      if (expectedRevision !== undefined)
+        assertGameRevision(current, expectedRevision);
       if (activateRoster && current.status !== "SCHEDULED")
         throw new EventRequestError("Only scheduled games can lock rosters.");
       if (current.availabilityStatus === "CLOSED") {
@@ -176,7 +183,7 @@ export async function closeAvailability(
   );
   if (closing.availabilityStatus === "CLOSED") return closing;
   const rows = await collect(guild, closing, closing.availability);
-  return eventGameService.mutate(
+  return eventGameService.mutateRoster(
     guild.id,
     g.eventId,
     g.number,
@@ -223,15 +230,18 @@ export async function cancelAvailability(
   guildId: string,
   g: EventGame,
   actor: string,
-  reason: string
+  reason: string,
+  expectedRevision?: number
 ) {
   if (!reason.trim())
     throw new EventRequestError("Supply a cancellation reason.");
-  return eventGameService.mutate(
+  return eventGameService.mutateRoster(
     guildId,
     g.eventId,
     g.number,
     async (tx, current) => {
+      if (expectedRevision !== undefined)
+        assertGameRevision(current, expectedRevision);
       if (current.availabilityStatus === "CANCELLED") return current;
       if (current.availabilityStatus === "CLOSED")
         throw new EventRequestError(

@@ -92,10 +92,12 @@ test("E2E happy path: announce -> register -> nominate -> set captains -> random
     const origUsernameToUUID = (MojangAPI as any).usernameToUUID;
     const origUuidToUsername = (MojangAPI as any).uuidToUsername;
     const origFindFirst = (prismaClient as any).player.findFirst;
+    const origFindRaw = (prismaClient as any).player.findRaw;
     const origFindUnique = (prismaClient as any).player.findUnique;
     const origByDiscord = (prismaClient as any).player.byDiscordSnowflake;
     const origCreate = (prismaClient as any).player.create;
     const origUpdate = (prismaClient as any).player.update;
+    const origTransaction = prismaClient.$transaction;
     const origSaveGame = (prismaClient as any).game.saveGameFromInstance;
     const origMarkCleanup = (prismaClient as any).game.updateMany;
     const origAfterGameSaved = SeasonService.afterGameSaved;
@@ -153,6 +155,19 @@ test("E2E happy path: announce -> register -> nominate -> set captains -> random
         }
         return null;
       };
+      (prismaClient as any).player.findRaw = async ({ filter }: any) => {
+        const regex = new RegExp(
+          filter.$or[0].primaryMinecraftAccount.$regex,
+          "i"
+        );
+        return [...idToPlayer.values()].filter(
+          (p) =>
+            p.id !== filter._id?.$ne &&
+            [p.primaryMinecraftAccount, ...p.minecraftAccounts].some((name) =>
+              regex.test(name ?? "")
+            )
+        );
+      };
       (prismaClient as any).player.findUnique = async ({ where }: any) => {
         if (where.discordSnowflake)
           return idToPlayer.get(where.discordSnowflake) || null;
@@ -184,6 +199,16 @@ test("E2E happy path: announce -> register -> nominate -> set captains -> random
         if (rec) Object.assign(rec, data);
         return rec;
       };
+      (prismaClient as any).$transaction = async (work: any) =>
+        work({
+          player: {
+            findRaw: (args: any) => prismaClient.player.findRaw(args),
+            findUnique: (args: any) => prismaClient.player.findUnique(args),
+            update: (args: any) => prismaClient.player.update(args),
+          },
+          eventSignup: { findMany: async () => [] },
+          standaloneEvent: { findMany: async () => [] },
+        });
       (prismaClient as any).playerPunishment = {
         findFirst: async () => null,
         findMany: async () => [],
@@ -426,10 +451,12 @@ test("E2E happy path: announce -> register -> nominate -> set captains -> random
       (MojangAPI as any).usernameToUUID = origUsernameToUUID;
       (MojangAPI as any).uuidToUsername = origUuidToUsername;
       (prismaClient as any).player.findFirst = origFindFirst;
+      (prismaClient as any).player.findRaw = origFindRaw;
       (prismaClient as any).player.findUnique = origFindUnique;
       (prismaClient as any).player.byDiscordSnowflake = origByDiscord;
       (prismaClient as any).player.create = origCreate;
       (prismaClient as any).player.update = origUpdate;
+      prismaClient.$transaction = origTransaction;
       (prismaClient as any).game.saveGameFromInstance = origSaveGame;
       (prismaClient as any).game.updateMany = origMarkCleanup;
       SeasonService.afterGameSaved = origAfterGameSaved;

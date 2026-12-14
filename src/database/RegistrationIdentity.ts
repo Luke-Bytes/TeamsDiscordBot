@@ -1,4 +1,4 @@
-import type { Player, Prisma } from "@prisma/client";
+import type { Player } from "@prisma/client";
 import { MojangAPI } from "../api/MojangAPI";
 
 /** Operation-local evidence, bound to the original profile and match. */
@@ -7,26 +7,60 @@ export class RegistrationIdentity {
   // Network verification stays outside this queue. This is process-local;
   // multiple bot processes still require a durable unique ownership constraint.
   private static mutationTail: Promise<unknown> = Promise.resolve();
+  private static queued = 0;
+  private static readonly maxPending = 128;
+  private static readonly observations = new Map<
+    string,
+    { issued: number; accepted: number; active: number }
+  >();
+  private static observing = 0;
 
   static serializeMutation<T>(work: () => Promise<T>): Promise<T> {
-    const result = this.mutationTail.then(work);
+    if (this.queued >= this.maxPending)
+      return Promise.reject(
+        new Error("Identity service is busy; retry later.")
+      );
+    this.queued++;
+    const result = this.mutationTail.then(work).finally(() => this.queued--);
     this.mutationTail = result.catch(() => undefined);
     return result;
   }
 
+  /**
+   * Order overlapping provider observations by invocation, not completion.
+   * Keep the high-water mark until the last overlapping request exits, even
+   * when the newer observation required no write. Accept only in the writer
+   * queue, before attempting persistence (including unknown commit outcomes).
+   */
+  static async observe<T>(
+    discordSnowflake: string,
+    work: (accept: () => boolean) => Promise<T>
+  ): Promise<T> {
+    if (this.observing >= this.maxPending)
+      throw new Error("Identity service is busy; retry later.");
+    const state = this.observations.get(discordSnowflake) ?? {
+      issued: 0,
+      accepted: 0,
+      active: 0,
+    };
+    this.observations.set(discordSnowflake, state);
+    const order = ++state.issued;
+    state.active++;
+    this.observing++;
+    try {
+      return await work(() => {
+        if (order < state.accepted) return false;
+        state.accepted = order;
+        return true;
+      });
+    } finally {
+      this.observing--;
+      if (--state.active === 0) this.observations.delete(discordSnowflake);
+    }
+  }
+
   static readonly ownershipConflict =
     "That Minecraft account is already linked to another member.";
-
-  static ownershipConditions(uuid: string): Prisma.PlayerWhereInput[] {
-    return [
-      { primaryMinecraftAccount: { equals: uuid, mode: "insensitive" } },
-      {
-        minecraftAccounts: {
-          hasSome: [uuid.toLowerCase(), uuid.toUpperCase()],
-        },
-      },
-    ];
-  }
 
   private constructor(
     readonly discordSnowflake: string,

@@ -322,8 +322,10 @@ test("Massregister during active session does not duplicate players", () =>
     const origGetMember = DiscordUtil.getGuildMember;
     const db = prismaClient as any;
     const origFindFirst = db.player.findFirst;
+    const origFindRaw = db.player.findRaw;
     const origByDiscord = db.player.byDiscordSnowflake;
     const origUpdate = db.player.update;
+    const origTransaction = db.$transaction;
     const origSeason = db.season;
     const origStats = db.playerStats;
     const origPunishment = db.playerPunishment;
@@ -356,11 +358,32 @@ test("Massregister during active session does not duplicate players", () =>
       });
       db.player.findFirst = async ({ where }: any) =>
         records.find((row) => row.latestIGN === where.latestIGN) ?? null;
+      db.player.findRaw = async ({ filter }: any) => {
+        const uuid = new RegExp(
+          filter.$or[0].primaryMinecraftAccount.$regex,
+          "i"
+        );
+        return records.filter(
+          (row) =>
+            row.id !== filter._id?.$ne && uuid.test(row.primaryMinecraftAccount)
+        );
+      };
       db.player.byDiscordSnowflake = async (id: string) =>
         records.find((row) => row.discordSnowflake === id) ?? null;
       db.player.update = async () => {
         throw new Error("Unchanged identity must not be written");
       };
+      db.$transaction = async (work: any) =>
+        work({
+          player: {
+            findRaw: (args: any) => db.player.findRaw(args),
+            findUnique: async ({ where }: any) =>
+              records.find((row) => row.id === where.id) ?? null,
+            updateMany: db.player.update,
+          },
+          eventSignup: { findMany: async () => [] },
+          standaloneEvent: { findMany: async () => [] },
+        });
       db.season = { findFirst: async () => ({ id: "mass-season" }) };
       db.playerStats = { findUnique: async () => ({ elo: 1000 }) };
       db.playerPunishment = { findFirst: async () => null };
@@ -395,8 +418,10 @@ test("Massregister during active session does not duplicate players", () =>
       (DiscordUtil as any).cleanUpAllChannelMessages = origClean;
       (DiscordUtil as any).getGuildMember = origGetMember;
       db.player.findFirst = origFindFirst;
+      db.player.findRaw = origFindRaw;
       db.player.byDiscordSnowflake = origByDiscord;
       db.player.update = origUpdate;
+      db.$transaction = origTransaction;
       db.season = origSeason;
       db.playerStats = origStats;
       db.playerPunishment = origPunishment;

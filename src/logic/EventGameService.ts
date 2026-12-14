@@ -8,7 +8,13 @@ import { prismaClient } from "../database/prismaClient";
 import { EventRequestError } from "./EventRequestError";
 import { escapeText } from "../util/Utils";
 import { gameRooms, roomAuditAction } from "./EventGameRoomState";
-import { guestRoster, overlaps, participantTeams, sameRosterIdentity } from "./EventGameRosterState";
+import { withEventVoiceMutation } from "./EventVoiceMoveClaim";
+import {
+  guestRoster,
+  overlaps,
+  participantTeams,
+  sameRosterIdentity,
+} from "./EventGameRosterState";
 import {
   eventTransaction,
   lockEvent,
@@ -268,14 +274,27 @@ export class EventGameService {
       7
     );
   }
+  async mutateRoster<T>(
+    guildId: string,
+    eventId: string,
+    number: number,
+    work: (tx: EventTransaction, game: EventGame) => Promise<T>
+  ) {
+    return withEventVoiceMutation(guildId, eventId, () =>
+      this.mutate(guildId, eventId, number, work)
+    );
+  }
   async setSides(
     guildId: string,
     eventId: string,
     number: number,
     actor: string,
-    input: string
+    input: string,
+    expectedRevision?: number
   ) {
-    return this.mutate(guildId, eventId, number, async (tx, g) => {
+    return this.mutateRoster(guildId, eventId, number, async (tx, g) => {
+      if (expectedRevision !== undefined)
+        assertGameRevision(g, expectedRevision);
       if (g.status !== "SCHEDULED" || g.result)
         throw new EventRequestError(
           "Sides can only be selected before the game starts."
@@ -296,7 +315,9 @@ export class EventGameService {
       const teamIds = sides.flatMap((s) => s.teams.map((t) => t.teamId));
       if (JSON.stringify(sides) === JSON.stringify(g.sides)) return g;
       if (guestRoster(g).length)
-        throw new EventRequestError("Return individually picked guests to the pool before changing sides.");
+        throw new EventRequestError(
+          "Return individually picked guests to the pool before changing sides."
+        );
       if (gameRooms(g).length)
         throw new EventRequestError(
           "Clear the current temporary rooms with /event-game rooms clear:true before changing sides."
@@ -333,9 +354,12 @@ export class EventGameService {
     eventId: string,
     number: number,
     actor: string,
-    at = new Date()
+    at = new Date(),
+    expectedRevision?: number
   ) {
-    return this.mutate(guildId, eventId, number, async (tx, g) => {
+    return this.mutateRoster(guildId, eventId, number, async (tx, g) => {
+      if (expectedRevision !== undefined)
+        assertGameRevision(g, expectedRevision);
       if (g.status !== "SCHEDULED")
         throw new EventRequestError("Only scheduled games can be started.");
       if (g.sides.length < 2)
@@ -398,7 +422,7 @@ export class EventGameService {
       revision?: number | null;
     }
   ) {
-    return this.mutate(guildId, eventId, number, async (tx, g) => {
+    return this.mutateRoster(guildId, eventId, number, async (tx, g) => {
       if (
         g.sides.length < 2 &&
         ["WIN", "DRAW", "FORFEIT"].includes(input.outcome)
@@ -521,11 +545,15 @@ export class EventGameService {
         if (!selected.sideId) {
           const pick = guests.find((guest) => sameRosterIdentity(guest, p));
           if (!pick)
-            throw new EventRequestError("Guest participants must have a saved side pick for this game.");
+            throw new EventRequestError(
+              "Guest participants must have a saved side pick for this game."
+            );
           return { ...p, sideId: pick.sideId };
         }
         if (guests.some((guest) => overlaps(guest, p)))
-          throw new EventRequestError("Record picked guests under their original event team.");
+          throw new EventRequestError(
+            "Record picked guests under their original event team."
+          );
         return p;
       });
       const other = g.participants.filter((p) => p.teamId !== selected.id);
@@ -548,10 +576,11 @@ export class EventGameService {
         data: {
           participants: [...other, ...playersForTeam],
           recordedTeamIds,
-          participationStatus:
-            playingTeams.every((t) => recordedTeamIds.includes(t.id))
-              ? "COMPLETE"
-              : "PARTIAL",
+          participationStatus: playingTeams.every((t) =>
+            recordedTeamIds.includes(t.id)
+          )
+            ? "COMPLETE"
+            : "PARTIAL",
           revision: { increment: 1 },
           audit: {
             push: audit(

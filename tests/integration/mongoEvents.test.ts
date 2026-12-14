@@ -16,6 +16,7 @@ import {
   hasCurrentEventDraftDisclosure,
 } from "../../src/logic/EventDraftDisclosure";
 import { updatePlayerIdentityAndEventSignups } from "../../src/logic/EventIdentitySync";
+import { assertUUIDOwner } from "../../src/logic/EventIdentityRefresh";
 import {
   syncEventDiscord,
   syncReturningEventMember,
@@ -297,6 +298,55 @@ test("manual reserve promotion expands finite capacity atomically and first-time
   }
 });
 
+test("raw identity ownership matches mixed-case legacy UUIDs with transactional string-ID exclusion", async () => {
+  const account = "ab12".repeat(8);
+  const owner = await db.player.create({
+    data: {
+      discordSnowflake: "identity-raw-owner",
+      primaryMinecraftAccount: account.toUpperCase(),
+      latestIGN: "RawOwner",
+      minecraftAccounts: [account, "RawOwner"],
+    },
+  });
+  await db.$transaction((tx) => assertUUIDOwner(tx, account, owner.id));
+  await rejects(
+    db.$transaction(async (tx) => {
+      await tx.player.create({
+        data: {
+          discordSnowflake: "identity-raw-conflict",
+          minecraftAccounts: ["RawOwner", "aB12".repeat(8)],
+        },
+      });
+      await assertUUIDOwner(tx, account, owner.id);
+    }),
+    /already linked/
+  );
+  equal(
+    await db.player.count({
+      where: { discordSnowflake: "identity-raw-conflict" },
+    }),
+    0,
+    "Conflicting transaction rolled back"
+  );
+  await db.player.create({
+    data: {
+      discordSnowflake: "identity-raw-name-only",
+      minecraftAccounts: ["RawOwner"],
+    },
+  });
+  await db.$transaction((tx) => assertUUIDOwner(tx, account, owner.id));
+  await db.player.create({
+    data: {
+      discordSnowflake: "identity-raw-legacy",
+      minecraftAccounts: ["aB12".repeat(8)],
+    },
+  });
+  await rejects(
+    db.$transaction((tx) => assertUUIDOwner(tx, account, owner.id)),
+    /already linked/
+  );
+});
+
 test("event identity mutation atomically updates active applications and rejects owners", async () => {
   const p = await player(210),
     other = await player(211);
@@ -320,60 +370,64 @@ test("event identity mutation atomically updates active applications and rejects
     );
   }
   await events.finish(history.guildId, history.id);
-  await rejects(
-    updatePlayerIdentityAndEventSignups(p, uuid(210), uuid(211), "Player211"),
-    /already linked/
-  );
-  equal(
-    (await db.player.findUniqueOrThrow({ where: { id: p.id } }))
-      .primaryMinecraftAccount,
-    uuid(210),
-    "Owner conflict preserves player"
-  );
-  equal(
-    (
-      await updatePlayerIdentityAndEventSignups(
-        p,
-        uuid(210),
-        uuid(212),
-        "Renamed210"
-      )
-    ).count,
-    1,
-    "Identity changed"
-  );
-  const rows = await db.eventSignup.findMany({
-    where: { discordUserId: p.discordSnowflake },
-  });
-  equal(
-    rows.find((r) => r.eventId === active.id)?.minecraftUUID,
-    uuid(212),
-    "Active signup updated"
-  );
-  equal(
-    rows.find((r) => r.eventId === active.id)?.minecraftUsername,
-    "Renamed210",
-    "Active name updated"
-  );
-  equal(
-    rows.find((r) => r.eventId === history.id)?.minecraftUUID,
-    uuid(210),
-    "History retains prior UUID"
-  );
-  equal(
-    (
-      await updatePlayerIdentityAndEventSignups(
-        p,
-        uuid(210),
-        uuid(213),
-        "Stale210"
-      )
-    ).count,
-    0,
-    "Stale mutation rejected"
-  );
-  mockMinecraft([[211, "Player211"]]);
+  mockMinecraft([
+    [211, "Player211"],
+    [212, "Renamed210"],
+  ]);
   try {
+    await rejects(
+      updatePlayerIdentityAndEventSignups(p, uuid(210), uuid(211), "Player211"),
+      /already linked/
+    );
+    equal(
+      (await db.player.findUniqueOrThrow({ where: { id: p.id } }))
+        .primaryMinecraftAccount,
+      uuid(210),
+      "Owner conflict preserves player"
+    );
+    equal(
+      (
+        await updatePlayerIdentityAndEventSignups(
+          p,
+          uuid(210),
+          uuid(212),
+          "Renamed210"
+        )
+      ).count,
+      1,
+      "Identity changed"
+    );
+    const rows = await db.eventSignup.findMany({
+      where: { discordUserId: p.discordSnowflake },
+    });
+    equal(
+      rows.find((r) => r.eventId === active.id)?.minecraftUUID,
+      uuid(212),
+      "Active signup updated"
+    );
+    equal(
+      rows.find((r) => r.eventId === active.id)?.minecraftUsername,
+      "Renamed210",
+      "Active name updated"
+    );
+    equal(
+      rows.find((r) => r.eventId === history.id)?.minecraftUUID,
+      uuid(210),
+      "History retains prior UUID"
+    );
+    equal(
+      (
+        await updatePlayerIdentityAndEventSignups(
+          p,
+          uuid(210),
+          uuid(213),
+          "Stale210"
+        )
+      ).count,
+      0,
+      "Stale mutation rejected"
+    );
+
     await rejects(
       events.identity(p.discordSnowflake, "Player211"),
       /different linked/

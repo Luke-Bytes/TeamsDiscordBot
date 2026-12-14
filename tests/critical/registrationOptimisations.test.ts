@@ -90,7 +90,7 @@ test("event identity mutations bypass older coalesced username lookups", async (
     const service = new EventService({
       player: {
         findUnique: async () => null,
-        findFirst: async () => null,
+        findRaw: async () => [],
       },
     } as any);
     const identity = await service.identity(
@@ -229,6 +229,7 @@ test("registration preparation reduces calls and protects ownership, moderation,
   const originalHook = game.scenarios.onRegistrationChanged;
   const originalLookup = prismaClient.player.byDiscordSnowflake;
   const originalFindFirst = prismaClient.player.findFirst;
+  const originalFindRaw = prismaClient.player.findRaw;
   const originalCreate = prismaClient.player.create;
   const originalUpdate = prismaClient.player.update;
   const originalTransaction = prismaClient.$transaction;
@@ -240,6 +241,34 @@ test("registration preparation reduces calls and protects ownership, moderation,
   const originalForward = MojangAPI.usernameToUUID;
   const originalReverse = MojangAPI.uuidToUsername;
   const rows = new Map<string, any>();
+  const signups: {
+    id: string;
+    eventId: string;
+    discordUserId: string;
+    status: "CONFIRMED" | "RESERVE" | "WITHDRAWN";
+    minecraftUUID: string;
+    minecraftUsername: string;
+    updatedAt: Date;
+  }[] = [];
+  const event = {
+    id: "identity-event",
+    guildId: "identity-guild",
+    state: "OPEN",
+    revision: 0,
+  };
+  const signupFor = (discordUserId: string, minecraftUUID = uuid) => {
+    const signup = {
+      id: "signup-" + discordUserId,
+      eventId: event.id,
+      discordUserId,
+      status: "CONFIRMED" as const,
+      minecraftUUID,
+      minecraftUsername: "EarlierName",
+      updatedAt: new Date("2026-01-01"),
+    };
+    signups.push(signup);
+    return signup;
+  };
   const copy = (row: any) =>
     row ? { ...row, minecraftAccounts: [...row.minecraftAccounts] } : null;
   const record = (
@@ -298,6 +327,8 @@ test("registration preparation reduces calls and protects ownership, moderation,
     game.reset();
     game.announced = true;
     rows.clear();
+    signups.length = 0;
+    event.revision = 0;
     reads =
       creates =
       writes =
@@ -364,6 +395,20 @@ test("registration preparation reduces calls and protects ownership, moderation,
           return row.latestIGN === where.latestIGN;
         })
       );
+    const findRaw = async ({ filter }: any) => {
+      const regex = new RegExp(
+        filter.$or[0].primaryMinecraftAccount.$regex,
+        "i"
+      );
+      return [...rows.values()].filter(
+        (row) =>
+          row.id !== filter._id?.$ne &&
+          [row.primaryMinecraftAccount, ...row.minecraftAccounts].some(
+            (value) => regex.test(value ?? "")
+          )
+      );
+    };
+    (prismaClient as any).player.findRaw = findRaw;
     (prismaClient as any).player.create = async ({ data }: any) => {
       creates++;
       const row = record(data.discordSnowflake, null, null);
@@ -408,12 +453,13 @@ test("registration preparation reduces calls and protects ownership, moderation,
             );
             return [...rows.values()].filter(
               (row) =>
-                row.id !== filter._id.$ne &&
+                row.id !== filter._id?.$ne &&
                 [row.primaryMinecraftAccount, ...row.minecraftAccounts].some(
                   (value) => regex.test(value ?? "")
                 )
             );
           },
+          update: (args: any) => prismaClient.player.update(args),
           updateMany: async ({ where, data }: any) => {
             try {
               await prismaClient.player.update({
@@ -434,8 +480,39 @@ test("registration preparation reduces calls and protects ownership, moderation,
             }
           },
         },
-        eventSignup: { findMany: async () => [] },
-        standaloneEvent: { findMany: async () => [] },
+        eventSignup: {
+          findMany: async ({ where }: any) =>
+            signups
+              .filter(
+                (row) =>
+                  row.discordUserId === where.discordUserId &&
+                  where.status.in.includes(row.status)
+              )
+              .map((row) => ({ ...row })),
+          updateMany: async ({ where, data }: any) => {
+            const row = signups.find(
+              (signup) =>
+                signup.id === where.id &&
+                signup.status === where.status &&
+                signup.minecraftUUID === where.minecraftUUID &&
+                signup.minecraftUsername === where.minecraftUsername &&
+                signup.updatedAt === where.updatedAt
+            );
+            if (!row) return { count: 0 };
+            Object.assign(row, data);
+            return { count: 1 };
+          },
+        },
+        standaloneEvent: {
+          findMany: async ({ where }: any) =>
+            where.id.in.includes(event.id) ? [{ ...event }] : [],
+          findFirst: async () => ({ ...event }),
+          updateMany: async ({ where }: any) => {
+            if (where.revision !== event.revision) return { count: 0 };
+            event.revision++;
+            return { count: 1 };
+          },
+        },
       });
     (prismaClient as any).season = {
       findFirst: async () => ({ id: "active-season" }),
@@ -749,6 +826,56 @@ test("registration preparation reduces calls and protects ownership, moderation,
     );
 
     reset();
+    rows.set("stale-event-name", record("stale-event-name"));
+    const staleSignup = signupFor("stale-event-name");
+    const editToken = staleSignup.updatedAt;
+    assert(
+      /successfully registered/.test(await run("stale-event-name")),
+      "Unchanged verified Player can reconcile its active event application"
+    );
+    assertEqual(writes, 0, "No unnecessary Player write");
+    assertEqual(
+      staleSignup.minecraftUsername,
+      "CurrentName",
+      "Signup repaired"
+    );
+    assertEqual(
+      staleSignup.updatedAt,
+      editToken,
+      "Application edit token preserved"
+    );
+    assertEqual(event.revision, 1, "Affected event revision locked");
+
+    reset();
+    rows.set("legacy-unlinked", record("legacy-unlinked", null, null));
+    const legacy = signupFor("legacy-unlinked");
+    assert(
+      /successfully registered/.test(
+        await run("legacy-unlinked", "CurrentName")
+      ),
+      "Verified first link reconciles compatible legacy application"
+    );
+    assertEqual(legacy.minecraftUsername, "CurrentName", "First link synced");
+    assertEqual(
+      rows.get("legacy-unlinked").primaryMinecraftAccount,
+      uuid,
+      "Verified link persisted"
+    );
+
+    reset();
+    rows.set("conflicting-event", record("conflicting-event", null, null));
+    const conflict = signupFor("conflicting-event", otherUUID);
+    assert(
+      !/successfully registered/.test(
+        await run("conflicting-event", "CurrentName")
+      ),
+      "Conflicting active application blocks first link"
+    );
+    assertEqual(writes, 0, "Conflicting legacy evidence prevents link writes");
+    assertEqual(conflict.minecraftUUID, otherUUID, "Conflict is not rewritten");
+    assertEqual(game.getPlayers().length, 0, "No conflicting roster admission");
+
+    reset();
     rows.set("mass", record("mass"));
     const lateDraft = new DraftTeamPickingSession("snake");
     lateDraft.latePickingStarted = true;
@@ -923,7 +1050,7 @@ test("registration preparation reduces calls and protects ownership, moderation,
     const claimRead = gate(),
       releaseClaim = gate(),
       eventPrepared = gate();
-    const findOwner = prismaClient.player.findFirst;
+    const findOwner = prismaClient.player.findRaw;
     let eventTransactions = 0;
     let eventWrites = 0;
     let registering: Promise<string> | undefined;
@@ -931,8 +1058,12 @@ test("registration preparation reduces calls and protects ownership, moderation,
     const eventDb: any = {
       player: {
         findUnique: async ({ where }: any) =>
-          copy(rows.get(where.discordSnowflake)),
-        findFirst: async (args: any) => {
+          copy(
+            where.id
+              ? [...rows.values()].find((row) => row.id === where.id)
+              : rows.get(where.discordSnowflake)
+          ),
+        findRaw: async (args: any) => {
           const owner = await findOwner(args);
           if (!eventTransactions) eventPrepared.release();
           return owner;
@@ -970,9 +1101,9 @@ test("registration preparation reduces calls and protects ownership, moderation,
       },
     };
     try {
-      (prismaClient.player as any).findFirst = async (args: any) => {
+      (prismaClient.player as any).findRaw = async (args: any) => {
         const owner = await findOwner(args);
-        if (args.where.NOT?.discordSnowflake === "game-claim") {
+        if (!args.filter._id) {
           claimRead.release();
           await releaseClaim.wait;
         }
@@ -1024,7 +1155,7 @@ test("registration preparation reduces calls and protects ownership, moderation,
       releaseClaim.release();
       await registering?.catch(() => {});
       await signing?.catch(() => {});
-      prismaClient.player.findFirst = findOwner;
+      prismaClient.player.findRaw = findOwner;
     }
 
     // Reverse the ordering: event transaction holds the write, game
@@ -1044,9 +1175,8 @@ test("registration preparation reduces calls and protects ownership, moderation,
         await finishEvent.wait;
         return eventUpsert(args);
       };
-      (prismaClient.player as any).findFirst = async (args: any) => {
-        if (args.where.NOT?.discordSnowflake === "game-claim")
-          gameOwnershipChecks++;
+      (prismaClient.player as any).findRaw = async (args: any) => {
+        if (!args.filter._id) gameOwnershipChecks++;
         return findOwner(args);
       };
       MojangAPI.uuidToUsername = async (...args) => {
@@ -1091,7 +1221,7 @@ test("registration preparation reduces calls and protects ownership, moderation,
       await signing?.catch(() => {});
       await registering?.catch(() => {});
       eventDb.player.upsert = eventUpsert;
-      prismaClient.player.findFirst = findOwner;
+      prismaClient.player.findRaw = findOwner;
       MojangAPI.uuidToUsername = previousReverse;
     }
 
@@ -1182,6 +1312,7 @@ test("registration preparation reduces calls and protects ownership, moderation,
     TeamCommand.instance = priorTeam;
     (prismaClient as any).player.byDiscordSnowflake = originalLookup;
     (prismaClient as any).player.findFirst = originalFindFirst;
+    (prismaClient as any).player.findRaw = originalFindRaw;
     (prismaClient as any).player.create = originalCreate;
     (prismaClient as any).player.update = originalUpdate;
     prismaClient.$transaction = originalTransaction;

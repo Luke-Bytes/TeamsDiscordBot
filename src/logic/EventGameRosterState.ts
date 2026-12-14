@@ -24,7 +24,10 @@ export function sameRosterIdentity(
   );
 }
 
-export function overlaps(a: EventGamePlayerSnapshot, b: EventGamePlayerSnapshot) {
+export function overlaps(
+  a: EventGamePlayerSnapshot,
+  b: EventGamePlayerSnapshot
+) {
   return (
     a.signupId === b.signupId ||
     a.discordUserId === b.discordUserId ||
@@ -70,13 +73,17 @@ export function effectiveRoster(game: EventGame) {
   for (const entry of game.audit) {
     if (entry.action === "SELECT_SIDES") assignments.clear();
     if (entry.action === rosterAssignAction) {
-      const assignment = entry.next as unknown as { player: unknown; sideId: unknown };
+      const assignment = entry.next as unknown as {
+        player: unknown;
+        sideId: unknown;
+      };
       if (!assignment || typeof assignment.sideId !== "string")
         throw new Error("Invalid event game side assignment.");
       const player = snapshot(assignment.player);
       if (!players.some((p) => sameRosterIdentity(p, player)))
         throw new Error("Conflicting event game side assignment.");
-      if (assignment.sideId) assignments.set(player.signupId, assignment.sideId);
+      if (assignment.sideId)
+        assignments.set(player.signupId, assignment.sideId);
       else assignments.delete(player.signupId);
       continue;
     }
@@ -111,23 +118,30 @@ export function effectiveRoster(game: EventGame) {
       assignments.set(incoming.signupId, assigned);
     }
   }
-  if ([...assignments.values()].some((id) => !game.sides.some((s) => s.id === id)))
+  if (
+    [...assignments.values()].some((id) => !game.sides.some((s) => s.id === id))
+  )
     throw new Error("Invalid event game side assignment.");
   return players.map((p) => ({
     ...p,
     sideId:
       game.sides.find((side) => side.teams.some((t) => t.teamId === p.teamId))
-        ?.id ?? assignments.get(p.signupId) ?? "",
+        ?.id ??
+      assignments.get(p.signupId) ??
+      "",
   }));
 }
 
 export function guestRoster(game: EventGame, sideId?: string) {
   if (!rosterLocked(game)) return [];
-  const baseTeams = new Set(game.sides.flatMap((s) => s.teams.map((t) => t.teamId)));
-  return effectiveRoster(game).filter((p) =>
-    !baseTeams.has(p.teamId) &&
-    game.sides.some((s) => s.id === p.sideId) &&
-    (!sideId || p.sideId === sideId)
+  const baseTeams = new Set(
+    game.sides.flatMap((s) => s.teams.map((t) => t.teamId))
+  );
+  return effectiveRoster(game).filter(
+    (p) =>
+      !baseTeams.has(p.teamId) &&
+      game.sides.some((s) => s.id === p.sideId) &&
+      (!sideId || p.sideId === sideId)
   );
 }
 
@@ -138,8 +152,12 @@ export function participantTeams(game: EventGame) {
     s.teams.map((t) => ({ id: t.teamId, name: t.name, sideId: s.id }))
   );
   const guestIds = new Set(guestRoster(game).map((p) => p.teamId));
-  return [...base, ...(game.invitedTeams ?? []).filter((t) => guestIds.has(t.teamId))
-    .map((t) => ({ id: t.teamId, name: t.name, sideId: "" }))];
+  return [
+    ...base,
+    ...(game.invitedTeams ?? [])
+      .filter((t) => guestIds.has(t.teamId))
+      .map((t) => ({ id: t.teamId, name: t.name, sideId: "" })),
+  ];
 }
 
 export function rosterAvailability(

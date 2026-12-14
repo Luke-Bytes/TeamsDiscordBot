@@ -20,7 +20,9 @@ function sideInput(value: string | null, gameId?: string) {
   if (!value?.startsWith("side:")) return value;
   const prefix = "side:" + gameId + ":";
   if (!gameId || !value.startsWith(prefix))
-    throw new EventRequestError("A selected team belongs to another game. Select the teams again.");
+    throw new EventRequestError(
+      "A selected team belongs to another game. Select the teams again."
+    );
   return value.slice(prefix.length);
 }
 
@@ -112,10 +114,12 @@ export async function eventGameSideAutocomplete(
         sideFields
           .filter((other) => other !== colour)
           .map((other) => sideInput(i.options.getString(other), game.id) ?? "")
-      ).map((choice) => ({
-        ...choice,
-        value: "side:" + game.id + ":" + choice.value,
-      })).filter((choice) => choice.value.length <= 100)
+      )
+        .map((choice) => ({
+          ...choice,
+          value: "side:" + game.id + ":" + choice.value,
+        }))
+        .filter((choice) => choice.value.length <= 100)
     );
   } catch {
     await i.respond([]);

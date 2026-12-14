@@ -124,10 +124,40 @@ export async function openNormalGamePanel(interaction: ButtonInteraction) {
           : "Not registered",
       }
     );
+  const navigation = normalGamePanelRow(game);
   const rows: (
     | ActionRowBuilder<ButtonBuilder>
     | ActionRowBuilder<StringSelectMenuBuilder>
-  )[] = [normalGamePanelRow(game)];
+  )[] = [navigation];
+  const teamChat =
+    team === "RED"
+      ? Channels.redTeamChat
+      : team === "BLUE"
+        ? Channels.blueTeamChat
+        : undefined;
+  if (teamChat?.guild?.id === guild.id && teamChat.id !== interaction.channelId)
+    navigation.addComponents(
+      new ButtonBuilder()
+        .setURL(teamChat.url)
+        .setLabel("Go to Your Team Chat")
+        .setStyle(ButtonStyle.Link)
+    );
+  if (game.gameWinner)
+    embed.addFields({
+      name: "Winner",
+      value: game.gameWinner === "RED" ? "Red team" : "Blue team",
+    });
+  if (game.isFinished && team && player)
+    embed.addFields({
+      name: "MVP voting",
+      value: game.hasVotedMvp(member.id)
+        ? "Your vote has been recorded."
+        : game
+              .getPlayersOfTeam(team)
+              .some((p) => !p.captain && p.discordSnowflake !== member.id)
+          ? "In your team chat, use `/mvp vote` to vote for a teammate who is not a captain or yourself."
+          : "No eligible teammate to vote for.",
+    });
   if (!game.isFinished && start === "idle") {
     if (
       PermissionsUtil.isChannel(
@@ -172,22 +202,34 @@ export async function openNormalGamePanel(interaction: ButtonInteraction) {
     embed.addFields({
       name: "Captain preparation",
       value:
-        "Use `/plan make` to send your plan and `/missing` to check attendance.",
+        "In your team chat, use `/plan make` to prepare a plan and `/missing` to check your team's attendance without selecting a team.",
     });
     if (captainBanWindowOpen(game, member.id))
       rows.push(captainBanRow(game, member.id));
   }
   if (organiser) {
-    if (game.isFinished)
+    if (game.endWorkflowStatus !== "idle")
       embed.addFields({
         name: "Next step",
         value:
-          "Complete MVP voting and use `/game shutdown` to finalise the game.",
+          game.endWorkflowStatus === "running"
+            ? "Game end is in progress. Wait for it to complete before shutdown."
+            : "Game end is incomplete. Inspect `/game diagnostics` and resolve the failed workflow before shutdown.",
+      });
+    else if (game.isFinished)
+      embed.addFields({
+        name: "Next step",
+        value: !game.gameWinner
+          ? "Use `/winner set` to record the result before finalising."
+          : (game.scenarios.runtimeShutdownBlock() ??
+            "Complete MVP voting and use `/game shutdown` to finalise the game."),
       });
     else if (start === "started")
       embed.addFields({
         name: "Next step",
-        value: "Use `/winner set` to record the result, then `/game end`.",
+        value: game.gameWinner
+          ? "Winner recorded. Use `/game end` to open MVP voting and move players back."
+          : "Use `/winner set` to record the result, then `/game end`.",
       });
     else if (
       start === "idle" &&

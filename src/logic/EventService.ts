@@ -18,6 +18,12 @@ import { prismaClient } from "../database/prismaClient";
 import { RegistrationIdentity } from "../database/RegistrationIdentity";
 import { MojangAPI } from "../api/MojangAPI";
 import {
+  assertUUIDOwner,
+  compatibleActiveIdentitySignups,
+  persistVerifiedIdentity,
+  projectActiveSignupIdentities,
+} from "./EventIdentityRefresh";
+import {
   eventAdmissionStatus,
   effectiveEventCapacity,
   regularEventSignupOpen,
@@ -437,55 +443,35 @@ export class EventService {
       where: { eventId: event.id },
       orderBy: [{ queuedAt: "asc" }, { id: "asc" }],
     });
-    if (!["OPEN", "CLOSED"].includes(event.state)) return rows;
-
-    // Active applications display the current linked account, even if another
-    // registration workflow changed Player since the event was signed up for.
-    // Finished events and withdrawn applications retain their saved history.
-    const ids = rows
-      .filter((row) => ["CONFIRMED", "RESERVE"].includes(row.status))
-      .map((row) => row.discordUserId);
-    if (!ids.length) return rows;
-    const players = await this.db.player.findMany({
-      where: { discordSnowflake: { in: ids } },
-      select: {
-        discordSnowflake: true,
-        primaryMinecraftAccount: true,
-        latestIGN: true,
-      },
-    });
-    const byDiscord = new Map(players.map((p) => [p.discordSnowflake, p]));
-    return rows.map((row) => {
-      if (!["CONFIRMED", "RESERVE"].includes(row.status)) return row;
-      const player = byDiscord.get(row.discordUserId);
-      return MojangAPI.validUUID(player?.primaryMinecraftAccount) &&
-        player?.latestIGN
-        ? {
-            ...row,
-            minecraftUUID: player.primaryMinecraftAccount,
-            minecraftUsername: player.latestIGN,
-          }
-        : row;
-    });
+    return projectActiveSignupIdentities(this.db, event.state, rows);
   }
   async identity(
     userId: string,
     username?: string
-  ): Promise<{ uuid: string; username: string }> {
+  ): Promise<{ uuid: string; username: string; linked?: boolean }> {
     const player = await this.db.player.findUnique({
       where: { discordSnowflake: userId },
-      select: { primaryMinecraftAccount: true, latestIGN: true },
     });
-    if (
-      MojangAPI.validUUID(player?.primaryMinecraftAccount) &&
-      player?.latestIGN &&
-      (!username || username.toLowerCase() === player.latestIGN.toLowerCase())
-    )
-      return {
-        uuid: player.primaryMinecraftAccount,
-        username: player.latestIGN,
-      };
-    if (!username) throw new EventUsernameRequired();
+    const primary = player?.primaryMinecraftAccount;
+    if (primary && !MojangAPI.validUUID(primary))
+      throw new EventRequestError(
+        "Your stored Minecraft account is invalid; ask an organiser to review it."
+      );
+    if (!username) {
+      if (!MojangAPI.validUUID(primary)) throw new EventUsernameRequired();
+      const storedName = player?.latestIGN;
+      const name =
+        storedName && MojangAPI.validateUsername(storedName)
+          ? storedName
+          : await MojangAPI.uuidToUsername(primary, true);
+      if (!name)
+        throw new EventRequestError(
+          "Minecraft identity service is unavailable. Retry later."
+        );
+      return { uuid: primary, username: name, linked: true };
+    }
+    // Explicit names (even the stored latest IGN) can have been reassigned.
+    // Never treat a matching historical string as ownership evidence.
     username = username.trim();
     if (!MojangAPI.validateUsername(username))
       throw new EventRequestError(
@@ -495,7 +481,9 @@ export class EventService {
     const uuid = await MojangAPI.usernameToUUID(username, true);
     if (!MojangAPI.validUUID(uuid))
       throw new EventRequestError(
-        "Could not verify that Minecraft username. Check its spelling or retry later."
+        MojangAPI.validUUID(primary)
+          ? "Could not verify that Minecraft username. To use your existing linked account, reopen the form without entering a username."
+          : "Could not verify that Minecraft username. Check its spelling or retry later."
       );
     if (
       player?.primaryMinecraftAccount &&
@@ -504,24 +492,16 @@ export class EventService {
       throw new EventRequestError(
         "You already have a different linked Minecraft account."
       );
-    const owner = await this.db.player.findFirst({
-      where: {
-        OR: RegistrationIdentity.ownershipConditions(uuid),
-        NOT: { discordSnowflake: userId },
-      },
-      select: { id: true },
-    });
-    if (owner)
-      throw new EventRequestError(
-        "That Minecraft account is already linked to another member."
-      );
-    // The existing Friendly Wars identity is authoritative. A supplied
-    // alias may verify to the same UUID, but must not rename the Player.
+    await assertUUIDOwner(this.db, uuid, player?.id);
+    // Form resolution is read-only. The verified current name is persisted
+    // only on authorised submission.
     return {
       uuid: player?.primaryMinecraftAccount || uuid,
+      linked: MojangAPI.validUUID(player?.primaryMinecraftAccount),
       username:
         player?.primaryMinecraftAccount?.toLowerCase() === uuid.toLowerCase() &&
-        player.latestIGN
+        player.latestIGN &&
+        MojangAPI.validateUsername(player.latestIGN)
           ? player.latestIGN
           : username,
     };
@@ -625,141 +605,193 @@ export class EventService {
     userId: string,
     application: EventApplication
   ) {
-    const identity = await this.identity(userId, application.minecraftUsername);
-    if (
-      application.expectedMinecraftUUID !== undefined &&
-      identity.uuid.toLowerCase() !==
-        application.expectedMinecraftUUID.toLowerCase()
-    )
-      throw new EventRequestError(
-        "The verified Minecraft account changed. Restart the form."
-      );
-    return RegistrationIdentity.serializeMutation(() =>
-      this.transaction(async (tx) => {
-        const event = await this.lock(tx, guildId, eventId);
-        const current = await tx.eventGuildState.findUnique({
-          where: { guildId },
-        });
-        if (current?.currentEventId !== eventId)
-          throw new EventRequestError("This is no longer the current event.");
-        if (!["OPEN", "CLOSED"].includes(event.state))
+    return RegistrationIdentity.observe(userId, async (accept) => {
+      const expected = await this.db.player.findUnique({
+        where: { discordSnowflake: userId },
+      });
+      const linked = MojangAPI.validUUID(expected?.primaryMinecraftAccount);
+      // A server-owned form is bound to its original UUID, not its display name.
+      if (expected?.primaryMinecraftAccount && !linked)
+        throw new EventRequestError(
+          "Your stored Minecraft account is invalid; ask an organiser to review it."
+        );
+      const identity =
+        linked && expected && !application.minecraftUsername
+          ? {
+              uuid: expected.primaryMinecraftAccount!,
+              username: expected.latestIGN ?? "",
+            }
+          : await this.identity(userId, application.minecraftUsername);
+      if (
+        application.expectedMinecraftUUID !== undefined &&
+        identity.uuid.toLowerCase() !==
+          application.expectedMinecraftUUID.toLowerCase()
+      )
+        throw new EventRequestError(
+          "The verified Minecraft account changed. Restart the form."
+        );
+      const verified = await MojangAPI.uuidToUsername(identity.uuid, true);
+      if (
+        !verified &&
+        (!linked || !MojangAPI.validateUsername(expected?.latestIGN ?? ""))
+      )
+        throw new EventRequestError(
+          "Minecraft identity service is unavailable. No account was linked; retry later."
+        );
+      if (
+        !linked &&
+        verified?.toLowerCase() !== identity.username.toLowerCase()
+      )
+        throw new EventRequestError(
+          "The Minecraft username changed during verification. Restart the form."
+        );
+      return RegistrationIdentity.serializeMutation(() => {
+        if (verified && !accept())
           throw new EventRequestError(
-            "This event is not accepting applications."
+            "A newer Minecraft verification was accepted. Restart the form."
           );
-        if (
-          !application.acceptedTerms ||
-          application.formRevision !== event.formRevision
-        )
-          throw new EventRequestError(
-            "Review the current form and explicitly accept the terms."
-          );
-        if (
-          application.draftDisclosureVersion !== undefined &&
-          application.draftDisclosureVersion !== EVENT_DRAFT_DISCLOSURE_VERSION
-        )
-          throw new EventRequestError(
-            "Review and accept the current event draft disclosure."
-          );
-        validateEventAnswers(eventQuestions(event), application.answers);
-        const owner = await tx.player.findFirst({
-          where: {
-            OR: RegistrationIdentity.ownershipConditions(identity.uuid),
-            NOT: { discordSnowflake: userId },
-          },
-        });
-        if (owner)
-          throw new EventRequestError(
-            "That Minecraft account is already linked to another member."
-          );
-        const player = await tx.player.findUnique({
-          where: { discordSnowflake: userId },
-        });
-        if (
-          player?.primaryMinecraftAccount &&
-          player.primaryMinecraftAccount.toLowerCase() !==
-            identity.uuid.toLowerCase()
-        )
-          throw new EventRequestError(
-            "Your linked Minecraft account changed; restart the form."
-          );
-        // Event registration must never overwrite a linked player's current
-        // name. Only initialise the identity if the account is not linked yet.
-        const username =
-          player?.primaryMinecraftAccount?.toLowerCase() ===
-            identity.uuid.toLowerCase() && player.latestIGN
-            ? player.latestIGN
-            : identity.username;
-        const uuid = player?.primaryMinecraftAccount || identity.uuid;
-        if (!player?.primaryMinecraftAccount || !player.latestIGN) {
-          await tx.player.upsert({
+        return this.transaction(async (tx) => {
+          const event = await this.lock(tx, guildId, eventId);
+          const current = await tx.eventGuildState.findUnique({
+            where: { guildId },
+          });
+          if (current?.currentEventId !== eventId)
+            throw new EventRequestError("This is no longer the current event.");
+          if (!["OPEN", "CLOSED"].includes(event.state))
+            throw new EventRequestError(
+              "This event is not accepting applications."
+            );
+          if (
+            !application.acceptedTerms ||
+            application.formRevision !== event.formRevision
+          )
+            throw new EventRequestError(
+              "Review the current form and explicitly accept the terms."
+            );
+          if (
+            application.draftDisclosureVersion !== undefined &&
+            application.draftDisclosureVersion !==
+              EVENT_DRAFT_DISCLOSURE_VERSION
+          )
+            throw new EventRequestError(
+              "Review and accept the current event draft disclosure."
+            );
+          validateEventAnswers(eventQuestions(event), application.answers);
+          const player = await tx.player.findUnique({
             where: { discordSnowflake: userId },
-            create: {
-              discordSnowflake: userId,
-              primaryMinecraftAccount: uuid,
-              minecraftAccounts: [username],
-              latestIGN: username,
-            },
-            update: {
-              primaryMinecraftAccount: uuid,
-              latestIGN: username,
-              ...(player?.minecraftAccounts.includes(username)
-                ? {}
-                : { minecraftAccounts: { push: username } }),
+          });
+          await assertUUIDOwner(tx, identity.uuid, player?.id);
+          if (
+            player?.primaryMinecraftAccount &&
+            player.primaryMinecraftAccount.toLowerCase() !==
+              identity.uuid.toLowerCase()
+          )
+            throw new EventRequestError(
+              "Your linked Minecraft account changed; restart the form."
+            );
+          if (
+            player?.id !== expected?.id ||
+            player?.primaryMinecraftAccount !==
+              expected?.primaryMinecraftAccount ||
+            player?.latestIGN !== expected?.latestIGN ||
+            JSON.stringify(player?.minecraftAccounts) !==
+              JSON.stringify(expected?.minecraftAccounts)
+          )
+            throw new EventRequestError(
+              "Your linked Minecraft account changed; restart the form."
+            );
+          const username = verified ?? player?.latestIGN;
+          if (!username)
+            throw new EventRequestError(
+              "Unable to verify your Minecraft username."
+            );
+          if (player && linked && verified)
+            await persistVerifiedIdentity(tx, player, verified, false, eventId);
+          const uuid = player?.primaryMinecraftAccount || identity.uuid;
+          if (!linked || !verified)
+            await compatibleActiveIdentitySignups(tx, userId, uuid);
+          if (!linked) {
+            const linkedPlayer = await tx.player.upsert({
+              where: { discordSnowflake: userId },
+              create: {
+                discordSnowflake: userId,
+                primaryMinecraftAccount: uuid,
+                minecraftAccounts: [username],
+                latestIGN: username,
+              },
+              update: {
+                primaryMinecraftAccount: uuid,
+                latestIGN: username,
+                ...(player?.minecraftAccounts.includes(username)
+                  ? {}
+                  : { minecraftAccounts: { push: username } }),
+              },
+            });
+            await persistVerifiedIdentity(
+              tx,
+              linkedPlayer,
+              username,
+              false,
+              eventId
+            );
+          }
+          await this.promote(tx, event);
+          const old = await tx.eventSignup.findUnique({
+            where: {
+              eventId_discordUserId: { eventId, discordUserId: userId },
             },
           });
-        }
-        await this.promote(tx, event);
-        const old = await tx.eventSignup.findUnique({
-          where: { eventId_discordUserId: { eventId, discordUserId: userId } },
+          if (
+            application.editing &&
+            (!old ||
+              old.status === "WITHDRAWN" ||
+              !application.expectedSignupUpdatedAt ||
+              old.updatedAt.getTime() !==
+                application.expectedSignupUpdatedAt.getTime())
+          ) {
+            throw new EventRequestError(
+              "Your sign-up changed while editing. Restart the form."
+            );
+          }
+          const now = new Date();
+          const count = await tx.eventSignup.count({
+            where: { eventId, status: "CONFIRMED" },
+          });
+          const status =
+            old && old.status !== "WITHDRAWN"
+              ? old.status
+              : eventAdmissionStatus(policy(event), count, now);
+          const data = {
+            minecraftUUID: uuid,
+            minecraftUsername: username,
+            answers: application.answers as Prisma.InputJsonValue,
+            acceptedFormRevision: event.formRevision,
+            acceptedTermsAt: now,
+            // A replacement submission without explicit disclosure acceptance is
+            // not authorised for publication, even if an earlier one was.
+            draftDisclosureVersion: application.draftDisclosureVersion ?? null,
+            status,
+            ...(old && old.status !== "WITHDRAWN"
+              ? {}
+              : {
+                  queuedAt: now,
+                  confirmedAt: status === "CONFIRMED" ? now : null,
+                  withdrawnAt: null,
+                  roleSyncPending: true,
+                  roleSyncToken: randomUUID(),
+                  promotionPending: false,
+                }),
+          };
+          return tx.eventSignup.upsert({
+            where: {
+              eventId_discordUserId: { eventId, discordUserId: userId },
+            },
+            create: { ...data, eventId, discordUserId: userId, queuedAt: now },
+            update: data,
+          });
         });
-        if (
-          application.editing &&
-          (!old ||
-            old.status === "WITHDRAWN" ||
-            !application.expectedSignupUpdatedAt ||
-            old.updatedAt.getTime() !==
-              application.expectedSignupUpdatedAt.getTime())
-        ) {
-          throw new EventRequestError(
-            "Your sign-up changed while editing. Restart the form."
-          );
-        }
-        const now = new Date();
-        const count = await tx.eventSignup.count({
-          where: { eventId, status: "CONFIRMED" },
-        });
-        const status =
-          old && old.status !== "WITHDRAWN"
-            ? old.status
-            : eventAdmissionStatus(policy(event), count, now);
-        const data = {
-          minecraftUUID: uuid,
-          minecraftUsername: username,
-          answers: application.answers as Prisma.InputJsonValue,
-          acceptedFormRevision: event.formRevision,
-          acceptedTermsAt: now,
-          // A replacement submission without explicit disclosure acceptance is
-          // not authorised for publication, even if an earlier one was.
-          draftDisclosureVersion: application.draftDisclosureVersion ?? null,
-          status,
-          ...(old && old.status !== "WITHDRAWN"
-            ? {}
-            : {
-                queuedAt: now,
-                confirmedAt: status === "CONFIRMED" ? now : null,
-                withdrawnAt: null,
-                roleSyncPending: true,
-                roleSyncToken: randomUUID(),
-                promotionPending: false,
-              }),
-        };
-        return tx.eventSignup.upsert({
-          where: { eventId_discordUserId: { eventId, discordUserId: userId } },
-          create: { ...data, eventId, discordUserId: userId, queuedAt: now },
-          update: data,
-        });
-      })
-    );
+      });
+    });
   }
   async withdraw(
     guildId: string,

@@ -12,10 +12,14 @@ import { eventGameService } from "./EventGameService";
 import { EventRequestError } from "./EventRequestError";
 import { attendanceResources } from "./EventGameAttendance";
 import { currentRosterEligibility } from "./EventGameRoster";
-import { effectiveRoster, rosterLocked, sameRosterIdentity } from "./EventGameRosterState";
+import {
+  effectiveRoster,
+  rosterLocked,
+  sameRosterIdentity,
+} from "./EventGameRosterState";
 import { syncEventGameRooms } from "./EventGameRooms";
 import { eventService } from "./EventService";
-import { claimEventVoiceMove } from "./EventVoiceTransfers";
+import { claimEventVoiceMove } from "./EventVoiceMoveClaim";
 
 export async function moveGameVoice(
   guild: Guild,
@@ -23,23 +27,49 @@ export async function moveGameVoice(
   actor: string,
   direction: "sides" | "back"
 ) {
-  const release = claimEventVoiceMove(guild.id);
+  const release = claimEventVoiceMove(guild.id, initial.eventId);
   try {
-    if (!guild.available || !guild.client.isReady() ||
-        !guild.client.options.intents.has(GatewayIntentBits.GuildVoiceStates))
-      throw new EventRequestError("Server voice state is unavailable. Retry when connected.");
-    let game = await eventGameService.get(guild.id, initial.eventId, initial.number);
+    if (
+      !guild.available ||
+      !guild.client.isReady() ||
+      !guild.client.options.intents.has(GatewayIntentBits.GuildVoiceStates)
+    )
+      throw new EventRequestError(
+        "Server voice state is unavailable. Retry when connected."
+      );
+    let game = await eventGameService.get(
+      guild.id,
+      initial.eventId,
+      initial.number
+    );
+    if (game.id !== initial.id || game.revision !== initial.revision)
+      throw new EventRequestError(
+        "The game changed before the move. Refresh and retry."
+      );
     const event = await eventService.get(guild.id, game.eventId);
     if (!["OPEN", "CLOSED"].includes(event.state))
-      throw new EventRequestError("Voice moves are only available for active events.");
+      throw new EventRequestError(
+        "Voice moves are only available for active events."
+      );
     if (!rosterLocked(game) || game.sides.length < 2)
-      throw new EventRequestError("Lock the roster and select sides before moving players.");
+      throw new EventRequestError(
+        "Lock the roster and select sides before moving players."
+      );
     if (direction === "sides") {
       if (!["SCHEDULED", "IN_PROGRESS"].includes(game.status))
         throw new EventRequestError("This game has finished.");
-      const prepared = await syncEventGameRooms(guild, game, actor);
+      const prepared = await syncEventGameRooms(
+        guild,
+        game,
+        actor,
+        false,
+        undefined,
+        release
+      );
       if (prepared.incomplete)
-        throw new EventRequestError("Room preparation is incomplete. Retry /event-game rooms before moving.");
+        throw new EventRequestError(
+          "Room preparation is incomplete. Retry /event-game rooms before moving."
+        );
       game = await eventGameService.get(guild.id, game.eventId, game.number);
     }
     const baseline = await eventService.get(guild.id, game.eventId);
@@ -49,56 +79,127 @@ export async function moveGameVoice(
       attendanceResources(guild),
       currentRosterEligibility(prismaClient, game),
     ]);
-    const checked = await eventGameService.get(guild.id, game.eventId, game.number);
+    const checked = await eventGameService.get(
+      guild.id,
+      game.eventId,
+      game.number
+    );
     if (checked.revision !== game.revision)
-      throw new EventRequestError("The game changed while preparing the move. Retry.");
+      throw new EventRequestError(
+        "The game changed while preparing the move. Retry."
+      );
     const channels = new Map<string, VoiceChannel>();
+    let unavailableRooms = 0;
     for (const side of game.sides) {
-      const channel = resources.sideRoomFor(game, side.id, "voice");
+      let channel: ReturnType<typeof resources.sideRoomFor>;
+      try {
+        channel = resources.sideRoomFor(game, side.id, "voice");
+      } catch (error) {
+        if (direction !== "back") throw error;
+        unavailableRooms++;
+        continue;
+      }
       if (!channel && direction === "back") continue;
       if (!channel || channel.type !== ChannelType.GuildVoice)
-        throw new EventRequestError("A saved side VC is unavailable. Check /event-game rooms.");
+        throw new EventRequestError(
+          "A saved side VC is unavailable. Check /event-game rooms."
+        );
       channels.set(side.id, channel);
     }
-    if (!channels.size) throw new EventRequestError("No saved side VCs remain.");
+    if (!channels.size)
+      throw new EventRequestError(
+        unavailableRooms
+          ? "No saved side VCs could be verified. Review /event-game rooms."
+          : "No saved side VCs remain."
+      );
     const pickingId = ConfigManager.getConfig().channels.teamPickingVC;
-    const picking = direction === "back" && pickingId
-      ? await guild.channels.fetch(pickingId, { force: true })
-      : null;
-    if (direction === "back" && (!picking || picking.type !== ChannelType.GuildVoice || picking.guild.id !== guild.id ||
-        [...channels.values()].some((channel) => channel.id === picking.id)))
-      throw new EventRequestError("The configured team-picking VC is unavailable.");
+    const picking =
+      direction === "back" && pickingId
+        ? await guild.channels.fetch(pickingId, { force: true })
+        : null;
+    if (
+      direction === "back" &&
+      (!picking ||
+        picking.type !== ChannelType.GuildVoice ||
+        picking.guild.id !== guild.id ||
+        [...channels.values()].some((channel) => channel.id === picking.id))
+    )
+      throw new EventRequestError(
+        "The configured team-picking VC is unavailable."
+      );
     const eligible = rows.flatMap((row) => row.eligible);
     const roster = effectiveRoster(game).filter((p) => channels.has(p.sideId));
     const targets = direction === "sides" ? roster : eligible;
-    const sources = new Set([...channels.values()].map((channel) => channel.id));
+    const sources = new Set(
+      [...channels.values()].map((channel) => channel.id)
+    );
     const seen = new Set<string>();
-    let moved = 0, already = 0, skipped = 0, failed = 0, unverified = 0, interrupted = false;
+    let moved = 0,
+      already = 0,
+      skipped = 0,
+      failed = 0,
+      unverified = 0,
+      interrupted = false;
     for (const player of targets) {
       if (seen.has(player.discordUserId)) continue;
       seen.add(player.discordUserId);
       const to = direction === "sides" ? channels.get(player.sideId) : picking;
       if (!to || to.type !== ChannelType.GuildVoice) continue;
       const source = guild.voiceStates.cache.get(player.discordUserId);
-      if (direction === "back" && !sources.has(source?.channelId ?? "") &&
-          !(source?.channelId === to.id && roster.some((p) => sameRosterIdentity(p, player)))) continue;
+      if (
+        direction === "back" &&
+        !sources.has(source?.channelId ?? "") &&
+        !(
+          source?.channelId === to.id &&
+          roster.some((p) => sameRosterIdentity(p, player))
+        )
+      )
+        continue;
       if (!eligible.some((p) => sameRosterIdentity(p, player))) {
         unverified++;
         continue;
       }
-      if (source?.channelId === to.id) { already++; continue; }
-      if (!source?.channelId) { skipped++; continue; }
+      if (source?.channelId === to.id) {
+        already++;
+        continue;
+      }
+      if (!source?.channelId) {
+        skipped++;
+        continue;
+      }
       try {
-        const member = source.member ?? await guild.members.fetch(player.discordUserId);
-        const latest = await eventService.get(guild.id, game.eventId);
+        const member =
+          source.member ?? (await guild.members.fetch(player.discordUserId));
+        const [latest, latestGame] = await Promise.all([
+          eventService.get(guild.id, game.eventId),
+          eventGameService.get(guild.id, game.eventId, game.number),
+        ]);
         const current = guild.voiceStates.cache.get(player.discordUserId);
-        if (latest.revision !== baseline.revision || !guild.available || !guild.client.isReady()) {
+        if (
+          latest.revision !== baseline.revision ||
+          latestGame.id !== game.id ||
+          latestGame.revision !== game.revision ||
+          !guild.available ||
+          !guild.client.isReady()
+        ) {
           interrupted = true;
           break;
         }
-        if (current?.channelId === to.id) { already++; continue; }
-        if (!current?.channelId || (direction === "back" && !sources.has(current.channelId))) { skipped++; continue; }
-        if (!to.permissionsFor(member)?.has(P.Connect | P.ViewChannel)) { failed++; continue; }
+        if (current?.channelId === to.id) {
+          already++;
+          continue;
+        }
+        if (
+          !current?.channelId ||
+          (direction === "back" && !sources.has(current.channelId))
+        ) {
+          skipped++;
+          continue;
+        }
+        if (!to.permissionsFor(member)?.has(P.Connect | P.ViewChannel)) {
+          failed++;
+          continue;
+        }
         await member.voice.setChannel(to);
         moved++;
       } catch {
@@ -108,9 +209,18 @@ export async function moveGameVoice(
     return [
       `Game #${game.number} — ${direction === "sides" ? "Move to sides" : "Return to team picking"}`,
       `${moved} moved · ${already} already there · ${skipped} not connected · ${failed} failed · ${unverified} no longer eligible`,
-      interrupted ? "The game or server changed during the move. Review the roster and retry." : "",
-      direction === "sides" ? "Players who are not in voice can join their assigned VC later." : "Only confirmed players in this game's side VCs were moved.",
-    ].filter(Boolean).join("\n");
+      interrupted
+        ? "The game or server changed during the move. Review the roster and retry."
+        : "",
+      unavailableRooms
+        ? `${unavailableRooms} saved side VC(s) could not be verified. Occupants of those rooms were not moved; review room ownership before retrying.`
+        : "",
+      direction === "sides"
+        ? "Players who are not in voice can join their assigned VC later."
+        : "Only confirmed players in this game's side VCs were moved.",
+    ]
+      .filter(Boolean)
+      .join("\n");
   } finally {
     release();
   }

@@ -3,6 +3,7 @@ import { assert } from "../framework/assert";
 import TeamCommand from "../../src/commands/TeamCommand";
 import {
   createChatInputInteraction,
+  createControlInteraction,
   FakeGuild,
   FakeGuildMember,
 } from "../framework/mocks";
@@ -12,6 +13,10 @@ import { Channels } from "../../src/Channels";
 import { DiscordUtil } from "../../src/util/DiscordUtil";
 import { withImmediateTimers } from "../framework/timers";
 import { GuildMemberRoleManager } from "discord.js";
+import PlanCommand from "../../src/commands/PlanCommand";
+import { openNormalGamePanel } from "../../src/commands/NormalGamePanel";
+import { NORMAL_GAME_PANEL_ROUTE } from "../../src/logic/gameFeed/NormalGameFeedControls";
+import { DraftTeamPickingSession } from "../../src/logic/teams/DraftTeamPickingSession";
 
 function makePlayer(id: string, ign: string, elo: number, captain = false) {
   return { discordSnowflake: id, ignUsed: ign, elo, captain } as any;
@@ -292,6 +297,24 @@ test("Normal team method menu uses the existing preview and rejects duplicate an
       "Old selector cannot start new match"
     );
     assert(replies.length === 3, "Invalid requests acknowledged");
+
+    for (const source of ["menu", "slash"]) {
+      game.teams.UNDECIDED = ids.map((id) => makePlayer(id, id, 1000));
+      const role = ConfigManager.getConfig().roles.organiserRole;
+      await organiser.roles.add(role);
+      DiscordUtil.cleanUpAllChannelMessages = async () => {
+        await organiser.roles.remove(role);
+      };
+      if (source === "menu") {
+        await cmd.handleSelectMenu(select(makeId()));
+      } else {
+        await runGenerate(cmd, guild, organiser.id, "random");
+      }
+      assert(
+        !cmd.isTeamPickingSessionActive(),
+        source + " rechecks organiser permission after cleanup"
+      );
+    }
   } finally {
     game.reset();
     Channels.teamPicking = oldPicking;
@@ -448,3 +471,241 @@ test("Confirm random then reset teams and generate balance", () =>
       (Channels as any).gameFeed = origGameFeed;
     }
   }));
+
+test("Draft startup needs no interaction and survives an expired optional response", async () => {
+  const game = CurrentGameManager.getCurrentGame();
+  const oldPicking = Channels.teamPicking;
+  const oldFeed = Channels.gameFeed;
+  const oldRed = Channels.redTeamChat;
+  const oldBlue = Channels.blueTeamChat;
+  const sessions = [
+    new DraftTeamPickingSession("snake"),
+    new DraftTeamPickingSession("draft"),
+  ];
+  try {
+    game.reset();
+    game.announced = true;
+    game.teams.RED = [makePlayer(snowflake(1), "RedCap", 1000, true)];
+    game.teams.BLUE = [makePlayer(snowflake(2), "BlueCap", 1000, true)];
+    stubTeamPickingChannel();
+    Channels.gameFeed = undefined as any;
+    Channels.redTeamChat = undefined as any;
+    Channels.blueTeamChat = undefined as any;
+    await sessions[0].start();
+    await sessions[1].start(async () => {
+      throw Object.assign(new Error("Expired"), { code: 10062 });
+    });
+    for (const session of sessions) {
+      assert(session.getState() === "inProgress", "Draft remains active");
+      assert(
+        session.embedMessage && session.finishedPicking,
+        "Essential draft proposal exists"
+      );
+    }
+  } finally {
+    for (const session of sessions) await session.cancelSession();
+    game.reset();
+    Channels.teamPicking = oldPicking;
+    Channels.gameFeed = oldFeed;
+    Channels.redTeamChat = oldRed;
+    Channels.blueTeamChat = oldBlue;
+  }
+});
+
+test("Captain plan controls are owner, message, roster and match bound", async () => {
+  const game = CurrentGameManager.getCurrentGame();
+  const oldChat = Channels.redTeamChat;
+  const ids = [21, 22, 23, 24].map(snowflake);
+  const { guild } = setupGuildWithMembers(ids, "ORG-PLAN");
+  const captain = guild.members.cache.get(ids[0]);
+  const captainRole = ConfigManager.getConfig().roles.captainRole;
+  const channelId = ConfigManager.getConfig().channels.redTeamChat;
+  const cmd = new PlanCommand();
+  let nextMessage = 0;
+  const prepare = async (actor = ids[0]) => {
+    const slash = createChatInputInteraction(actor, {
+      guild,
+      member: guild.members.cache.get(actor),
+      channelId,
+      subcommand: "make",
+      strings: { bunker: "One", gold: "Two", farmer: "Three" },
+    }) as any;
+    const messageId = "plan-" + ++nextMessage;
+    slash.editReply = async (payload: any) => {
+      slash.replies.push({ type: "editReply", payload });
+      return { id: messageId };
+    };
+    await cmd.execute(slash);
+    const payload = slash.replies.at(-1)?.payload;
+    const controls = payload?.components?.[0]?.toJSON().components;
+    return { slash, messageId, controls };
+  };
+  const click = async (customId: string, messageId: string, actor = ids[0]) => {
+    const interaction = createControlInteraction("button", customId, actor, {
+      guild,
+      member: guild.members.cache.get(actor),
+      channelId,
+    });
+    interaction.message = { id: messageId };
+    interaction.followUp = async (payload: unknown) => {
+      interaction.replies.push({ type: "followUp", payload });
+    };
+    await cmd.handleButtonPress(interaction);
+    return interaction.replies;
+  };
+  try {
+    game.reset();
+    game.announced = true;
+    game.teams.RED = ["One", "Two", "Three", "Four"].map((name, i) =>
+      makePlayer(ids[i], name, 1000, i === 0)
+    );
+    Channels.redTeamChat = { id: channelId, guild } as any;
+    await captain.roles.add(captainRole);
+    const foreignSlash = await prepare(ids[1]);
+    assert(!foreignSlash.controls, "Non-captain cannot prepare");
+    const original = await prepare();
+    const confirm = original.controls[0].custom_id;
+    assert(
+      (await click(confirm, original.messageId, ids[1]))[0].type === "reply",
+      "Foreign actor rejected"
+    );
+    assert(
+      (await click(confirm, "wrong-message"))[0].type === "reply",
+      "Wrong source message rejected"
+    );
+    await captain.roles.remove(captainRole);
+    assert(
+      (await click(confirm, original.messageId))[0].type === "followUp",
+      "Lost role rejected after fresh membership read"
+    );
+    await captain.roles.add(captainRole);
+    game.teams.RED.pop();
+    assert(
+      (await click(confirm, original.messageId))[0].type === "reply",
+      "Changed roster invalidates preview"
+    );
+    const replacement = await prepare();
+    const newConfirm = replacement.controls[0].custom_id;
+    assert(
+      (await click(confirm, original.messageId))[0].type === "reply",
+      "Older preview cannot confirm replacement"
+    );
+    const accepted = await click(newConfirm, replacement.messageId);
+    assert(
+      accepted[0].payload.content === "Plan confirmed!" &&
+        accepted[0].payload.embeds.length === 1 &&
+        accepted[0].payload.components.length === 0,
+      "Confirmed plan remains visible without active controls"
+    );
+    assert(
+      (await click(newConfirm, replacement.messageId))[0].type === "reply",
+      "Confirmation single-use"
+    );
+    const previousMatch = await prepare();
+    game.reset();
+    game.announced = true;
+    assert(
+      (
+        await click(
+          previousMatch.controls[0].custom_id,
+          previousMatch.messageId
+        )
+      )[0].type === "reply",
+      "Previous match plan cannot be confirmed"
+    );
+    assert(
+      (await click("plan_confirm", "legacy"))[0].type === "reply",
+      "Legacy control receives reopen guidance"
+    );
+  } finally {
+    game.reset();
+    Channels.redTeamChat = oldChat;
+  }
+});
+
+test("Normal game panel follows result and MVP progression without adopting a later match", async () => {
+  const game = CurrentGameManager.getCurrentGame();
+  const oldFeed = Channels.gameFeed;
+  const oldRed = Channels.redTeamChat;
+  const ids = [31, 32, 33].map(snowflake);
+  const { guild, organiser } = setupGuildWithMembers(ids, "ORG-PANEL");
+  try {
+    game.reset();
+    game.announced = true;
+    game.teams.RED = ids.map((id, i) =>
+      makePlayer(id, "Player" + i, 1000, i === 0)
+    );
+    Channels.gameFeed = { guild } as any;
+    Channels.redTeamChat = {
+      guild,
+      id: "team-chat",
+      url: "https://discord.com/channels/123/456",
+    } as any;
+    game.tryBeginGameStart();
+    game.completeGameStart();
+    const customId = NORMAL_GAME_PANEL_ROUTE + game.getLifecycleToken();
+    const open = async (userId: string) => {
+      const interaction = createControlInteraction("button", customId, userId, {
+        guild,
+        channelId: "game-feed",
+      });
+      await openNormalGamePanel(interaction);
+      return interaction.replies.at(-1)?.payload;
+    };
+    const field = (payload: any, name: string) =>
+      payload.embeds[0].toJSON().fields.find((f: any) => f.name === name)
+        ?.value;
+    assert(
+      field(await open(organiser.id), "Next step").includes("/winner set"),
+      "Winner required"
+    );
+    game.gameWinner = "RED";
+    const winner = await open(organiser.id);
+    assert(
+      field(winner, "Winner") === "Red team" &&
+        !field(winner, "Next step").includes("/winner set"),
+      "Existing winner progresses to end"
+    );
+    game.isFinished = true;
+    const player = await open(ids[1]);
+    assert(
+      field(player, "MVP voting").includes("/mvp vote"),
+      "Player sees MVP next action"
+    );
+    assert(
+      player.components[0]
+        .toJSON()
+        .components.some((c: any) => c.url === Channels.redTeamChat.url),
+      "Player can open own team chat"
+    );
+    assert(
+      !game.voteMvp(ids[1], ids[2]).error,
+      "Fixture accepts eligible vote"
+    );
+    assert(
+      field(await open(ids[1]), "MVP voting").includes("recorded"),
+      "Panel reflects recorded vote"
+    );
+    assert(
+      field(await open(organiser.id), "Next step").includes("/game shutdown"),
+      "Organiser can finalise"
+    );
+    game.endWorkflowStatus = "failed";
+    assert(
+      field(await open(organiser.id), "Next step").includes(
+        "/game diagnostics"
+      ),
+      "Failed end surfaces recovery rather than shutdown"
+    );
+    game.reset();
+    game.announced = true;
+    assert(
+      (await open(ids[1])).content.includes("no longer active"),
+      "Old match panel rejected"
+    );
+  } finally {
+    game.reset();
+    Channels.gameFeed = oldFeed;
+    Channels.redTeamChat = oldRed;
+  }
+});

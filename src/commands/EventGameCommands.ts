@@ -13,7 +13,13 @@ import type {
 } from "@prisma/client";
 import { eventGameService } from "../logic/EventGameService";
 import { EventRequestError } from "../logic/EventRequestError";
-import { syncEventGameRooms } from "../logic/EventGameRooms";
+import {
+  scheduleAndPublishGame,
+  refreshGameReport,
+  updateGameRooms,
+  gameRoomReport,
+  editGameRoster,
+} from "./EventGameOperations";
 import { moveGameVoice } from "../logic/EventGameVoice";
 import {
   parseAnnouncementTime,
@@ -49,13 +55,7 @@ import {
 import { eventTeamService } from "../logic/EventTeamService";
 import { eventGameAnnouncementSummary } from "../logic/EventGameAnnouncementSummary";
 import { summaryEmbeds } from "../util/DiscordPresentation";
-import {
-  addRosterPlayers,
-  assignRosterSide,
-  liveRoster,
-  resolveRosterGame,
-  swapRosterPlayer,
-} from "../logic/EventGameRoster";
+import { liveRoster, resolveRosterGame } from "../logic/EventGameRoster";
 import { rosterLocked } from "../logic/EventGameRosterState";
 import { gameRooms } from "../logic/EventGameRoomState";
 import { lockedRosterReport } from "../logic/EventGameRosterReport";
@@ -171,6 +171,7 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
       )
     );
   };
+  sub("manage", "Manage event matches privately", (s) => gameOption(s, false));
   sub("announce", "Schedule and announce a practice or official match", (s) =>
     typeOption(s, true)
       .addStringOption((o) =>
@@ -281,7 +282,10 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
     (s) =>
       gameOption(s)
         .addStringOption((o) =>
-          o.setName("team").setDescription("Team for an uncertain delivery").setAutocomplete(true)
+          o
+            .setName("team")
+            .setDescription("Team for an uncertain delivery")
+            .setAutocomplete(true)
         )
         .addStringOption((o) =>
           o
@@ -359,29 +363,50 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
       false
     )
   );
-  sub("add", "Add late players to the locked roster without replacing anyone", (s) =>
-    gameOption(
-      s.addStringOption((o) =>
-        o.setName("player").setDescription("Select a late player")
-          .setAutocomplete(true).setRequired(true)
-      ).addStringOption((o) =>
-        o.setName("player2").setDescription("Select another late player")
-          .setAutocomplete(true)
-      ),
-      false
-    )
+  sub(
+    "add",
+    "Add late players to the locked roster without replacing anyone",
+    (s) =>
+      gameOption(
+        s
+          .addStringOption((o) =>
+            o
+              .setName("player")
+              .setDescription("Select a late player")
+              .setAutocomplete(true)
+              .setRequired(true)
+          )
+          .addStringOption((o) =>
+            o
+              .setName("player2")
+              .setDescription("Select another late player")
+              .setAutocomplete(true)
+          ),
+        false
+      )
   );
-  sub("pick", "Pick a locked guest from another team for a side, or return them to the pool", (s) =>
-    gameOption(
-      s.addStringOption((o) =>
-        o.setName("player").setDescription("Select a guest from an unselected team")
-          .setAutocomplete(true).setRequired(true)
-      ).addStringOption((o) =>
-        o.setName("side").setDescription("Select a side or the unassigned pool")
-          .setAutocomplete(true).setRequired(true)
-      ),
-      false
-    )
+  sub(
+    "pick",
+    "Pick a locked guest from another team for a side, or return them to the pool",
+    (s) =>
+      gameOption(
+        s
+          .addStringOption((o) =>
+            o
+              .setName("player")
+              .setDescription("Select a guest from an unselected team")
+              .setAutocomplete(true)
+              .setRequired(true)
+          )
+          .addStringOption((o) =>
+            o
+              .setName("side")
+              .setDescription("Select a side or the unassigned pool")
+              .setAutocomplete(true)
+              .setRequired(true)
+          ),
+        false
+      )
   );
   sub("close", "Freeze availability; retries only unverified teams", (s) =>
     gameOption(s).addBooleanOption((o) =>
@@ -407,11 +432,22 @@ export function registerEventGameCommands(data: SlashCommandBuilder) {
           .setDescription("Actual ISO start time (defaults to now)")
       )
   );
-  sub("move", "Move the locked roster to side VCs or return players to team picking", (s) =>
-    gameOption(s.addStringOption((o) =>
-      o.setName("direction").setDescription("Where to move players").setRequired(true)
-        .addChoices({ name: "To playing sides", value: "sides" }, { name: "Back to team picking", value: "back" })
-    ))
+  sub(
+    "move",
+    "Move the locked roster to side VCs or return players to team picking",
+    (s) =>
+      gameOption(
+        s.addStringOption((o) =>
+          o
+            .setName("direction")
+            .setDescription("Where to move players")
+            .setRequired(true)
+            .addChoices(
+              { name: "To playing sides", value: "sides" },
+              { name: "Back to team picking", value: "back" }
+            )
+        )
+      )
   );
   sub("result", "Record or explicitly correct the match result", (s) =>
     gameOption(s)
@@ -646,7 +682,7 @@ export async function executeEventGame(
     ]
       .filter(Boolean)
       .join("\n");
-    const g = await eventGameService.schedule(guildId, id, actor, {
+    const { game, warning } = await scheduleAndPublishGame(guild, id, actor, {
       requestId: i.id,
       title: o.getString("title") ?? "",
       type: o.getString("type", true),
@@ -657,15 +693,7 @@ export async function executeEventGame(
       playersNeeded: o.getInteger("players_needed"),
       sidePlayersNeeded: o.getInteger("side_players_needed"),
     });
-    let published: EventGame;
-    try {
-      published = await publishEventGame(guild, g);
-    } catch (error) {
-      if (error instanceof EventRequestError)
-        return announcementReply(g, error.message);
-      throw error;
-    }
-    return announcementReply(published);
+    return announcementReply(game, warning);
   }
   if (["history", "stats", "export"].includes(action)) {
     const games = await filteredGames(i, event, action);
@@ -706,53 +734,21 @@ export async function executeEventGame(
       );
     return registeredGameReport(game, await liveAvailability(guild, game));
   }
-  const g =
-    ["lock", "swap", "add", "pick", "sides"].includes(action)
-      ? await resolveRosterGame(guildId, id, o.getInteger("game"))
-      : await eventGameService.get(guildId, id, o.getInteger("game", true));
+  const g = ["lock", "swap", "add", "pick", "sides"].includes(action)
+    ? await resolveRosterGame(guildId, id, o.getInteger("game"))
+    : await eventGameService.get(guildId, id, o.getInteger("game", true));
   const number = g.number;
   const teamId = (name: string) =>
     resolveGameTeam(
       name,
       invitedGameTeams(g).map((t) => ({ id: t.teamId, name: t.name }))
     ).id;
-  const refresh = async (updated: typeof g, text?: string) => {
-    const failures = await refreshEventGameMessages(guild, updated);
-    return (
-      (text ?? gameSummary(updated)) +
-      (failures.length
-        ? "\n\n**Game saved, but not all announcements were updated.**\n" +
-          failures.length +
-          " announcement(s) could not be refreshed."
-        : "")
-    );
-  };
-  const roomUpdate = async (updated: EventGame, clear = false) => {
-    try {
-      return await syncEventGameRooms(guild, updated, actor, clear);
-    } catch (error) {
-      return {
-        incomplete: true,
-        message:
-          "**Game saved, but room setup or cleanup needs attention.**\n" +
-          (error instanceof EventRequestError
-            ? error.message
-            : "Check the bot’s channel permissions and retry /event-game rooms."),
-      };
-    }
-  };
-  const updateRooms = async (
-    updated: EventGame,
-    clear = false,
-    details?: string
-  ) => {
-    const { message } = await roomUpdate(updated, clear);
-    const current = await eventGameService.get(guildId, id, number);
-    return refresh(
-      current,
-      (details ?? gameSummary(current)) + "\n\n" + message
-    );
-  };
+  const refresh = (updated: EventGame, text?: string) =>
+    refreshGameReport(guild, updated, text);
+  const roomUpdate = (updated: EventGame, clear = false) =>
+    updateGameRooms(guild, updated, actor, clear);
+  const updateRooms = (updated: EventGame, clear = false, details?: string) =>
+    gameRoomReport(guild, updated, actor, clear, details);
   switch (action) {
     case "rooms":
       return updateRooms(g, o.getBoolean("clear") ?? false);
@@ -762,10 +758,14 @@ export async function executeEventGame(
         id,
         number,
         actor,
-        sideSelectionInput(o, g.id)
+        sideSelectionInput(o, g.id),
+        g.revision
       );
-      return refresh(selected, gameSummary(selected) +
-        "\n\nUse /event-game pick for guest players, then /event-game move to create rooms and move the roster.");
+      return refresh(
+        selected,
+        gameSummary(selected) +
+          "\n\nUse /event-game pick for guest players, then /event-game move to create rooms and move the roster."
+      );
     }
     case "publish":
       return announcementReply(await publishEventGame(guild, g));
@@ -823,36 +823,24 @@ export async function executeEventGame(
           o.getString("reason", true)
         )
       );
-    case "pick": {
-      const selected = await assignRosterSide(
-        guild, g, actor, swapPlayerInput(g, o.getString("player", true)), o.getString("side", true)
-      );
-      return refresh(selected, gameSummary(selected) +
-        "\n\nGuest pick saved. Use /event-game registered to review the roster.");
-    }
+    case "pick":
+      return editGameRoster(guild, g, actor, {
+        action: "pick",
+        player: swapPlayerInput(g, o.getString("player", true)),
+        side: o.getString("side", true),
+      });
     case "add": {
-      const inputs = [o.getString("player", true), o.getString("player2")]
+      const players = [o.getString("player", true), o.getString("player2")]
         .filter((value): value is string => value !== null)
         .map((value) => swapPlayerInput(g, value));
-      const added = await addRosterPlayers(guild, g, actor, inputs);
-      const saved = `Game #${number}: ${inputs.length} player(s) added to the locked roster.`;
-      return gameRooms(added).length
-        ? updateRooms(added, false, saved)
-        : refresh(added, saved);
+      return editGameRoster(guild, g, actor, { action: "add", players });
     }
-    case "swap": {
-      const swapped = await swapRosterPlayer(
-        guild,
-        g,
-        actor,
-        swapPlayerInput(g, o.getString("out", true)),
-        swapPlayerInput(g, o.getString("in", true))
-      );
-      const saved = `Game #${number}: roster substitution saved.`;
-      return gameRooms(swapped).length
-        ? updateRooms(swapped, false, saved)
-        : saved;
-    }
+    case "swap":
+      return editGameRoster(guild, g, actor, {
+        action: "swap",
+        outgoing: swapPlayerInput(g, o.getString("out", true)),
+        incoming: swapPlayerInput(g, o.getString("in", true)),
+      });
     case "lock":
     case "close": {
       const closed = await closeAvailability(
@@ -860,10 +848,13 @@ export async function executeEventGame(
         g,
         actor,
         o.getBoolean("accept_unknown") ?? false,
-        action === "lock"
+        action === "lock",
+        g.revision
       );
       const rooms =
-        action === "lock" && rosterLocked(closed) && gameRooms(closed).length > 0
+        action === "lock" &&
+        rosterLocked(closed) &&
+        gameRooms(closed).length > 0
           ? await roomUpdate(closed)
           : undefined;
       const current = rooms
@@ -883,7 +874,13 @@ export async function executeEventGame(
     }
     case "cancel-availability":
       return refresh(
-        await cancelAvailability(guildId, g, actor, o.getString("reason", true))
+        await cancelAvailability(
+          guildId,
+          g,
+          actor,
+          o.getString("reason", true),
+          g.revision
+        )
       );
     case "move": {
       const direction = o.getString("direction", true);
@@ -899,7 +896,8 @@ export async function executeEventGame(
           id,
           number,
           actor,
-          parseDate(o.getString("actual_start"))
+          parseDate(o.getString("actual_start")),
+          g.revision
         )
       );
     case "result":
@@ -912,7 +910,7 @@ export async function executeEventGame(
           notes: o.getString("notes"),
           start: actualDate(o.getString("actual_start")),
           end: actualDate(o.getString("actual_end")),
-          revision: o.getInteger("revision"),
+          revision: o.getInteger("revision") ?? (g.result ? null : g.revision),
           reason: o.getString("reason"),
         })
       );

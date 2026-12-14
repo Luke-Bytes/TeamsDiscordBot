@@ -9,13 +9,9 @@ import { reservedResource } from "./EventTeamDiscordResources";
 import { eventGameService } from "./EventGameService";
 import { gameRooms, roomAuditAction } from "./EventGameRoomState";
 
-const movingGuilds = new Set<string>();
-export function claimEventVoiceMove(guildId: string) {
-  if (movingGuilds.has(guildId))
-    throw new EventRequestError("An event voice move is already running. Try again when it finishes.");
-  movingGuilds.add(guildId);
-  return () => movingGuilds.delete(guildId);
-}
+import { claimEventVoiceMove } from "./EventVoiceMoveClaim";
+import { guestRoster } from "./EventGameRosterState";
+export { claimEventVoiceMove } from "./EventVoiceMoveClaim";
 
 /** Resolve persisted side voice rooms, including terminal games awaiting cleanup. */
 async function sideVoiceSources(
@@ -42,6 +38,15 @@ async function sideVoiceSources(
       counts.set(room.channelId, (counts.get(room.channelId) ?? 0) + 1);
   }
   const sources = new Map<string, Set<string>>();
+  const guests = new Map<
+    string,
+    {
+      channelId: string;
+      discordUserId: string;
+      minecraftUUID: string;
+      teamId: string;
+    }[]
+  >();
   for (const { game, room } of rooms) {
     const id = room.channelId;
     if (
@@ -54,7 +59,9 @@ async function sideVoiceSources(
       continue;
     const side = game.sides.find((s) => room.key === s.id + ":voice");
     if (!side) continue;
-    const channel = await guild.channels.fetch(id).catch(() => null);
+    const channel = await guild.channels
+      .fetch(id, { force: true })
+      .catch(() => null);
     if (
       !channel ||
       channel.type !== ChannelType.GuildVoice ||
@@ -73,8 +80,19 @@ async function sideVoiceSources(
       ids.add(id);
       sources.set(team.id, ids);
     }
+    for (const guest of guestRoster(game, side.id)) {
+      if (!room.memberIds?.includes(guest.discordUserId)) continue;
+      const entries = guests.get(guest.signupId) ?? [];
+      entries.push({
+        channelId: id,
+        discordUserId: guest.discordUserId,
+        minecraftUUID: guest.minecraftUUID,
+        teamId: guest.teamId,
+      });
+      guests.set(guest.signupId, entries);
+    }
   }
-  return sources;
+  return { sources, guests };
 }
 
 /** Start gathers confirmed assigned members from any voice; end returns them from their own team or side VC. */
@@ -87,7 +105,7 @@ export async function moveEventVoice(
     throw new EventRequestError(
       "Voice moves are only available for active events in this server."
     );
-  const release = claimEventVoiceMove(guild.id);
+  const release = claimEventVoiceMove(guild.id, event.id);
   try {
     if (
       !guild.available ||
@@ -130,7 +148,18 @@ export async function moveEventVoice(
     const sideSources =
       direction === "end"
         ? await sideVoiceSources(guild, event.id, teams)
-        : new Map<string, Set<string>>();
+        : {
+            sources: new Map<string, Set<string>>(),
+            guests: new Map<
+              string,
+              {
+                channelId: string;
+                discordUserId: string;
+                minecraftUUID: string;
+                teamId: string;
+              }[]
+            >(),
+          };
     const seen = new Set<string>();
     const results: string[] = [];
     let moved = 0,
@@ -155,7 +184,8 @@ export async function moveEventVoice(
         );
         continue;
       }
-      const allowedSources = sideSources.get(team.id) ?? new Set<string>();
+      const allowedSources =
+        sideSources.sources.get(team.id) ?? new Set<string>();
       if (validTeamChannel) allowedSources.add(validTeamChannel.id);
       const to = direction === "start" ? validTeamChannel : picking;
       if (!to || to.type !== ChannelType.GuildVoice)
@@ -170,6 +200,16 @@ export async function moveEventVoice(
         const row = confirmed.get(membership.signupId);
         if (!row || seen.has(row.discordUserId)) continue;
         seen.add(row.discordUserId);
+        const playerSources = new Set(allowedSources);
+        for (const guest of sideSources.guests.get(row.id) ?? []) {
+          if (
+            guest.teamId === team.id &&
+            guest.discordUserId === row.discordUserId &&
+            guest.minecraftUUID.toLowerCase() ===
+              row.minecraftUUID?.toLowerCase()
+          )
+            playerSources.add(guest.channelId);
+        }
         const source = guild.voiceStates.cache.get(row.discordUserId);
         if (source?.channelId === to.id) {
           teamAlready++;
@@ -177,7 +217,7 @@ export async function moveEventVoice(
         }
         if (
           !source?.channelId ||
-          (direction === "end" && !allowedSources.has(source.channelId))
+          (direction === "end" && !playerSources.has(source.channelId))
         ) {
           teamSkipped++;
           continue;
@@ -194,7 +234,7 @@ export async function moveEventVoice(
           }
           if (
             !current?.channelId ||
-            (direction === "end" && !allowedSources.has(current.channelId))
+            (direction === "end" && !playerSources.has(current.channelId))
           ) {
             teamSkipped++;
             continue;

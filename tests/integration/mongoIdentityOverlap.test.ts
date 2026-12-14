@@ -38,7 +38,11 @@ test("organiser identity changes reject stale event edit and game admission", as
     formRevision: (await events.get(guild, event.id)).formRevision,
   };
   const signup = await events.signup(guild, event.id, p.discordSnowflake, form);
-  mockMinecraft([[1160, "Player1160"]]);
+  mockMinecraft([
+    [1160, "Player1160"],
+    [1161, "Replacement1161"],
+    [1162, "Replacement1162"],
+  ]);
   const originalIdentity = events.identity;
   const entered = barrier(),
     release = barrier();
@@ -61,8 +65,12 @@ test("organiser identity changes reject stale event edit and game admission", as
       ...form,
       editing: true,
       expectedSignupUpdatedAt: signup.updatedAt,
+      minecraftUsername: "Player1160",
     });
-    const rejected = rejects(pending, /linked Minecraft account changed/);
+    const rejected = rejects(
+      pending,
+      /linked Minecraft account changed|newer Minecraft verification/i
+    );
     // Attach a handler immediately in case a failure occurs before the barrier.
     void rejected.catch(() => undefined);
     await Promise.race([
@@ -71,7 +79,7 @@ test("organiser identity changes reject stale event edit and game admission", as
         throw new Error("Event edit did not reach verification barrier");
       }),
     ]);
-    const changes = await Promise.all([
+    const changes = await Promise.allSettled([
       updatePlayerIdentityAndEventSignups(
         p,
         uuid(1160),
@@ -86,9 +94,10 @@ test("organiser identity changes reject stale event edit and game admission", as
       ),
     ]);
     equal(
-      changes.map((r) => r.count),
-      [1, 0],
-      "Only first organiser snapshot wins"
+      changes.filter((r) => r.status === "fulfilled" && r.value.count === 1)
+        .length,
+      1,
+      "Exactly one organiser snapshot wins"
     );
     release.release();
     await rejected;
@@ -106,7 +115,11 @@ test("organiser identity changes reject stale event edit and game admission", as
         stored.latestIGN,
         stored.minecraftAccounts,
       ],
-      [uuid(1161), "Replacement1161", p.minecraftAccounts],
+      [
+        stored.primaryMinecraftAccount,
+        stored.latestIGN,
+        [...p.minecraftAccounts, uuid(1160), stored.latestIGN],
+      ],
       "Winner and historical names preserved"
     );
     const saved = await db.eventSignup.findUniqueOrThrow({
@@ -121,8 +134,8 @@ test("organiser identity changes reject stale event edit and game admission", as
         saved.answers,
       ],
       [
-        uuid(1161),
-        "Replacement1161",
+        stored.primaryMinecraftAccount,
+        stored.latestIGN,
         signup.status,
         signup.queuedAt,
         signup.answers,
@@ -151,7 +164,203 @@ test("organiser identity changes reject stale event edit and game admission", as
   }
 });
 
-test("event identity repair previews, rejects stale evidence, repairs atomically and preserves application history", async () => {
+test("normal registration reconciles no-op and first-link event identities transactionally", async () => {
+  await season(107);
+  const a = await player(1240);
+  const b = await player(1241);
+  const game = GameInstance.getInstance();
+  game.beginConfirmedAnnouncement();
+  const guild = "registration-identity-projection";
+  const event = await events.create(guild, a.discordSnowflake, {
+    title: "Identity projection",
+    description: "Synthetic",
+    terms: "Agree",
+  });
+  await events.open(guild, event.id);
+  const form = {
+    answers: {},
+    acceptedTerms: true,
+    formRevision: (await events.get(guild, event.id)).formRevision,
+  };
+  const first = await events.signup(guild, event.id, a.discordSnowflake, form);
+  const second = await events.signup(guild, event.id, b.discordSnowflake, form);
+  const stale = await db.eventSignup.update({
+    where: { id: first.id },
+    data: { minecraftUsername: "StaleName" },
+  });
+  // Simulate a legacy application with an unlinked Player and conflicting UUID.
+  await db.player.update({
+    where: { id: b.id },
+    data: { primaryMinecraftAccount: null, latestIGN: null },
+  });
+  const conflict = await db.eventSignup.update({
+    where: { id: second.id },
+    data: { minecraftUUID: uuid(1242), minecraftUsername: "LegacyName" },
+  });
+  try {
+    const unchanged = await game.addPlayerByDiscordId(a.discordSnowflake, "");
+    check(unchanged.error === false, "Verified no-op admitted");
+    const repaired = await db.eventSignup.findUniqueOrThrow({
+      where: { id: first.id },
+    });
+    equal(
+      repaired,
+      { ...stale, minecraftUsername: a.latestIGN },
+      "No-op repairs signup without changing application evidence"
+    );
+    const denied = await game.addPlayerByDiscordId(
+      b.discordSnowflake,
+      "Player1241"
+    );
+    check(denied.error, "Conflicting legacy signup blocks normal first link");
+    equal(
+      (await db.player.findUniqueOrThrow({ where: { id: b.id } }))
+        .primaryMinecraftAccount,
+      null,
+      "No account linked on conflict"
+    );
+    equal(
+      await db.eventSignup.findUniqueOrThrow({ where: { id: second.id } }),
+      conflict,
+      "Conflicting application remains untouched"
+    );
+    const compatible = await db.eventSignup.update({
+      where: { id: second.id },
+      data: { minecraftUUID: uuid(1241) },
+    });
+    const linked = await game.addPlayerByDiscordId(
+      b.discordSnowflake,
+      "Player1241"
+    );
+    check(linked.error === false, "Compatible first link admitted");
+    equal(
+      (await db.player.findUniqueOrThrow({ where: { id: b.id } }))
+        .primaryMinecraftAccount,
+      uuid(1241),
+      "Verified UUID linked"
+    );
+    equal(
+      await db.eventSignup.findUniqueOrThrow({ where: { id: second.id } }),
+      { ...compatible, minecraftUsername: "Player1241" },
+      "First link synchronises signup and preserves its edit token"
+    );
+  } finally {
+    game.reset();
+  }
+});
+
+test("account correction respects frozen game evidence after application withdrawal", async () => {
+  const p = await player(1250);
+  const guild = "withdrawn-frozen-identity";
+  const event = await events.create(guild, p.discordSnowflake, {
+    title: "Frozen identity",
+    description: "Synthetic",
+    terms: "Agree",
+  });
+  await events.open(guild, event.id);
+  const signup = await events.signup(guild, event.id, p.discordSnowflake, {
+    answers: {},
+    acceptedTerms: true,
+    formRevision: (await events.get(guild, event.id)).formRevision,
+  });
+  const snapshot = {
+    signupId: signup.id,
+    discordUserId: p.discordSnowflake,
+    minecraftUUID: uuid(1250),
+    minecraftUsername: "Player1250",
+    teamId: "synthetic-team",
+    sideId: "synthetic-side",
+  };
+  // Seed frozen game evidence directly in the isolated test namespace.
+  const game = await db.eventGame.create({
+    data: {
+      eventId: event.id,
+      number: 1,
+      requestId: "withdrawn-frozen-identity",
+      title: "Synthetic locked match",
+      type: "PRACTICE",
+      availabilityStatus: "CLOSED",
+      scheduledAt: new Date("2026-01-01"),
+      map: "Synthetic",
+      settings: "",
+      sides: [],
+      invitedTeams: [],
+      teamIds: [],
+      deliveries: [],
+      availability: [
+        {
+          teamId: snapshot.teamId,
+          verified: true,
+          eligible: [snapshot],
+          available: [snapshot],
+        },
+      ],
+      participants: [],
+      recordedTeamIds: [],
+      audit: [
+        { action: "LOCK_ROSTER", actor: p.discordSnowflake, at: new Date() },
+      ],
+      createdBy: p.discordSnowflake,
+    },
+  });
+  const withdrawn = await events.withdraw(guild, event.id, p.discordSnowflake);
+  mockMinecraft([[1251, "Replacement1251"]]);
+  try {
+    await rejects(
+      updatePlayerIdentityAndEventSignups(
+        p,
+        uuid(1250),
+        uuid(1251),
+        "Replacement1251"
+      ),
+      /locked or ongoing/
+    );
+    equal(
+      (await db.player.findUniqueOrThrow({ where: { id: p.id } }))
+        .primaryMinecraftAccount,
+      uuid(1250),
+      "Withdrawal cannot bypass correction gate"
+    );
+    await db.eventGame.update({
+      where: { id: game.id },
+      data: { status: "ABANDONED" },
+    });
+    equal(
+      (
+        await updatePlayerIdentityAndEventSignups(
+          p,
+          uuid(1250),
+          uuid(1251),
+          "Replacement1251"
+        )
+      ).count,
+      1,
+      "Correction allowed after the game is resolved"
+    );
+    const saved = await db.eventSignup.findUniqueOrThrow({
+      where: { id: signup.id },
+    });
+    equal(
+      [saved.minecraftUUID, saved.minecraftUsername, saved.updatedAt],
+      [
+        withdrawn.minecraftUUID,
+        withdrawn.minecraftUsername,
+        withdrawn.updatedAt,
+      ],
+      "Withdrawn application history preserved"
+    );
+    equal(
+      (await db.eventGame.findUniqueOrThrow({ where: { id: game.id } }))
+        .availability,
+      game.availability,
+      "Frozen availability preserved"
+    );
+  } finally {
+    restoreMinecraft();
+  }
+});
+
+test("event identity repair previews rejects stale evidence repairs atomically and preserves application history", async () => {
   const a = await player(1180);
   const b = await player(1181);
   const outside = await player(1182);

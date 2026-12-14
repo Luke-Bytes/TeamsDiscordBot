@@ -263,12 +263,8 @@ export default class TeamCommand implements Command {
 
       const session = new DraftTeamPickingSession("snake");
       this.teamPickingSession = session;
-      const interaction = {
-        editReply: async (_: unknown) => {},
-        guild,
-      } as unknown as ChatInputCommandInteraction;
       try {
-        await session.initialize(interaction);
+        await session.start();
         if (
           game.getLifecycleToken() !== token ||
           session.getState() !== "inProgress"
@@ -303,9 +299,7 @@ export default class TeamCommand implements Command {
     const session = new ScenarioDraftSession(mode);
     this.teamPickingSession = session;
     try {
-      await session.initialize({
-        editReply: async () => {},
-      } as unknown as ChatInputCommandInteraction);
+      await session.start();
       await bestEffortPresentation("scenario-draft.class-ban-reminder", () =>
         CurrentGameManager.sendClassBanReminders(game, "draft")
       );
@@ -625,7 +619,17 @@ export default class TeamCommand implements Command {
             interaction,
             interaction.options.getString("method"),
             expectedToken ?? game.getLifecycleToken(),
-            async () => isOrganiser,
+            async (refresh) =>
+              refresh
+                ? !!interaction.guild &&
+                  PermissionsUtil.hasRole(
+                    (await fetchGuildMember(
+                      interaction.guild,
+                      interaction.user.id
+                    )) ?? undefined,
+                    "organiserRole"
+                  )
+                : isOrganiser,
             (session) => this.initializeSession(session, interaction)
           );
           break;

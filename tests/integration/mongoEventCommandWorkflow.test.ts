@@ -226,12 +226,7 @@ test("four-team command and captain workflow persists picks provisions Discord t
       const result = await f.slash(handler, group, action, options);
       check(
         f.publicResult(result),
-        "Public successful command: " +
-          group +
-          " " +
-          action +
-          " " +
-          JSON.stringify(result)
+        "Public successful command: " + group + " " + action
       );
     };
     const players = await Promise.all(

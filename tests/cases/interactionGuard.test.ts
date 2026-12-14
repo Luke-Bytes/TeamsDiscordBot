@@ -424,3 +424,77 @@ test("Only explicitly classified registered controls bypass recovery and counted
   const release = await GameRecoveryCoordinator.claimDiscordRecovery(100);
   release();
 });
+
+test("Dispatcher acknowledges blocked, missing and failed autocomplete exactly once", async () => {
+  const handler = new CommandHandler();
+  let handled = 0;
+  const command: Command = {
+    name: "test",
+    description: "test",
+    data: new SlashCommandBuilder().setName("test").setDescription("test"),
+    buttonIds: [],
+    execute: async () => {},
+    handleAutocomplete: async () => {
+      handled++;
+      throw new Error("Lookup unavailable");
+    },
+  };
+  handler.commands = [command];
+  const make = (user: string, name = "test") => {
+    const responses: unknown[] = [];
+    const interaction = Object.assign(
+      createChatInputInteraction(user, {
+        commandName: name,
+        guild: new FakeGuild() as any,
+      }),
+      {
+        isChatInputCommand: () => false,
+        isAutocomplete: () => true,
+        isRepliable: () => false,
+        responded: false,
+        respond: async (choices: unknown) => {
+          responses.push(choices);
+          interaction.responded = true;
+        },
+      }
+    );
+    return { interaction, responses };
+  };
+  GameRecoveryCoordinator.beginStartup();
+  try {
+    const blocked = make("blocked");
+    await handler.handleInteraction(blocked.interaction);
+    assert(
+      JSON.stringify(blocked.responses) === "[[]]",
+      "Blocked autocomplete acknowledged"
+    );
+    assert(handled === 0, "Recovery did not admit the handler");
+  } finally {
+    GameRecoveryCoordinator.finishStartup(null);
+  }
+  const missing = make("missing", "unknown");
+  await handler.handleInteraction(missing.interaction);
+  assert(
+    JSON.stringify(missing.responses) === "[[]]",
+    "Unknown autocomplete acknowledged"
+  );
+  const failed = make("failed");
+  await handler.handleInteraction(failed.interaction);
+  assert(
+    JSON.stringify(failed.responses) === "[[]]",
+    "Failed autocomplete acknowledged"
+  );
+  assert(handled === 1, "Handler admitted after recovery");
+  command.handleAutocomplete = async (interaction) => {
+    await interaction.respond([{ name: "Player", value: "player" }]);
+    throw new Error("Failure after response");
+  };
+  const answered = make("answered");
+  await handler.handleInteraction(answered.interaction);
+  assert(
+    answered.responses.length === 1,
+    "Already answered autocomplete not retried"
+  );
+  const release = await GameRecoveryCoordinator.claimDiscordRecovery(100);
+  release();
+});

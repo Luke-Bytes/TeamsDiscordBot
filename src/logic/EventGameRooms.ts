@@ -28,7 +28,11 @@ import {
   type CreateTeamResource,
 } from "./EventTeamDiscordResources";
 import type { EventDatabase } from "./EventTransaction";
-import { guestRoster, rosterLocked, sameRosterIdentity } from "./EventGameRosterState";
+import {
+  guestRoster,
+  rosterLocked,
+  sameRosterIdentity,
+} from "./EventGameRosterState";
 import { currentRosterEligibility } from "./EventGameRoster";
 import { syncRoomRoster } from "./EventGameRoomRoster";
 import {
@@ -44,7 +48,22 @@ import {
   type GameRoom,
 } from "./EventGameRoomState";
 
+import {
+  claimEventVoiceMove,
+  requireEventVoiceClaim,
+} from "./EventVoiceMoveClaim";
+
 type RoomService = Pick<EventGameService, "get" | "mutate">;
+type RoomDependencies = {
+  service: RoomService;
+  db: EventDatabase;
+  create: CreateTeamResource;
+};
+const roomDependencies: RoomDependencies = {
+  service: eventGameService,
+  db: prismaClient,
+  create: createTeamResource,
+};
 
 async function checkpoint(
   service: RoomService,
@@ -143,18 +162,32 @@ export async function syncEventGameRooms(
   initial: EventGame,
   actor: string,
   clear = false,
-  dependencies: {
-    service: RoomService;
-    db: EventDatabase;
-    create: CreateTeamResource;
-  } = {
-    service: eventGameService,
-    db: prismaClient,
-    create: createTeamResource,
+  dependencies: RoomDependencies = roomDependencies,
+  existingClaim?: () => void
+): Promise<{ message: string; incomplete: boolean }> {
+  const release =
+    existingClaim ?? claimEventVoiceMove(guild.id, initial.eventId);
+  try {
+    requireEventVoiceClaim(guild.id, release);
+    return await reconcileGameRooms(guild, initial, actor, clear, dependencies);
+  } finally {
+    if (!existingClaim) release();
   }
+}
+
+async function reconcileGameRooms(
+  guild: Guild,
+  initial: EventGame,
+  actor: string,
+  clear: boolean,
+  dependencies: RoomDependencies
 ): Promise<{ message: string; incomplete: boolean }> {
   const { service, db, create } = dependencies;
   let game = await service.get(guild.id, initial.eventId, initial.number);
+  if (game.id !== initial.id || game.revision !== initial.revision)
+    throw new EventRequestError(
+      "The match changed before room preparation. Refresh and retry."
+    );
   const remove = clear || !activeGameStatuses.includes(game.status);
   if (remove && !gameRooms(game).length)
     return { message: "No temporary game rooms remain.", incomplete: false };
@@ -185,7 +218,9 @@ export async function syncEventGameRooms(
     for (const room of gameRooms(game).filter((r) => r.kind === "voice")) {
       const channel = await fetchRoom(guild, room);
       if (channel?.type === ChannelType.GuildVoice && channel.members.size)
-        throw new EventRequestError("A side VC is occupied. Use /event-game move back before clearing rooms.");
+        throw new EventRequestError(
+          "A side VC is occupied. Use /event-game move back before clearing rooms."
+        );
     }
   }
   for (const room of gameRooms(game)) {
@@ -202,8 +237,15 @@ export async function syncEventGameRooms(
         "A saved game room has unexpected ownership or location. Check it before retrying."
       );
     if (channel && remove) {
+      const current = await service.get(guild.id, game.eventId, game.number);
+      if (current.id !== game.id || current.revision !== game.revision)
+        throw new EventRequestError(
+          "The game changed during room cleanup. Review the remaining rooms and retry."
+        );
       if (channel.type === ChannelType.GuildVoice && channel.members.size)
-        throw new EventRequestError("A side VC is occupied. Return players before clearing rooms.");
+        throw new EventRequestError(
+          "A side VC is occupied. Return players before clearing rooms."
+        );
       try {
         await channel.delete(roomReason(game.id, room));
       } catch (error) {
@@ -244,8 +286,17 @@ export async function syncEventGameRooms(
   const guests = guestRoster(game);
   if (guests.length) {
     const rows = await currentRosterEligibility(db, game);
-    if (guests.some((p) => !rows.some((row) => row.eligible.some((e) => sameRosterIdentity(p, e)))))
-      throw new EventRequestError("A picked guest is no longer eligible. Review the roster before creating rooms.");
+    if (
+      guests.some(
+        (p) =>
+          !rows.some((row) =>
+            row.eligible.some((e) => sameRosterIdentity(p, e))
+          )
+      )
+    )
+      throw new EventRequestError(
+        "A picked guest is no longer eligible. Review the roster before creating rooms."
+      );
   }
   const desired: GameRoom[] = [];
   const existingRooms = gameRooms(game);
@@ -281,11 +332,24 @@ export async function syncEventGameRooms(
         );
       return role.id;
     });
-    const memberIds = guests.filter((p) => p.sideId === side.id)
-      .map((p) => p.discordUserId).sort();
-    if (memberIds.length + roleIds.length + 3 > 100 ||
-        memberIds.some((id) => !/^\d{17,20}$/.test(id) || id === guild.id || id === ctx.bot.id || id === ctx.organiser!.id || roleIds.includes(id)))
-      throw new EventRequestError("This side has too many individual grants or an invalid guest identity.");
+    const memberIds = guests
+      .filter((p) => p.sideId === side.id)
+      .map((p) => p.discordUserId)
+      .sort();
+    if (
+      memberIds.length + roleIds.length + 3 > 100 ||
+      memberIds.some(
+        (id) =>
+          !/^\d{17,20}$/.test(id) ||
+          id === guild.id ||
+          id === ctx.bot.id ||
+          id === ctx.organiser!.id ||
+          roleIds.includes(id)
+      )
+    )
+      throw new EventRequestError(
+        "This side has too many individual grants or an invalid guest identity."
+      );
     const base = resourceName(
       "text",
       side.teams.map((team) => team.name).join("-")
@@ -325,7 +389,8 @@ export async function syncEventGameRooms(
     if (existing) {
       if (
         JSON.stringify(existing.roleIds) !== JSON.stringify(room.roleIds) ||
-        JSON.stringify(existing.memberIds ?? []) !== JSON.stringify(room.memberIds ?? []) ||
+        JSON.stringify(existing.memberIds ?? []) !==
+          JSON.stringify(room.memberIds ?? []) ||
         existing.categoryId !== room.categoryId ||
         existing.organiserId !== room.organiserId ||
         existing.botId !== room.botId
@@ -368,6 +433,10 @@ export async function syncEventGameRooms(
       { ...room, channelId },
       room
     );
+    if (!activeGameStatuses.includes(game.status))
+      throw new EventRequestError(
+        "The game ended during room creation. Ownership was saved; retry room cleanup."
+      );
   }
   const rosterFailures: string[] = [];
   let rosterSynced = 0;
@@ -381,7 +450,8 @@ export async function syncEventGameRooms(
           !room?.channelId ||
           JSON.stringify(room.roleIds) !==
             JSON.stringify(desiredRoom.roleIds) ||
-          JSON.stringify(room.memberIds ?? []) !== JSON.stringify(desiredRoom.memberIds ?? []) ||
+          JSON.stringify(room.memberIds ?? []) !==
+            JSON.stringify(desiredRoom.memberIds ?? []) ||
           room.categoryId !== desiredRoom.categoryId ||
           room.organiserId !== desiredRoom.organiserId ||
           room.botId !== desiredRoom.botId

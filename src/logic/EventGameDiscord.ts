@@ -35,7 +35,13 @@ import { escapeText } from "../util/Utils";
 import { announcementEmbed } from "../util/AnnouncementEmbed";
 import { prismaClient } from "../database/prismaClient";
 import { gameRooms } from "./EventGameRoomState";
-import { rosterLocked, verifiedRosterTeam } from "./EventGameRosterState";
+import {
+  guestRoster,
+  rosterLocked,
+  verifiedRosterTeam,
+} from "./EventGameRosterState";
+
+import { announcementManageRow } from "./EventGameAnnouncementControl";
 
 export const CHECK = "✅";
 const legacyMarker = (g: EventGame, d: EventGameDelivery) =>
@@ -94,7 +100,9 @@ export function gameAnnouncement(
     statusText,
     registration,
     g.sides.length && !own
-      ? "Your team is not currently selected to play."
+      ? guestRoster(g).some((p) => p.teamId === d.teamId)
+        ? "Individual guests from your team have been assigned to playing sides."
+        : "Your team is not currently selected to play."
       : !g.sides.length && g.status === "SCHEDULED"
         ? "Teams will be decided once availability is known."
         : "",
@@ -144,15 +152,25 @@ export function gameAnnouncement(
     }
     if (field) embed.addFields({ name: heading, value: field });
   }
-  if (own && activeGameStatuses.includes(g.status)) {
-    const rooms = gameRooms(g).filter(
-      (room) => room.channelId && room.key.startsWith(own.id + ":")
+  if (activeGameStatuses.includes(g.status)) {
+    const assigned = g.sides.filter(
+      (side) =>
+        side.id === own?.id ||
+        guestRoster(g, side.id).some((p) => p.teamId === d.teamId)
     );
-    if (rooms.length)
-      embed.addFields({
-        name: "🎧 **YOUR SIDE’S CHANNELS**",
-        value: rooms.map((room) => `<#${room.channelId}>`).join(" · "),
-      });
+    for (const side of assigned) {
+      const rooms = gameRooms(g).filter(
+        (room) => room.channelId && room.key.startsWith(side.id + ":")
+      );
+      if (rooms.length)
+        embed.addFields({
+          name:
+            own?.id === side.id
+              ? "🎧 **YOUR SIDE’S CHANNELS**"
+              : `🎧 **${sideName(side)} — Assigned guests**`,
+          value: rooms.map((room) => `<#${room.channelId}>`).join(" · "),
+        });
+    }
   }
   return embed;
 }
@@ -239,6 +257,7 @@ async function post(guild: Guild, g: EventGame, d: EventGameDelivery) {
     body: {
       content: "<@&" + d.roleId + ">",
       embeds: [gameAnnouncement(g, d, guild.id).toJSON()],
+      components: [announcementManageRow(g).toJSON()],
       nonce: createHash("sha256")
         .update(g.id + "|" + d.teamId)
         .digest("hex")
@@ -565,6 +584,7 @@ export async function refreshEventGameMessages(
         throw new Error("Announcement delivery changed");
       await message.edit({
         embeds: [gameAnnouncement(current, delivery, guild.id)],
+        components: [announcementManageRow(current)],
         allowedMentions: { parse: [], roles: [] },
       });
     } catch {

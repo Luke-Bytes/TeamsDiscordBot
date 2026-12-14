@@ -27,8 +27,10 @@ function registrationTest(name: string, run: () => Promise<void>) {
     const original = {
       byDiscord: db.player.byDiscordSnowflake,
       findFirst: db.player.findFirst,
+      findRaw: db.player.findRaw,
       create: db.player.create,
       update: db.player.update,
+      transaction: db.$transaction,
       profile: db.profile.findUnique,
       season: db.season,
       stats: db.playerStats,
@@ -39,6 +41,18 @@ function registrationTest(name: string, run: () => Promise<void>) {
     };
     try {
       db.player.findFirst = async () => null;
+      db.player.findRaw = async () => [];
+      db.$transaction = async (work: any) =>
+        work({
+          player: {
+            findRaw: (args: any) => db.player.findRaw(args),
+            findUnique: ({ where }: any) =>
+              db.player.byDiscordSnowflake(where.id.replace(/^db-/, "")),
+            update: (args: any) => db.player.update(args),
+          },
+          eventSignup: { findMany: async () => [] },
+          standaloneEvent: { findMany: async () => [] },
+        });
       db.profile.findUnique = async () => null;
       db.season = {
         findFirst: async () => ({ id: "S1", number: 1, isActive: true }),
@@ -62,8 +76,10 @@ function registrationTest(name: string, run: () => Promise<void>) {
       TeamCommand.instance = original.team;
       db.player.byDiscordSnowflake = original.byDiscord;
       db.player.findFirst = original.findFirst;
+      db.player.findRaw = original.findRaw;
       db.player.create = original.create;
       db.player.update = original.update;
+      db.$transaction = original.transaction;
       db.profile.findUnique = original.profile;
       db.season = original.season;
       db.playerStats = original.stats;
@@ -185,8 +201,9 @@ for (const mode of ["finalized", "draft", "snake"] as const) {
       await org.roles.add(cfg.roles.organiserRole);
       (MojangAPI as any).usernameToUUID = async (name: string) =>
         mockUUID(name);
-      (prismaClient as any).player.byDiscordSnowflake = async () => null;
       let created: any;
+      (prismaClient as any).player.byDiscordSnowflake = async () =>
+        created ?? null;
       (prismaClient as any).player.create = async ({ data }: any) =>
         (created = {
           id: `db-${data.discordSnowflake}`,

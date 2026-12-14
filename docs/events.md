@@ -36,7 +36,7 @@ In the configured sign-up channel, use `/sign up` (with `minecraft-username` if 
 
 The /sign command responds publicly so people can see sign-up activity. The questionnaire, answers, terms review and `/sign view` details are sent only to the applicant in private Discord responses. A successful submission posts a public confirmed/reserve status without revealing answers. Complete the questions, review the answers and terms, and explicitly agree to submit. The submission page includes this notice: “Organisers may select answers from this form to display alongside your Minecraft name during public event team picking. These selected answers may be visible to everyone with access to the team-picking channel.” Only a submission accepting the current notice acknowledges it. Previous applications remain valid, but their answers must stay hidden during public picking until the applicant explicitly accepts the notice using `/sign edit`. This does not change organiser access to existing responses or exports. An abandoned form does not create an application or replace previously saved answers. Private form sessions expire after 30 minutes and must then be started again.
 
-Use `/sign view` to see your application (including your own assigned team and whether you are a playing or non-playing captain, if applicable), `/sign edit` to correct it, and `/sign withdraw` if you cannot attend. Confirmed players and reserves can edit or withdraw until the event is marked finished. Editing keeps your reserve position; withdrawing and rejoining puts you at the end of the queue. Active sign-ups display the player's current linked Minecraft account, and `/username update` changes active sign-up account fields alongside the main player identity. Withdrawn applications and finished events retain the IGN and UUID saved in their historical records. An in-progress sign-up form must be restarted if its linked account changes.
+Use `/sign view` to see your application (including your own assigned team and whether you are a playing or non-playing captain, if applicable), `/sign edit` to correct it, and `/sign withdraw` if you cannot attend. Confirmed players and reserves can edit or withdraw until the event is marked finished. Editing keeps your reserve position; withdrawing and rejoining puts you at the end of the queue. Active sign-ups display the player's current linked Minecraft account. Submitting or editing an application refreshes its current verified username without switching the linked UUID; an existing valid link can use its stored name if current verification is unavailable. New links require successful verification. Organisers can correct a different account only through the private confirmation in `/username update`, which synchronises active sign-up account fields alongside the main player identity and refuses unsafe locked or ongoing games. Withdrawn applications and finished events retain the IGN and UUID saved in their historical records. An in-progress sign-up form must be restarted if its linked account changes.
 
 ## Capacity, closure, and reserves
 
@@ -72,7 +72,7 @@ The team domain supports up to 16 teams per event. It is independent of Friendly
 | `/event draft start`      | `format:Standard` or `Snake`, `order`, optional `questions` and `publish`            |
 | `/event draft status`     | Inspect saved progress and recover missing displays                                  |
 | `/event draft cancel`     | Cancel an unfinished draft, preserving teams and valid captains                      |
-| `/event vc start`         | Move connected confirmed assigned players from any server VC to their own team VCs  |
+| `/event vc start`         | Move connected confirmed assigned players from any server VC to their own team VCs   |
 | `/event vc end`           | Move confirmed assigned players from their own team VCs back to team-picking VC      |
 
 ### Manual roster import
@@ -105,6 +105,12 @@ Team assignments and captain participation appear in `/event roster`, `/event ex
 ## Standalone event matches
 
 Once teams have been confirmed and their Discord resources are synchronised, organisers can schedule and record practice or official event matches. These are persistent numbered records in the existing MongoDB database, **not** regular Friendly War games. They do not touch GameInstance, Elo, normal game history, normal player statistics, seasons, titles or the usual red/blue roles. Normal games and event announcements can coexist; event match start does not move voice members.
+
+### Organiser match management
+
+Use `/event-game manage` to choose an event and match, including historical matches. The private match panel can also be opened by an organiser from a saved announcement's **Manage match** button. Choose New announcement to invite all active teams, review registration, configure sides by assigning teams to colours, lock the roster, add up to two late players, substitute verified same-team volunteers, or assign individual guests from the unselected pool. Guest picks preserve permanent membership. Prepare rooms, check attendance, move connected players, return them, record actual start and results, and explicitly record participation. Selectors and reports paginate; Refresh reloads the same match, and reopening after restart does not adopt a newer match. Confirm changes before submitting. If a control is stale or delivery is incomplete, reopen the match and inspect saved state before retrying.
+
+Advanced result placements, cross-team participant recording, explicit acceptance of unknown reactions and exact-message delivery recovery remain available through the existing slash options. Return players and clear temporary rooms before changing guest assignments. New voice rooms use Connect-only access; legacy permissions are not rewritten in place.
 
 ### Schedule and check availability
 

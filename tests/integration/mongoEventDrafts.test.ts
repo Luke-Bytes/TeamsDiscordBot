@@ -6,6 +6,8 @@ import {
   player,
   rejects,
   uuid,
+  mockMinecraft,
+  restoreMinecraft,
 } from "./mongoFixtures";
 import { eventService } from "../../src/logic/EventService";
 import { eventTeamService as teams } from "../../src/logic/EventTeamService";
@@ -262,12 +264,17 @@ test("persistent event draft serializes starts and picks and freezes eligibility
     "Exactly one eligible player left"
   );
   equal(next.draft.status, "ACTIVE", "Last player is not automatically picked");
-  await updatePlayerIdentityAndEventSignups(
-    f.players[5],
-    uuid(2706),
-    uuid(2706),
-    "DraftRenamed"
-  );
+  mockMinecraft([[2706, "DraftRenamed"]]);
+  try {
+    await updatePlayerIdentityAndEventSignups(
+      f.players[5],
+      uuid(2706),
+      uuid(2706),
+      "DraftRenamed"
+    );
+  } finally {
+    restoreMinecraft();
+  }
   await rejects(
     f.pick(next.draft, b.discordUserId, last.minecraftUsername),
     /not found/

@@ -749,9 +749,9 @@ fastTest(
     (Date as any).now = () => base;
 
     const teamCommand = new TeamCommand();
-    const origInit = DraftTeamPickingSession.prototype.initialize;
+    const origInit = DraftTeamPickingSession.prototype.start;
     let initCalled = false;
-    DraftTeamPickingSession.prototype.initialize = async function (_i: any) {
+    DraftTeamPickingSession.prototype.start = async function () {
       initCalled = true;
       this.state = "inProgress";
     };
@@ -779,7 +779,7 @@ fastTest(
       assert(!waitNotice, "Even count should not trigger wait notice");
     } finally {
       (DiscordUtil as any).sendMessage = origSend;
-      DraftTeamPickingSession.prototype.initialize = origInit;
+      DraftTeamPickingSession.prototype.start = origInit;
       Channels.teamPicking = originalChannel;
       (Channels as any).registration = originalRegistration;
       (Date as any).now = origNow;
@@ -838,9 +838,9 @@ fastTest(
     (Date as any).now = () => base;
 
     new TeamCommand();
-    const origInit = DraftTeamPickingSession.prototype.initialize;
+    const origInit = DraftTeamPickingSession.prototype.start;
     let initCalled = false;
-    DraftTeamPickingSession.prototype.initialize = async function (_i: any) {
+    DraftTeamPickingSession.prototype.start = async function () {
       initCalled = true;
       this.state = "inProgress";
     };
@@ -883,7 +883,7 @@ fastTest(
       );
     } finally {
       (DiscordUtil as any).sendMessage = origSend;
-      DraftTeamPickingSession.prototype.initialize = origInit;
+      DraftTeamPickingSession.prototype.start = origInit;
       Channels.teamPicking = originalChannel;
       (Channels as any).registration = originalRegistration;
       (Date as any).now = origNow;

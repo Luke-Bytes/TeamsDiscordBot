@@ -184,7 +184,13 @@ export function registeredGameReport(
     ...invited
       .filter((team) => !selected.has(team.teamId))
       .map((team) => ({
-        label: labelText(team.name) + (g.sides.length ? locked ? " — unassigned pool" : " — not selected" : ""),
+        label:
+          labelText(team.name) +
+          (g.sides.length
+            ? locked
+              ? " — unassigned pool"
+              : " — not selected"
+            : ""),
         teams: [team],
         sideId: "",
       })),
@@ -196,11 +202,17 @@ export function registeredGameReport(
     const missing = group.teams.filter(
       (team) => !known.some((row) => row.teamId === team.teamId)
     );
-    const players = uniquePlayers(locked && g.sides.length
-      ? verified.flatMap((row) => row.available).filter((p) =>
-          p.sideId === group.sideId && (group.sideId || group.teams.some((t) => t.teamId === p.teamId))
-        )
-      : known.flatMap((row) => row.available));
+    const players = uniquePlayers(
+      locked && g.sides.length
+        ? verified
+            .flatMap((row) => row.available)
+            .filter(
+              (p) =>
+                p.sideId === group.sideId &&
+                (group.sideId || group.teams.some((t) => t.teamId === p.teamId))
+            )
+        : known.flatMap((row) => row.available)
+    );
     const count = !known.length
       ? "unknown"
       : (missing.length ? "at least " : "") + players.length;
@@ -411,10 +423,16 @@ export function gameView(g: EventGame, rows = g.availability) {
   for (const t of participantTeams(g))
     lines.push(
       safe(t.name) +
-        (t.sideId ? "" : " (picked guests)") + ": " +
+        (t.sideId ? "" : " (picked guests)") +
+        ": " +
         (g.recordedTeamIds.includes(t.id)
-          ? g.participants.filter((p) => p.teamId === t.id)
-              .map((p) => safe(p.minecraftUsername) + (t.sideId ? "" : " (" + safe(p.sideId) + ")"))
+          ? g.participants
+              .filter((p) => p.teamId === t.id)
+              .map(
+                (p) =>
+                  safe(p.minecraftUsername) +
+                  (t.sideId ? "" : " (" + safe(p.sideId) + ")")
+              )
               .join(", ") || "None"
           : "Unknown")
     );

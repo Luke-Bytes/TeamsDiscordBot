@@ -45,6 +45,7 @@ export async function season(number: number, type: SeasonType = "RANKED") {
 }
 export const uuid = (n: number) => n.toString(16).padStart(32, "0");
 export async function player(n: number, linked = true) {
+  if (linked) defaultProfiles.set(uuid(n), "Player" + n);
   return db.player.create({
     data: {
       discordSnowflake: String(100000000000000000n + BigInt(n)),
@@ -56,10 +57,9 @@ export async function player(n: number, linked = true) {
   });
 }
 const fallbackFetch = globalThis.fetch;
+const defaultProfiles = new Map<string, string>();
 const profiles = new Map<string, string>();
-export function mockMinecraft(entries: [number, string][]) {
-  profiles.clear();
-  for (const [n, name] of entries) profiles.set(uuid(n), name);
+function installMinecraftMock(names: Map<string, string>) {
   globalThis.fetch = async (input, init) => {
     const url = new URL(String(input));
     const key = decodeURIComponent(url.pathname.split("/").pop() ?? "");
@@ -67,7 +67,7 @@ export function mockMinecraft(entries: [number, string][]) {
       url.hostname === "api.mojang.com" &&
       url.pathname.startsWith("/users/profiles/minecraft/")
     ) {
-      const id = [...profiles].find(
+      const id = [...names].find(
         ([, name]) => name.toLowerCase() === key.toLowerCase()
       )?.[0];
       return id ? Response.json({ id }) : new Response(null, { status: 404 });
@@ -76,18 +76,26 @@ export function mockMinecraft(entries: [number, string][]) {
       url.hostname === "sessionserver.mojang.com" &&
       url.pathname.startsWith("/session/minecraft/profile/")
     ) {
-      const name = profiles.get(key.toLowerCase());
+      const name = names.get(key.toLowerCase());
       return name
         ? Response.json({ id: key.toLowerCase(), name })
         : new Response(null, { status: 404 });
     }
+    if (url.hostname === "api.gapple.pw")
+      return new Response(null, { status: 503 });
     return fallbackFetch(input, init);
   };
 }
-export function restoreMinecraft() {
-  globalThis.fetch = fallbackFetch;
+export function mockMinecraft(entries: [number, string][]) {
   profiles.clear();
+  for (const [n, name] of entries) profiles.set(uuid(n), name);
+  installMinecraftMock(profiles);
 }
+export function restoreMinecraft() {
+  profiles.clear();
+  installMinecraftMock(defaultProfiles);
+}
+installMinecraftMock(defaultProfiles);
 export function barrier() {
   let release!: () => void;
   const promise = new Promise<void>((resolve) => {

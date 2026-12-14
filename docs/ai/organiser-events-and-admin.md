@@ -89,7 +89,7 @@ A valid Minecraft name can still lack a stored player, and an external lookup ou
 
 ## Minecraft account corrections: `/username update`
 
-A player cannot replace an existing Minecraft link through `/register` or `/unregister`. After an identity review, an authorised organiser can use `/username update oldusername:<current> newusername:<intended>` to correct the stored primary Minecraft association. Both names must resolve through the Minecraft identity service, and the intended account must not already belong to any player's stored links. The change is refused when ownership is conflicting or uncertain.
+A player cannot replace an existing Minecraft link through `/register` or `/unregister`. After an identity review, an authorised organiser can use `/username update oldusername:<current> newusername:<intended>` to correct the stored primary Minecraft association. The old name must uniquely identify the stored current player; the intended name must resolve to a verified current Minecraft account that is not claimed by another player. A same-account rename preserves the UUID. A different account requires the original organiser to review and confirm a private target-bound prompt. Conflicting or uncertain ownership, stale confirmations and affected locked or ongoing event games block the change.
 
 This is a stored identity change, not a way to bypass account ownership checks. If the lookup is unavailable, the command reports a conflict, or the outcome is uncertain after an error, **stop and have a trusted operator verify the current association** before another attempt. The AI cannot view or perform this account change.
 

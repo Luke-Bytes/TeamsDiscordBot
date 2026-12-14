@@ -66,6 +66,7 @@ type Session = {
   answers: EventAnswers;
   username?: string;
   minecraftUUID: string;
+  identityWasLinked: boolean;
   index: number;
   reviewPage: number;
   expires: number;
@@ -477,6 +478,7 @@ export default class SignCommand implements Command {
           : {},
       username: identity.username,
       minecraftUUID: identity.uuid,
+      identityWasLinked: identity.linked === true,
       index: 0,
       reviewPage: 0,
       expires: Date.now() + 30 * 60_000,
@@ -727,7 +729,7 @@ export default class SignCommand implements Command {
             expectedSignupUpdatedAt: s.expectedSignupUpdatedAt,
             acceptedTerms: true,
             draftDisclosureVersion: EVENT_DRAFT_DISCLOSURE_VERSION,
-            minecraftUsername: s.username,
+            minecraftUsername: s.identityWasLinked ? undefined : s.username,
             expectedMinecraftUUID: s.minecraftUUID,
           }
         );
