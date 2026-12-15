@@ -20,6 +20,8 @@ import {
 import { syncEventGameRooms } from "./EventGameRooms";
 import { eventService } from "./EventService";
 import { claimEventVoiceMove } from "./EventVoiceMoveClaim";
+import { fetchGuildMember } from "../util/DiscordFailures";
+import { PermissionsUtil } from "../util/PermissionsUtil";
 
 export async function moveGameVoice(
   guild: Guild,
@@ -127,6 +129,11 @@ export async function moveGameVoice(
       throw new EventRequestError(
         "The configured team-picking VC is unavailable."
       );
+    const organiser = await fetchGuildMember(guild, actor);
+    if (!organiser || !PermissionsUtil.hasRole(organiser, "organiserRole"))
+      throw new EventRequestError(
+        "You no longer have permission to move event players."
+      );
     const eligible = rows.flatMap((row) => row.eligible);
     const roster = effectiveRoster(game).filter((p) => channels.has(p.sideId));
     const targets = direction === "sides" ? roster : eligible;
@@ -141,6 +148,8 @@ export async function moveGameVoice(
       unverified = 0,
       unconfirmed = 0,
       interrupted = false;
+    let permissionLost = false;
+    let botPermissionLost = false;
     for (const player of targets) {
       if (seen.has(player.discordUserId)) continue;
       seen.add(player.discordUserId);
@@ -170,7 +179,36 @@ export async function moveGameVoice(
       }
       try {
         const member =
-          source.member ?? (await guild.members.fetch(player.discordUserId));
+          source.member ??
+          (await fetchGuildMember(guild, player.discordUserId));
+        if (!member) {
+          skipped++;
+          continue;
+        }
+        const expectedParent = to.parentId;
+        const destination = await guild.channels
+          .fetch(to.id, { force: true })
+          .catch(() => null);
+        const currentOrganiser = await fetchGuildMember(guild, actor).catch(
+          () => null
+        );
+        if (
+          !currentOrganiser ||
+          !PermissionsUtil.hasRole(currentOrganiser, "organiserRole")
+        ) {
+          permissionLost = true;
+          interrupted = true;
+          break;
+        }
+        const sourceId = guild.voiceStates.cache.get(
+          player.discordUserId
+        )?.channelId;
+        const [bot, sourceChannel] = await Promise.all([
+          guild.members.fetchMe({ force: true }).catch(() => null),
+          sourceId
+            ? guild.channels.fetch(sourceId, { force: true }).catch(() => null)
+            : Promise.resolve(null),
+        ]);
         const [latest, latestGame] = await Promise.all([
           eventService.get(guild.id, game.eventId).catch(() => null),
           eventGameService
@@ -202,12 +240,33 @@ export async function moveGameVoice(
           skipped++;
           continue;
         }
-        if (!to.permissionsFor(member)?.has(P.Connect | P.ViewChannel)) {
+        if (
+          !destination ||
+          destination.type !== ChannelType.GuildVoice ||
+          destination.guild.id !== guild.id ||
+          destination.id !== to.id ||
+          destination.parentId !== expectedParent ||
+          !destination.permissionsFor(member)?.has(P.Connect | P.ViewChannel)
+        ) {
           failed++;
           continue;
         }
+        if (
+          !bot ||
+          !sourceChannel ||
+          sourceChannel.id !== current.channelId ||
+          sourceChannel.guild.id !== guild.id ||
+          (sourceChannel.type !== ChannelType.GuildVoice &&
+            sourceChannel.type !== ChannelType.GuildStageVoice) ||
+          !sourceChannel.permissionsFor(bot)?.has(P.MoveMembers) ||
+          !destination.permissionsFor(bot)?.has(P.Connect | P.MoveMembers)
+        ) {
+          botPermissionLost = true;
+          interrupted = true;
+          break;
+        }
         try {
-          await member.voice.setChannel(to);
+          await member.voice.setChannel(destination);
           moved++;
         } catch {
           unconfirmed++;
@@ -218,8 +277,14 @@ export async function moveGameVoice(
     }
     return [
       `Game #${game.number} — ${direction === "sides" ? "Move to sides" : "Return to team picking"}`,
-      `${moved} moved · ${already} already there · ${skipped} not connected · ${failed} failed · ${unverified} no longer eligible · ${unconfirmed} unconfirmed`,
-      interrupted
+      `${moved} moved · ${already} already there · ${skipped} ${direction === "back" ? "not in side VC" : "not connected"} · ${failed} failed · ${unverified} no longer eligible · ${unconfirmed} unconfirmed`,
+      permissionLost
+        ? "Organiser permission could not be verified. Remaining players were not moved."
+        : "",
+      botPermissionLost
+        ? "Bot voice permissions or source access could not be verified. Remaining players were not moved. Check permissions before retrying."
+        : "",
+      interrupted && !permissionLost && !botPermissionLost
         ? "The event, game or server changed, or could not be verified. Remaining players were not moved. Review the roster before retrying."
         : "",
       unconfirmed

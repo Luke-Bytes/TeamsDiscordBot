@@ -1391,12 +1391,14 @@ export class ScenarioCoordinator {
       } catch (error) {
         run.status = "failed";
         run.reason =
-          error instanceof Error
-            ? error.message.slice(0, 500)
-            : "Scenario hook failed";
+          "Scenario hook failed; inspect the workflow before retrying.";
         if (this.state === state && this.state.gameToken === token)
           this.needsReview(`Scenario stage ${id} failed: ${run.reason}`);
-        throw error;
+        console.warn(
+          `Scenario stage ${id} failed:`,
+          error instanceof Error ? error.name : "unknown"
+        );
+        throw new Error(run.reason);
       }
     };
     try {
@@ -1421,9 +1423,7 @@ export class ScenarioCoordinator {
       ) {
         run.status = "missed";
         run.reason =
-          error instanceof Error
-            ? error.message.slice(0, 500)
-            : "Prerequisites not met";
+          "Automatic activation could not complete; inspect scenario status.";
       }
       throw error;
     } finally {
@@ -1445,8 +1445,12 @@ export class ScenarioCoordinator {
       try {
         await this.activateTrigger(policy.id, "lifecycle", guild);
       } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        console.warn(`Scenario ${type} could not activate:`, reason);
+        const reason =
+          "Scenario activation could not complete; inspect scenario status.";
+        console.warn(
+          `Scenario ${type} could not activate:`,
+          error instanceof Error ? error.name : "unknown"
+        );
         if (
           this.state === state &&
           token === this.game.getLifecycleToken() &&

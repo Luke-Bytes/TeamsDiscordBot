@@ -265,6 +265,8 @@ export class TierListEventManager {
     this.clearAutoAdvanceTimer();
     const placement = this.state.placementHistory.pop();
     if (!placement) return null;
+    // The undone placement's progression controls no longer own the queue.
+    this.state.progressionMessageId = undefined;
     this.state.placed[placement.tier] = this.state.placed[
       placement.tier
     ].filter((candidate) => candidate.playerId !== placement.playerId);

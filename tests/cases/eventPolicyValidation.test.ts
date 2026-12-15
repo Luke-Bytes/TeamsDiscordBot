@@ -316,6 +316,52 @@ test("event form rejects malformed question definitions and answer shapes", () =
     "Multi-choice requires an array"
   );
   validateEventAnswers([questions[2]], { multi: [] });
+  // Preserve the historical optional/required and single/multiple shape
+  // boundaries without generating a test per Cartesian-product entry.
+  for (const definition of [
+    { ...questions[0], type: "SHORT_TEXT" as const },
+    questions[0],
+    questions[1],
+    questions[2],
+  ]) {
+    const optional = { ...definition, required: false };
+    const required = { ...definition, required: true };
+    for (const empty of [undefined, "", []]) {
+      validateEventAnswers([optional], {
+        [definition.id]: empty,
+      } as EventAnswers);
+      rejects(
+        () =>
+          validateEventAnswers([required], {
+            [definition.id]: empty,
+          } as EventAnswers),
+        "Required question rejects empty answer"
+      );
+    }
+    const valid =
+      definition.type === "MULTI_CHOICE"
+        ? [definition.options![0]]
+        : definition.type === "SINGLE_CHOICE"
+          ? definition.options![0]
+          : "valid";
+    validateEventAnswers([required], { [definition.id]: valid });
+    validateEventAnswers([optional], { [definition.id]: valid });
+    const invalid =
+      definition.type === "MULTI_CHOICE" ? ["unknown"] : ["valid"];
+    rejects(
+      () => validateEventAnswers([optional], { [definition.id]: invalid }),
+      "Nonempty invalid shape or option rejected even when optional"
+    );
+    for (const malformed of [null, 0, {}, [0], ["unknown", "unknown"]]) {
+      rejects(
+        () =>
+          validateEventAnswers([optional], {
+            [definition.id]: malformed,
+          } as unknown as EventAnswers),
+        "Malformed optional answer rejected"
+      );
+    }
+  }
 });
 
 test("event CSV quotes arbitrary text and neutralises spreadsheet formula prefixes", () => {

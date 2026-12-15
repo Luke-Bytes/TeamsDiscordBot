@@ -156,6 +156,97 @@ test("CaptainPlanDMManager rejects empty or low-effort plans", async () => {
   );
 });
 
+test("Captain DM recovers from oversized and unacknowledged previews without sending stale plans", async () => {
+  const dmLog: any[] = [];
+  const captain = createFakeUser("preview-recovery", dmLog);
+  const teammateLog: any[] = [];
+  const teammate = createFakeUser("preview-teammate", teammateLog);
+  const client = {
+    users: {
+      fetch: async (id: string) => (id === captain.id ? captain : teammate),
+    },
+  } as unknown as Client;
+  const manager = new CaptainPlanDMManager();
+  const send = captain.send.bind(captain);
+  let losePreview = false;
+  let lostId = "";
+  captain.send = async (payload: any) => {
+    if (typeof payload === "object" && payload.components) {
+      assert(
+        payload.content.length <= 2000,
+        "Preview fits the Discord content limit"
+      );
+      if (losePreview) {
+        lostId = payload.components[0].toJSON().components[0].custom_id;
+        await send(payload);
+        throw new Error("Lost preview acknowledgement");
+      }
+    }
+    return send(payload);
+  };
+  const click = async (id: string) =>
+    manager.handleButtonPress({
+      customId: id,
+      user: { id: captain.id },
+      client,
+      deferUpdate: async () => {},
+      editReply: async () => {},
+    } as unknown as ButtonInteraction);
+  try {
+    await manager.startForCaptain({
+      client,
+      captainId: captain.id,
+      team: "RED",
+      teamList: "Captain\nTeammate",
+      members: [
+        { id: captain.id, ign: "Captain" },
+        { id: teammate.id, ign: "Teammate" },
+      ],
+    });
+    await manager.handleDM(createDM(captain, "Hold middle. ".repeat(153)));
+    assert(
+      manager.hasPendingSession(captain.id) && manager.buttonIds.length === 0,
+      "Oversized plan must leave the captain able to resubmit"
+    );
+    assert(
+      dmLog.at(-1).content.includes("shorten"),
+      "Captain receives private length guidance"
+    );
+    losePreview = true;
+    await manager.handleDM(
+      createDM(captain, "Obsolete private plan for defenders.")
+    );
+    assert(
+      !!lostId &&
+        manager.hasPendingSession(captain.id) &&
+        manager.buttonIds.length === 0,
+      "Unconfirmed preview delivery retires its controls and reopens submission"
+    );
+    losePreview = false;
+    await manager.handleDM(
+      createDM(captain, "Current private plan for attackers.")
+    );
+    const current = manager.buttonIds.find((id) =>
+      id.startsWith("plan-confirm:")
+    )!;
+    assert(
+      !!current && current !== lostId,
+      "Replacement preview has a new identity"
+    );
+    await click(lostId);
+    assert(teammateLog.length === 0, "Lost preview cannot deliver either plan");
+    await click(current);
+    await click(current);
+    assert(
+      teammateLog.length === 1 &&
+        teammateLog[0].includes("Current private plan for attackers."),
+      "Current plan reaches the actual teammate once"
+    );
+  } finally {
+    manager.resetAllSessions();
+  }
+});
+
 test("MessageSafetyUtil blocks mass mentions and slurs", () => {
   const mentionResult = MessageSafetyUtil.validateCaptainPlanMessage(
     "Focus mid @everyone bring invis pots",
@@ -241,7 +332,8 @@ test("CaptainPlanDMManager prompts for late joiners and can send only to them", 
     createDM(directory["cap-late"], "Initial coordinated push plan.", 1)
   );
   const initialConfirm = {
-    customId: "plan-confirm:cap-late",
+    customId: manager.buttonIds.find((id) => id.startsWith("plan-confirm:"))!,
+    user: { id: "cap-late" },
     client,
     deferUpdate: async () => {},
     editReply: async () => {},
@@ -301,7 +393,9 @@ test("CaptainPlanDMManager prompts for late joiners and can send only to them", 
   );
   await manager.handleButtonPress({
     ...initialConfirm,
-    customId: "plan-confirm-new:cap-late",
+    customId: manager.buttonIds.find((id) =>
+      id.startsWith("plan-confirm-new:")
+    )!,
   } as ButtonInteraction);
   assert(
     deliveries["p-later"]?.length === 2 &&
@@ -363,7 +457,8 @@ test("CaptainPlanDMManager coalesces multiple late joiners into one prompt", asy
     )
   );
   await manager.handleButtonPress({
-    customId: "plan-confirm:cap-multi",
+    customId: manager.buttonIds.find((id) => id.startsWith("plan-confirm:"))!,
+    user: { id: "cap-multi" },
     client,
     deferUpdate: async () => {},
     editReply: async () => {},
@@ -438,6 +533,68 @@ test("CaptainPlanDMManager coalesces multiple late joiners into one prompt", asy
     (deliveries["p20"]?.length ?? 0) === 1,
     "Existing teammates should only have the initial send"
   );
+});
+
+test("Captain DM confirms only the current preview for its actual owner", async () => {
+  const dmLog: any[] = [];
+  const deliveries: Record<string, string[]> = {};
+  const captain = createFakeUser("preview-captain", dmLog);
+  const client = createFakeClient(captain);
+  const manager = new CaptainPlanDMManager();
+  manager.setTransport(createTransport(deliveries));
+  try {
+    await manager.startForCaptain({
+      client,
+      captainId: captain.id,
+      team: "RED",
+      teamList: "Captain\nTeammate",
+      members: [
+        { id: captain.id, ign: "Captain" },
+        { id: "teammate", ign: "Teammate" },
+      ],
+    });
+    const click = async (id: string, userId = captain.id) =>
+      manager.handleButtonPress({
+        customId: id,
+        user: { id: userId },
+        client,
+        deferUpdate: async () => {},
+        editReply: async () => {},
+        update: async () => {},
+      } as unknown as ButtonInteraction);
+    await manager.handleDM(
+      createDM(captain, "First private plan with details.")
+    );
+    const old = manager.buttonIds.find((id) => id.startsWith("plan-confirm:"))!;
+    await click(old, "other-team");
+    assert(!deliveries.teammate, "Foreign click cannot deliver the plan");
+    await click(manager.buttonIds.find((id) => id.startsWith("plan-resend:"))!);
+    await manager.handleDM(
+      createDM(captain, "Second private plan with details.")
+    );
+    const current = manager.buttonIds.find((id) =>
+      id.startsWith("plan-confirm:")
+    )!;
+    assert(old !== current, "Every preview has its own confirmation identity");
+    await click(old);
+    assert(
+      !deliveries.teammate,
+      "Obsolete confirmation cannot deliver a new preview"
+    );
+    await click(current);
+    await click(current);
+    assert(
+      deliveries.teammate?.length === 1 &&
+        deliveries.teammate[0].includes("Second private plan"),
+      "Only the current plan is delivered once"
+    );
+    assert(
+      Object.keys(deliveries).join() === "teammate",
+      "Delivery stays within the team"
+    );
+  } finally {
+    manager.resetAllSessions();
+  }
 });
 
 test("Replacement captain notification failure does not reject a committed assignment", async () => {

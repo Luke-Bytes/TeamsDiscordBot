@@ -124,7 +124,8 @@ test("DM plan confirm stores plan on game instance (edge)", async () => {
   } as any);
 
   await mgr.handleButtonPress({
-    customId: `plan-confirm:${captainId}`,
+    customId: mgr.buttonIds.find((id) => id.startsWith("plan-confirm:"))!,
+    user: { id: captainId },
     client: {} as any,
     deferUpdate: async () => {},
     editReply: async () => {},

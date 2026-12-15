@@ -14,6 +14,7 @@ import { fetchGuildMember } from "../../util/DiscordFailures";
 import TeamCommand from "../../commands/TeamCommand";
 import { GuildMembership } from "../GuildMembership";
 import { DiscordUtil } from "../../util/DiscordUtil";
+import { recoverPrivateScenarioInteraction } from "./ScenarioPromptDelivery";
 
 const stageLabels: Record<string, string> = {
   lock: "Generate Teams",
@@ -140,11 +141,20 @@ export async function handleScenarioDashboard(
       throw new Error("Invalid scenario control.");
     if (action === "runtime-moderation" && !interaction.isUserSelectMenu())
       throw new Error("Invalid scenario control.");
+    const privateOrigin = interaction.message?.flags?.has(
+      MessageFlags.Ephemeral
+    );
     if (action === "refresh") {
-      await interaction.update(scenarioDashboard(game));
+      if (privateOrigin) await interaction.update(scenarioDashboard(game));
+      else
+        await interaction.reply({
+          ...scenarioDashboard(game),
+          flags: MessageFlags.Ephemeral,
+        });
       return;
     }
-    await interaction.deferUpdate();
+    if (privateOrigin) await interaction.deferUpdate();
+    else await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     if (
       token !== game.getLifecycleToken() ||
       revision !== game.scenarios.controlRevision
@@ -231,10 +241,22 @@ export async function handleScenarioDashboard(
       );
     await interaction.editReply(scenarioDashboard(game));
   } catch (error) {
-    const content =
-      error instanceof Error ? error.message : "Scenario control unavailable.";
-    if (interaction.deferred || interaction.replied)
-      await interaction.followUp({ content, flags: MessageFlags.Ephemeral });
-    else await interaction.reply({ content, flags: MessageFlags.Ephemeral });
+    const reason = error instanceof Error ? error.message : "";
+    const knownRejections = [
+      "That scenario dashboard is no longer available.",
+      "Only organisers can manage scenario preparation.",
+      "That game has changed.",
+      "Invalid scenario control.",
+      "That scenario result or stage has changed. Refresh the dashboard.",
+      "Your organiser permission is no longer available.",
+      "Team picking is unavailable.",
+      "That action is no longer available. Refresh the dashboard.",
+    ];
+    await recoverPrivateScenarioInteraction(
+      interaction,
+      knownRejections.includes(reason)
+        ? reason
+        : "The scenario action could not be completed or displayed. It may already have been applied. Reopen /game scenario status before retrying."
+    );
   }
 }

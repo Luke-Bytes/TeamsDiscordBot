@@ -532,6 +532,97 @@ test("unlinked event form requires fresh verification and cannot silently switch
   }
 });
 
+test("read-only event identity resolution distinguishes stored, unlinked, unavailable and conflicting ownership", async () => {
+  const forward = MojangAPI.usernameToUUID;
+  const reverse = MojangAPI.uuidToUsername;
+  let player: any = {
+    id: "owner",
+    primaryMinecraftAccount: primary,
+    latestIGN: "Stored",
+  };
+  let resolved: string | null = replacement;
+  let conflict = false;
+  let lookups = 0;
+  let ownershipReads = 0;
+  const db: any = {
+    player: {
+      findUnique: async () => player,
+      findRaw: async ({ filter }: any) => {
+        ownershipReads++;
+        assertEqual(
+          filter.$or.length,
+          2,
+          "Check primary and historical UUID ownership"
+        );
+        assert(
+          filter.$or.every((condition: any) =>
+            Object.values(condition).every(
+              (entry: any) => entry.$options === "i"
+            )
+          ),
+          "Legacy UUID ownership is case insensitive"
+        );
+        return conflict ? [{ _id: "other" }] : [];
+      },
+    },
+    $transaction: async () => {
+      throw new Error("Read-only form resolution must not write");
+    },
+  };
+  try {
+    MojangAPI.usernameToUUID = async (_name, fresh) => {
+      lookups++;
+      assert(fresh === true, "Explicit name lookup is fresh");
+      return resolved;
+    };
+    MojangAPI.uuidToUsername = async () => {
+      throw new Error("Valid saved name needs no reverse lookup");
+    };
+    const service = new EventService(db);
+    const stored = await service.identity("user");
+    assertEqual(stored.username, "Stored", "Stored name resolves offline");
+    assertEqual(stored.uuid, primary, "Stored UUID preserved");
+    assertEqual(lookups, 0, "Stored identity needs no provider");
+    player = null;
+    for (const [name, expected, next, occupied] of [
+      [undefined, "No Minecraft account linked", replacement, false],
+      ["New", "Could not verify", null, false],
+      ["New", "already linked", replacement, true],
+    ] as const) {
+      resolved = next;
+      conflict = occupied;
+      let rejected = false;
+      try {
+        await service.identity("user", name);
+      } catch (error) {
+        rejected = String(error).includes(expected);
+      }
+      assert(rejected, "Identity resolution rejects " + expected);
+    }
+    conflict = false;
+    resolved = replacement;
+    const verified = await service.identity("user", "New");
+    assertEqual(
+      verified.username,
+      "New",
+      "Unlinked form resolves verified name"
+    );
+    assertEqual(
+      verified.uuid,
+      replacement,
+      "Unlinked form binds verified UUID"
+    );
+    assertEqual(
+      ownershipReads,
+      2,
+      "Only valid verified UUIDs reach ownership lookup"
+    );
+  } finally {
+    MojangAPI.usernameToUUID = forward;
+    MojangAPI.uuidToUsername = reverse;
+  }
+});
+
 test("an event form started before an account switch cannot overwrite the new linked account", async () => {
   let signups = 0;
   const db: any = {

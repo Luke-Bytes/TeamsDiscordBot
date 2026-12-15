@@ -3,6 +3,7 @@ const { spawn } = require("node:child_process");
 const { resolve } = require("node:path");
 const { MongoClient } = require("mongodb");
 const { createReportVerifier } = require("./mongoReport");
+const { discordGroups, selectDiscordGroups } = require("./discordGroups");
 const {
   createNamespace,
   isIsolatedName,
@@ -14,22 +15,43 @@ const {
 require("dotenv").config({ quiet: true });
 
 const root = resolve(__dirname, "../..");
-const namespace = createNamespace();
-const isIsolated = (name) => isIsolatedName(name) && name === namespace;
+const args = process.argv.slice(2);
+const discord = args[0] === "--discord";
+let gracefulChild = false;
+let stopTimer;
 let child;
 let interrupted = false;
 
-function runChild(args, env, timeout, showResults = false) {
+function stopChild() {
+  if (!child) return;
+  if (!gracefulChild) {
+    child.kill("SIGKILL");
+    return;
+  }
+  child.kill("SIGTERM");
+  if (!stopTimer)
+    stopTimer = setTimeout(() => {
+      console.error(
+        "Discord worker cleanup deadline exceeded; inspect its reported resource IDs."
+      );
+      child?.kill("SIGKILL");
+    }, 30000);
+}
+
+function runChild(args, env, timeout, showResults = false, graceful = false) {
   return new Promise((resolveResult) => {
     if (interrupted) return resolveResult(1);
+    gracefulChild = graceful;
     child = spawn(process.execPath, args, {
       cwd: root,
       env,
       stdio: ["ignore", "pipe", "ignore"],
     });
+    let timedOut = false;
     const timer = setTimeout(() => {
+      timedOut = true;
       console.error("Integration subprocess timed out.");
-      child?.kill("SIGKILL");
+      stopChild();
     }, timeout);
     let pending = "";
     const report = createReportVerifier();
@@ -46,12 +68,17 @@ function runChild(args, env, timeout, showResults = false) {
     });
     child.once("error", () => {
       clearTimeout(timer);
+      clearTimeout(stopTimer);
+      stopTimer = undefined;
       resolveResult(1);
     });
     child.once("close", (code) => {
       clearTimeout(timer);
+      clearTimeout(stopTimer);
+      stopTimer = undefined;
       child = undefined;
-      if (showResults && code === 0 && !report.complete()) {
+      if (timedOut) resolveResult(1);
+      else if (showResults && code === 0 && !report.complete()) {
         console.error(
           "Integration worker exited without a successful complete report."
         );
@@ -61,10 +88,16 @@ function runChild(args, env, timeout, showResults = false) {
   });
 }
 
-async function main() {
+async function main(group) {
+  const namespace = createNamespace();
+  const isIsolated = (name) => isIsolatedName(name) && name === namespace;
   let suite;
   try {
+    if (process.argv.length > 2 && !discord)
+      throw new Error("Invalid integration mode");
     suite = integrationSuite(process.env);
+    if (discord && (suite !== "full" || integrationBatch(process.env)))
+      throw new Error("Discord mode cannot be combined with Mongo partitions");
   } catch {
     console.error("Invalid integration suite selection.");
     return 1;
@@ -82,7 +115,7 @@ async function main() {
   }
   console.log(
     "Real MongoDB integration suite (" +
-      suite +
+      (discord ? "Discord " + group : suite) +
       "): isolated database " +
       namespace
   );
@@ -92,7 +125,7 @@ async function main() {
   let status = 1;
   const stop = () => {
     interrupted = true;
-    child?.kill("SIGKILL");
+    stopChild();
   };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
@@ -184,15 +217,27 @@ async function main() {
         [
           "--require",
           require.resolve("tsx/cjs"),
-          "tests/integration/mongoWorker.ts",
+          discord
+            ? "tests/integration/discordWorker.ts"
+            : "tests/integration/mongoWorker.ts",
         ],
-        env,
+        discord
+          ? {
+              ...env,
+              BOT_TOKEN: process.env.BOT_TOKEN,
+              TEAMS_IT_DISCORD: "1",
+              TEAMS_IT_DISCORD_GROUP: group,
+            }
+          : env,
         // The complete-community ranking fixture adds a larger multi-season dataset.
         // Leave time for the parent to verify cleanup in bounded tool sessions.
-        integrationBatch(process.env) || suite === "query-plans"
-          ? 180000
-          : 270000,
-        true
+        discord
+          ? 240000
+          : integrationBatch(process.env) || suite === "query-plans"
+            ? 180000
+            : 270000,
+        true,
+        discord
       );
     }
   } catch {
@@ -229,7 +274,40 @@ async function main() {
   return interrupted ? 1 : status === 0 ? 0 : 1;
 }
 
-main().then(
+async function run() {
+  if (!discord) return main();
+  let groups;
+  try {
+    groups = selectDiscordGroups(args);
+  } catch {
+    console.error("Invalid Discord integration group selection.");
+    return 1;
+  }
+  let passed = 0;
+  for (const group of groups) {
+    if (interrupted || (await main(group)) !== 0) {
+      console.error(
+        "Discord group failed: " + group + "; remaining groups not executed."
+      );
+      return 1;
+    }
+    passed += discordGroups[group];
+  }
+  console.log(
+    "Discord " +
+      (groups.length === Object.keys(discordGroups).length
+        ? "complete suite"
+        : "targeted group") +
+      ": " +
+      passed +
+      "/" +
+      passed +
+      " passed; all executed groups cleaned."
+  );
+  return 0;
+}
+
+run().then(
   (code) => {
     process.exitCode = code;
   },

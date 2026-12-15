@@ -13,6 +13,7 @@ import { fetchGuildMember } from "../../util/DiscordFailures";
 import { ScenarioValue } from "./ScenarioTypes";
 import { Channels } from "../../Channels";
 import { handleScenarioDashboard } from "./ScenarioDashboard";
+import { recoverPrivateScenarioInteraction } from "./ScenarioPromptDelivery";
 
 type ScenarioInteraction =
   | ButtonInteraction
@@ -65,13 +66,11 @@ export async function routeScenarioInteraction(
       await interaction.reply({ ...prompt, flags: MessageFlags.Ephemeral });
       if (token === game.getLifecycleToken())
         game.scenarios.markPromptDelivered(interaction.user.id);
-    } catch (error) {
-      if (!interaction.replied)
-        await interaction.reply({
-          content:
-            error instanceof Error ? error.message : "Scenario unavailable.",
-          flags: MessageFlags.Ephemeral,
-        });
+    } catch {
+      await recoverPrivateScenarioInteraction(
+        interaction,
+        "The private scenario prompt could not be opened. Use /game scenario open to try again."
+      );
     }
     return;
   }
@@ -103,12 +102,11 @@ export async function routeScenarioInteraction(
         interaction.user.id
       );
       await interaction.editReply("Scenario result confirmed.");
-    } catch (error) {
-      const content =
-        error instanceof Error ? error.message : "Scenario approval failed.";
-      if (interaction.deferred) await interaction.editReply(content);
-      else if (!interaction.replied)
-        await interaction.reply({ content, flags: MessageFlags.Ephemeral });
+    } catch {
+      await recoverPrivateScenarioInteraction(
+        interaction,
+        "The scenario approval could not be completed or displayed. It may already have been applied. Reopen /game scenario status before retrying."
+      );
     }
     return;
   }
@@ -188,8 +186,7 @@ export async function routeScenarioInteraction(
     } else {
       if (
         interaction.isModalSubmit() ||
-        (interaction.customId.startsWith("fwscr:") &&
-          interaction.guild &&
+        (interaction.guild &&
           !interaction.message.flags.has(MessageFlags.Ephemeral))
       )
         await interaction.reply({ ...result, flags: MessageFlags.Ephemeral });
@@ -199,14 +196,10 @@ export async function routeScenarioInteraction(
           components: result.components ?? [],
         });
     }
-  } catch (error) {
-    if (!interaction.replied && !interaction.deferred)
-      await interaction.reply({
-        content:
-          error instanceof Error
-            ? error.message
-            : "That scenario interaction is no longer available.",
-        flags: MessageFlags.Ephemeral,
-      });
+  } catch {
+    await recoverPrivateScenarioInteraction(
+      interaction,
+      "This scenario action could not be completed or displayed. Your response may already be saved. Use /game scenario open to inspect the current state before retrying."
+    );
   }
 }

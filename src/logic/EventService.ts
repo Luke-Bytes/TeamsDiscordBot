@@ -1,6 +1,7 @@
 import { EventRequestError, EventUsernameRequired } from "./EventRequestError";
 import { randomUUID } from "crypto";
 import { assertEventGamesReadyToFinish } from "./EventGameService";
+import { withEventVoiceMutation } from "./EventVoiceMoveClaim";
 import { EVENT_DRAFT_DISCLOSURE_VERSION } from "./EventDraftDisclosure";
 import {
   eventTransaction,
@@ -435,7 +436,9 @@ export class EventService {
     return this.transition(guildId, eventId, "OPEN", expectedRevision);
   }
   async finish(guildId: string, eventId: string, expectedRevision?: number) {
-    return this.transition(guildId, eventId, "FINISHED", expectedRevision);
+    return withEventVoiceMutation(guildId, eventId, () =>
+      this.transition(guildId, eventId, "FINISHED", expectedRevision)
+    );
   }
   async roster(guildId: string, eventId?: string) {
     const event = await this.get(guildId, eventId);

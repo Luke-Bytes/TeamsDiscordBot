@@ -472,6 +472,7 @@ export default class TierListCommand implements Command {
     if (
       review.thresholdReached &&
       this.manager.getState()?.activePlacementReview === review &&
+      review.messageId === interaction.message?.id &&
       !this.reratesInFlight.has(review.placementId)
     ) {
       this.reratesInFlight.add(review.placementId);
@@ -624,8 +625,11 @@ export default class TierListCommand implements Command {
           !sent,
           processingMessage
         );
+        if (this.manager.getState() !== state) return;
         await this.safePostTierListImageSnapshotOnCadence(interaction);
+        if (this.manager.getState() !== state) return;
         await this.notifyProvisionalComplete(interaction);
+        if (this.manager.getState() !== state) return;
         this.scheduleAutoAdvance(interaction);
       } else {
         await this.sendSkippedResult(
@@ -727,26 +731,40 @@ export default class TierListCommand implements Command {
   }
 
   private async undo(interaction: ChatInputCommandInteraction) {
-    const ready = await this.requireEvent(interaction);
-    if (!ready) return;
-    const placement = this.manager.undoLastPlacement();
-    if (!placement) {
+    await this.withReviewProgression(interaction, async (state) => {
+      const placement = this.manager.undoLastPlacement();
+      if (!placement) {
+        await interaction.reply({
+          content: "There is no placement to undo.",
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await this.updateLiveSummary(interaction);
+      if (this.manager.getState() !== state) return;
+      await this.safePostTierListImageSnapshot(interaction);
+      if (this.manager.getState() !== state) return;
+      await interaction.reply(
+        `Undid ${this.displayName(placement.displayName)}; they are back at the front of the queue.`
+      );
+    });
+  }
+
+  private async skip(interaction: ChatInputCommandInteraction) {
+    const state = this.manager.getState();
+    if (!state) {
+      await this.requireEvent(interaction);
+      return;
+    }
+    if (this.progressing.has(state)) {
       await interaction.reply({
-        content: "There is no placement to undo.",
+        content: "A placement or review is already in progress.",
         flags: MessageFlags.Ephemeral,
       });
       return;
     }
-    await this.updateLiveSummary(interaction);
-    await this.safePostTierListImageSnapshot(interaction);
-    await interaction.reply(
-      `Undid ${this.displayName(placement.displayName)}; they are back at the front of the queue.`
-    );
-  }
-
-  private async skip(interaction: ChatInputCommandInteraction) {
-    const ready = await this.requireEvent(interaction);
-    if (!ready) return;
+    // The queue mutation is synchronous; do not hold the progression guard
+    // while replying and inadvertently consume a scheduled auto-advance.
     const skipped = this.manager.skipNext();
     await interaction.reply(
       skipped
@@ -756,9 +774,46 @@ export default class TierListCommand implements Command {
   }
 
   private async rereview(interaction: ChatInputCommandInteraction) {
-    const ready = await this.requireEvent(interaction);
-    if (!ready) return;
+    await this.withReviewProgression(interaction, async (state) => {
+      const hadTimer = !!state.autoAdvanceTimer;
+      if (hadTimer) this.manager.clearAutoAdvanceTimer();
+      try {
+        await this.rereviewUnlocked(interaction, state);
+      } finally {
+        if (hadTimer && this.manager.getState() === state)
+          this.scheduleAutoAdvance(interaction);
+      }
+    });
+  }
 
+  private async withReviewProgression(
+    interaction: ChatInputCommandInteraction,
+    operation: (state: TierListState) => Promise<void>
+  ) {
+    const state = this.manager.getState();
+    if (!state) {
+      await this.requireEvent(interaction);
+      return;
+    }
+    if (this.progressing.has(state)) {
+      await interaction.reply({
+        content: "A placement or review is already in progress.",
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    this.progressing.add(state);
+    try {
+      await operation(state);
+    } finally {
+      this.progressing.delete(state);
+    }
+  }
+
+  private async rereviewUnlocked(
+    interaction: ChatInputCommandInteraction,
+    state: TierListState
+  ) {
     const player = interaction.options.getString("player", true);
     const target = this.manager.placedDossierByQuery(player);
     if (!target) {
@@ -776,11 +831,17 @@ export default class TierListCommand implements Command {
       true,
       true
     );
+    if (
+      this.manager.getState() !== state ||
+      !state.placed[target.placement.tier].includes(target.placement)
+    )
+      return;
     const result = await this.reviewPlacedPlayer(
       target.dossier,
       target.placement,
       interaction.options.getString("reason")?.trim() || undefined
     );
+    if (!result || this.manager.getState() !== state) return;
 
     await this.editOrSendPlacementMessage(
       interaction,
@@ -791,15 +852,20 @@ export default class TierListCommand implements Command {
       true,
       processingMessage
     );
-    await this.safePostTierListImageSnapshot(interaction);
+    if (this.manager.getState() === state)
+      await this.safePostTierListImageSnapshot(interaction);
   }
 
   private async final(interaction: ChatInputCommandInteraction) {
-    const ready = await this.requireEvent(interaction);
-    if (!ready) return;
+    await this.withReviewProgression(interaction, (state) =>
+      this.finalUnlocked(interaction, state)
+    );
+  }
 
-    const state = this.manager.getState();
-    if (!state) return;
+  private async finalUnlocked(
+    interaction: ChatInputCommandInteraction,
+    state: TierListState
+  ) {
     this.logDebug("final command invoked", this.stateDebugSummary());
     if (state.unplacedPlayerIds.length > 0) {
       this.logDebug("final command refused; provisional players remain", {
@@ -843,7 +909,7 @@ export default class TierListCommand implements Command {
 
     let currentTier: TierListTier | null = tier;
     let firstTier = true;
-    while (currentTier) {
+    while (currentTier && this.manager.getState() === state) {
       this.logDebug("final tier processing started", {
         tier: currentTier,
         ...this.tierDebugSummary(currentTier),
@@ -858,7 +924,9 @@ export default class TierListCommand implements Command {
         );
       }
 
+      if (this.manager.getState() !== state) return;
       const result = await this.reviewFinalTierSegments(currentTier);
+      if (!result || this.manager.getState() !== state) return;
       this.logDebug("final tier processing completed", {
         tier: currentTier,
         reviewed: result.reviewedCount,
@@ -878,13 +946,13 @@ export default class TierListCommand implements Command {
           this.finalReviewEmbed(currentTier, result, firstTier && phaseSwitch),
         ],
       };
-      if (processingMessage?.edit) {
-        await processingMessage.edit(response);
-      } else if (firstTier) {
-        await interaction.editReply(response);
-      } else {
-        await this.sendInteractionPayload(interaction, response, false);
-      }
+      await this.editOrSendPlacementMessage(
+        interaction,
+        response,
+        firstTier,
+        processingMessage
+      );
+      if (this.manager.getState() !== state) return;
 
       currentTier = this.manager.nextFinalReviewTier();
       this.logDebug("final review next tier resolved", {
@@ -897,7 +965,8 @@ export default class TierListCommand implements Command {
       );
       firstTier = false;
     }
-    await this.postFinalVerdict(interaction);
+    if (this.manager.getState() === state)
+      await this.postFinalVerdict(interaction);
   }
 
   private async llmStatus(interaction: ChatInputCommandInteraction) {
@@ -1107,8 +1176,11 @@ export default class TierListCommand implements Command {
         false,
         processingMessage
       );
+      if (this.manager.getState() !== state) return;
       await this.safePostTierListImageSnapshotOnCadence(interaction);
+      if (this.manager.getState() !== state) return;
       await this.notifyProvisionalComplete(interaction);
+      if (this.manager.getState() !== state) return;
       this.scheduleAutoAdvance(interaction);
     } else {
       await interaction.followUp(
@@ -1230,6 +1302,27 @@ export default class TierListCommand implements Command {
     selectedCount: number,
     playedRecentlyMonths: number | null
   ) {
+    const state = this.manager.getState();
+    if (!state) return;
+    this.progressing.add(state);
+    try {
+      await this.runFastModeUnlocked(
+        interaction,
+        selectedCount,
+        playedRecentlyMonths,
+        state
+      );
+    } finally {
+      this.progressing.delete(state);
+    }
+  }
+
+  private async runFastModeUnlocked(
+    interaction: ChatInputCommandInteraction,
+    selectedCount: number,
+    playedRecentlyMonths: number | null,
+    state: TierListState
+  ) {
     await interaction.editReply({
       embeds: [
         this.fastModeProcessingEmbed(selectedCount, playedRecentlyMonths),
@@ -1238,9 +1331,9 @@ export default class TierListCommand implements Command {
     });
 
     const placements: PlacementResult[] = [];
-    while (this.manager.nextDossier()) {
+    while (this.manager.getState() === state && this.manager.nextDossier()) {
       const result = await this.placeNextWithJudgeFast();
-      if (!result) break;
+      if (!result || this.manager.getState() !== state) return;
       placements.push(result);
       if ("placement" in result) {
         await this.sendChannelPayload(interaction, {
@@ -1250,13 +1343,16 @@ export default class TierListCommand implements Command {
       }
     }
 
+    if (this.manager.getState() !== state) return;
     const reviewed = await this.runFinalReviewToCompletion();
-    const state = this.manager.getState();
+    if (this.manager.getState() !== state) return;
     await this.safePostTierListImageSnapshot(
       interaction,
       FINAL_TIER_LIST_IMAGE_MESSAGE
     );
+    if (this.manager.getState() !== state) return;
     await this.postFinalVerdict(interaction);
+    if (this.manager.getState() !== state) return;
     await this.sendChannelPayload(interaction, {
       embeds: [this.fastModeCompleteEmbed(placements, reviewed)],
       components: [],
@@ -1282,6 +1378,11 @@ export default class TierListCommand implements Command {
       { manualNotes }
     );
     const judged = await this.tierJudge.judge(payload);
+    if (
+      this.manager.getState() !== state ||
+      this.manager.nextDossier() !== dossier
+    )
+      return null;
     if (judged.source === "ollama") {
       const placement = applyLimitedSampleGuardrail(
         dossier,
@@ -1307,14 +1408,16 @@ export default class TierListCommand implements Command {
   }
 
   private async runFinalReviewToCompletion() {
+    const state = this.manager.getState();
     const firstTier = this.manager.startOrAdvanceFinalReview();
     const results: Array<{
       tier: TierListTier;
       result: FinalReviewTierResult;
     }> = [];
     let currentTier = firstTier;
-    while (currentTier) {
+    while (currentTier && this.manager.getState() === state) {
       const result = await this.reviewFinalTierSegments(currentTier);
+      if (!result || this.manager.getState() !== state) break;
       results.push({ tier: currentTier, result });
       currentTier = this.manager.nextFinalReviewTier();
     }
@@ -1369,17 +1472,33 @@ export default class TierListCommand implements Command {
       | ButtonInteraction
       | ModalSubmitInteraction,
     payload: {
+      content?: string;
       embeds?: EmbedBuilder[];
       components?: ActionRowBuilder<ButtonBuilder>[];
     },
     editInitial: boolean,
-    message?: EditablePlacementMessage
+    message?: EditablePlacementMessage,
+    stillAdmitted: () => boolean = () => true
   ) {
+    const state = this.manager.getState();
+    if (!stillAdmitted()) return undefined;
     if (message?.edit) {
-      await message.edit(payload);
-      return message;
+      try {
+        await message.edit(payload);
+        return message;
+      } catch {
+        // Placement may already be committed. Continue through the normal
+        // presentation fallback without attempting the mutation again.
+        this.logDebug("placement message edit failed; using response fallback");
+      }
     }
-    return this.sendInteractionPayload(interaction, payload, editInitial);
+    if (this.manager.getState() !== state || !stillAdmitted()) return undefined;
+    return this.sendInteractionPayload(
+      interaction,
+      payload,
+      editInitial,
+      stillAdmitted
+    );
   }
 
   private async sendInteractionPayload(
@@ -1393,8 +1512,11 @@ export default class TierListCommand implements Command {
       components?: ActionRowBuilder<ButtonBuilder>[];
       files?: AttachmentBuilder[];
     },
-    editInitial: boolean
+    editInitial: boolean,
+    stillAdmitted: () => boolean = () => true
   ): Promise<EditablePlacementMessage | undefined> {
+    const state = this.manager.getState();
+    if (!stillAdmitted()) return undefined;
     try {
       if ("editReply" in interaction && editInitial) {
         return (await interaction.editReply(
@@ -1412,6 +1534,7 @@ export default class TierListCommand implements Command {
       });
     }
 
+    if (this.manager.getState() !== state || !stillAdmitted()) return undefined;
     return this.sendChannelPayload(interaction, payload);
   }
 
@@ -1668,16 +1791,32 @@ export default class TierListCommand implements Command {
     if (!dossier) return;
 
     const review = state.activePlacementReview;
-    const result = await this.reviewPlacedPlayer(dossier, placement);
-    if (this.manager.getState()?.activePlacementReview !== review) return;
-    await this.refreshActivePlacementMessage(
+    const messageId = review.messageId;
+    if (!messageId) return;
+    const isCurrent = () =>
+      this.manager.getState() === state &&
+      state.activePlacementReview === review &&
+      review.messageId === messageId;
+    if (!isCurrent()) return;
+    const result = await this.reviewPlacedPlayer(
+      dossier,
+      placement,
+      undefined,
+      isCurrent
+    );
+    if (!result || !isCurrent()) return;
+    const replacementMessage = await this.refreshActivePlacementMessage(
       interaction,
       result.placement,
-      "Ollama review"
+      "Ollama review",
+      messageId,
+      isCurrent
     );
-    if (this.manager.getState()?.activePlacementReview !== review) return;
+    if (!isCurrent()) return;
+    if (replacementMessage?.id && state.progressionMessageId === messageId)
+      state.progressionMessageId = replacementMessage.id;
     await this.safePostTierListImageSnapshot(interaction);
-    if (this.manager.getState()?.activePlacementReview !== review) return;
+    if (!isCurrent()) return;
     this.manager.completeActivePlacementReview();
     this.scheduleAutoAdvance(interaction);
   }
@@ -1685,10 +1824,11 @@ export default class TierListCommand implements Command {
   private async reviewPlacedPlayer(
     dossier: PlayerTierDossier,
     placement: TierPlacement,
-    reason?: string
+    reason?: string,
+    stillAdmitted: () => boolean = () => true
   ) {
     const state = this.manager.getState();
-    if (!state) return { placement, changed: false };
+    if (!state) return null;
 
     const manualNotes = [
       ...this.manager.manualNotesFor(dossier.playerId),
@@ -1705,9 +1845,10 @@ export default class TierListCommand implements Command {
 
     if (
       this.manager.getState() !== state ||
-      !state.placed[placement.tier].includes(placement)
+      !state.placed[placement.tier].includes(placement) ||
+      !stillAdmitted()
     ) {
-      return { placement, changed: false };
+      return null;
     }
     if (judged.source !== "ollama") {
       this.manager.setPlacementStatusNoteFor(
@@ -1759,7 +1900,7 @@ export default class TierListCommand implements Command {
 
   private async reviewFinalTierSegments(
     tier: TierListTier
-  ): Promise<FinalReviewTierResult> {
+  ): Promise<FinalReviewTierResult | null> {
     const state = this.manager.getState();
     if (!state) {
       return {
@@ -1834,6 +1975,7 @@ export default class TierListCommand implements Command {
         sameLowerRefs: payload.sameTierReferences?.lowerSegment?.length ?? 0,
       });
       const judged = await this.tierJudge.reviewFinalTier(payload);
+      if (this.manager.getState() !== state) return null;
       if (judged.source !== "ollama") {
         this.logDebug("final segment judge call failed", {
           tier,
@@ -1866,6 +2008,7 @@ export default class TierListCommand implements Command {
       }
     }
 
+    if (this.manager.getState() !== state) return null;
     const applied: TierPlacement[] = [];
     for (const segment of FINAL_REVIEW_SEGMENTS) {
       const revisionsForSegment = collectedRevisions.filter(
@@ -1901,18 +2044,26 @@ export default class TierListCommand implements Command {
       | ButtonInteraction
       | ModalSubmitInteraction,
     placement: TierPlacement,
-    source: string
+    source: string,
+    messageId: string,
+    isCurrent: () => boolean
   ) {
-    const messageId = this.manager.getState()?.activePlacementReview?.messageId;
-    if (!messageId || !interaction.channel?.isTextBased()) return;
+    if (!interaction.channel?.isTextBased()) return;
     const channel = interaction.channel;
     if (!("messages" in channel)) return;
     const message = await channel.messages.fetch(messageId).catch(() => null);
-    if (!message) return;
-    await message.edit({
+    if (!isCurrent()) return;
+    const payload = {
       embeds: [this.placementEmbed(placement, source)],
       components: this.placementComponents(),
-    });
+    };
+    return this.editOrSendPlacementMessage(
+      interaction,
+      payload,
+      false,
+      message ?? undefined,
+      isCurrent
+    );
   }
 
   private scheduleAutoAdvance(
@@ -2261,6 +2412,7 @@ export default class TierListCommand implements Command {
         const existing = await interaction.channel.messages
           .fetch(state.liveSummaryMessageId)
           .catch(() => null);
+        if (this.manager.getState() !== state) return;
         if (existing) {
           await existing.edit(content.slice(0, 1900));
           return;
@@ -2299,6 +2451,7 @@ export default class TierListCommand implements Command {
           : null;
       if (!target || !("send" in target)) return;
 
+      if (this.manager.getState() !== state) return;
       const cache = this.headCacheForCurrentEvent();
       const sendable = target as {
         send: (options: unknown) => Promise<{ id: string }>;
@@ -2314,6 +2467,7 @@ export default class TierListCommand implements Command {
           cache.load.bind(cache)
         );
         for (let i = 0; i < pages.length; i++) {
+          if (this.manager.getState() !== state) return;
           const attachment = new AttachmentBuilder(pages[i], {
             name:
               pages.length === 1
@@ -2330,6 +2484,7 @@ export default class TierListCommand implements Command {
 
       const rows = this.buildTierListImageRows();
       await postRows(rows, completionContent);
+      if (this.manager.getState() !== state) return;
 
       if (completionContent === FINAL_TIER_LIST_IMAGE_MESSAGE) {
         const filteredRows = this.buildTierListImageRows({
@@ -2455,8 +2610,9 @@ export default class TierListCommand implements Command {
     });
 
     let currentTier = this.manager.startOrAdvanceFinalReview();
-    while (currentTier) {
+    while (currentTier && this.manager.getState() === state) {
       const result = await this.reviewFinalTierSegments(currentTier);
+      if (!result || this.manager.getState() !== state) return;
       await this.sendInteractionPayload(
         interaction,
         {
@@ -2465,13 +2621,16 @@ export default class TierListCommand implements Command {
         },
         false
       );
+      if (this.manager.getState() !== state) return;
       currentTier = this.manager.nextFinalReviewTier();
     }
 
+    if (this.manager.getState() !== state) return;
     await this.safePostTierListImageSnapshot(
       interaction,
       FINAL_TIER_LIST_IMAGE_MESSAGE
     );
+    if (this.manager.getState() !== state) return;
     await this.postFinalVerdict(interaction);
     this.logDebug("verdict-only final review completed", {
       placed: state.placementCount,
@@ -2678,8 +2837,9 @@ export default class TierListCommand implements Command {
       | ButtonInteraction
       | ModalSubmitInteraction
   ) {
+    const state = this.manager.getState();
     const payload = this.manager.buildFinalVerdictPayload();
-    if (!payload) return;
+    if (!state || !payload) return;
 
     const judged =
       typeof this.tierJudge.finalVerdict === "function"
@@ -2688,6 +2848,7 @@ export default class TierListCommand implements Command {
             source: "fallback" as const,
             reason: "Ollama final verdict is unavailable.",
           };
+    if (this.manager.getState() !== state) return;
     const verdict =
       judged.source === "ollama"
         ? judged.verdict

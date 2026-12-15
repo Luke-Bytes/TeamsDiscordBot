@@ -1,7 +1,7 @@
 import { Team } from "@prisma/client";
-import { assert } from "../framework/assert";
+import { assert, assertDiscordMessagePayload } from "../framework/assert";
 import { test } from "../framework/test";
-import { withImmediateTimers } from "../framework/timers";
+import { deferred, withImmediateTimers } from "../framework/timers";
 import {
   applyLimitedSampleGuardrail,
   assignStatisticalBands,
@@ -2470,6 +2470,629 @@ test("Tier-list no-community-input completion posts final reviews and final verd
       snapshotContent === "Final tier list complete. Full list:",
     "No-community-input completion should post the final snapshot"
   );
+});
+
+test("Registered tier-list journey reviews, undoes, recovers delivery and completes once", async () => {
+  const config = ConfigManager.getConfig();
+  const originalConfig = config.tierList;
+  const data = fixture();
+  const client = prismaClient as any;
+  const restores: (() => void)[] = [];
+  const stub = (owner: any, key: string, value: any) => {
+    const original = owner[key];
+    restores.push(() => {
+      owner[key] = original;
+    });
+    owner[key] = value;
+  };
+  const season = (id: string) =>
+    data.find((row) => String(row.seasonNumber) === id)!;
+  const command = new TierListCommand() as any;
+  const payloads: any[] = [];
+  const member = {
+    roles: {
+      cache: { has: (id: string) => id === config.roles.organiserRole },
+    },
+  };
+  let messageNumber = 0;
+  let failEdit = false;
+  let beforeEdit: (() => Promise<void>) | undefined;
+  let failures = 0;
+  const publish = async (payload: any) => {
+    assertDiscordMessagePayload(payload);
+    payloads.push(payload);
+    return {
+      id: `tier-journey-${++messageNumber}`,
+      edit: async (edited: any) => {
+        assertDiscordMessagePayload(edited);
+        await beforeEdit?.();
+        if (failEdit) {
+          failEdit = false;
+          failures++;
+          throw new Error("synthetic lost placement acknowledgement");
+        }
+        payloads.push(edited);
+      },
+    };
+  };
+  const interaction = (subcommand: string, name?: string, fast = false) => ({
+    guild: {},
+    member,
+    options: {
+      getSubcommandGroup: () => null,
+      getSubcommand: () => subcommand,
+      getInteger: (key: string) => (key === "count" ? 1 : null),
+      getBoolean: (key: string) =>
+        key === "no_community_input" || (fast && key === "fast_mode"),
+      getString: (key: string) => (key === "player" ? (name ?? null) : null),
+    },
+    channel: { isTextBased: () => true, send: publish },
+    deferReply: async () => {},
+    editReply: publish,
+    followUp: publish,
+    reply: publish,
+  });
+  const click = async (messageId: string) => {
+    await command.handleButtonPress({
+      ...interaction("next"),
+      customId: "tierlist:placement-next",
+      message: { id: messageId },
+      deferUpdate: async () => {},
+    });
+  };
+  try {
+    config.tierList = {
+      image: { enabled: false },
+      autoAdvanceSeconds: 0,
+      limitedSampleGamesThreshold: 1,
+    };
+    stub(client.season, "findMany", async () =>
+      data.map((row) => ({ number: row.seasonNumber }))
+    );
+    stub(client.season, "findUnique", async ({ where }: any) => ({
+      id: String(where.number),
+    }));
+    stub(
+      client.game,
+      "findMany",
+      async ({ where }: any) => season(where.seasonId).games
+    );
+    stub(
+      client.playerStats,
+      "findMany",
+      async ({ where }: any) => season(where.seasonId).playerStats
+    );
+    stub(
+      client.eloHistory,
+      "findMany",
+      async ({ where }: any) => season(where.seasonId).histories
+    );
+    stub(client.profile, "findMany", async () => []);
+    stub(client, "$runCommandRaw", async () => ({
+      cursor: { firstBatch: [] },
+    }));
+    let tier = "B";
+    command.tierJudge = {
+      judge: async () => ({
+        source: "ollama",
+        placement: {
+          tier,
+          position: "mid",
+          reasoning: "Synthetic review",
+          confidence: "medium",
+        },
+      }),
+      reviewFinalTier: async (payload: any) => ({
+        source: "ollama",
+        revisions: payload.players.map((player: any) => ({
+          playerId: player.playerId,
+          tier: player.tier,
+          position: player.position,
+          reasoning: player.reasoning,
+          confidence: player.confidence,
+        })),
+      }),
+    };
+    await command.execute(interaction("start"));
+    const state = command.manager.getState();
+    const expected = [...state.unplacedPlayerIds].sort();
+    assert(
+      expected.length === 6,
+      "Real dossier loader must admit all six players"
+    );
+    await command.execute(interaction("final"));
+    assert(
+      state.phase === "provisional" && state.finalReviewedTiers.length === 0,
+      "Premature finalisation must not progress"
+    );
+
+    failEdit = true;
+    await command.execute(interaction("next"));
+    assert(
+      failures === 1 && state.placementCount === 1,
+      "Failed result edit must preserve exactly one committed placement"
+    );
+    const first = state.placementHistory[0];
+    const oldMessage = state.progressionMessageId;
+    assert(!!oldMessage, "Fallback publishes recoverable progression");
+    tier = "C";
+    config.tierList.autoAdvanceSeconds = 3600;
+    command.scheduleAutoAdvance(interaction("next"));
+    const oldTimer = state.autoAdvanceTimer;
+    assert(!!oldTimer, "Automatic progression was scheduled");
+    await command.execute(interaction("rereview", first.displayName));
+    assert(
+      !!state.autoAdvanceTimer && state.autoAdvanceTimer !== oldTimer,
+      "Rereview restores a scheduled progression without losing its queue"
+    );
+    command.manager.clearAutoAdvanceTimer();
+    config.tierList.autoAdvanceSeconds = 0;
+    assert(
+      state.placementCount === 1 &&
+        state.placed.C[0].playerId === first.playerId &&
+        state.placed.B.length === 0,
+      "Rereview must replace rather than duplicate"
+    );
+    await command.execute(interaction("undo"));
+    assert(
+      state.placementCount === 0 &&
+        state.unplacedPlayerIds[0] === first.playerId,
+      "Undo restores exact queue entry"
+    );
+    await click(oldMessage);
+    assert(
+      state.placementCount === 0,
+      "Undone controls cannot advance the queue"
+    );
+    await command.execute(interaction("rereview", first.displayName));
+    assert(
+      state.placementCount === 0,
+      "Stale selection cannot recreate a placement"
+    );
+    while (state.unplacedPlayerIds.length) {
+      const count = state.placementCount;
+      await command.execute(interaction("next"));
+      assert(
+        state.placementCount === count + 1,
+        "Each submission commits exactly one placement"
+      );
+    }
+    await command.execute(interaction("final"));
+    assert(
+      state.phase === "final" && state.finalReviewedTiers.length === 6,
+      "Actual final review must cover every tier"
+    );
+    assert(
+      JSON.stringify(
+        state.placementHistory.map((p: any) => p.playerId).sort()
+      ) === JSON.stringify(expected),
+      "Final history contains each original player exactly once"
+    );
+    assert(
+      Object.values(state.placed).flat().length === expected.length,
+      "Final tier placements are complete and unique"
+    );
+    await click(oldMessage);
+    assert(
+      state.placementCount === expected.length,
+      "Obsolete controls cannot alter final placements"
+    );
+    await command.execute(interaction("start"));
+    const replacement = command.manager.getState();
+    await click(oldMessage);
+    assert(
+      replacement !== state && replacement.placementCount === 0,
+      "Old controls cannot target replacement session"
+    );
+    assert(
+      payloads.some(
+        (payload) => payload.embeds?.[0]?.toJSON().title === "Final AI Verdict"
+      ),
+      "Final verdict must be delivered"
+    );
+
+    // Keep actual slash handlers and the same loader. Control only provider
+    // completion so competing submissions cannot win by timing accidents.
+    const ordinaryJudge = command.tierJudge.judge;
+    const gateJudge = (key: "judge" | "reviewFinalTier") => {
+      const original = command.tierJudge[key];
+      const { promise: ready, release: entered } = deferred();
+      const { promise: gate, release } = deferred();
+      command.tierJudge[key] = async (payload: unknown) => {
+        entered();
+        await gate;
+        return original(payload);
+      };
+      return {
+        ready,
+        release,
+        restore: () => {
+          command.tierJudge[key] = original;
+        },
+      };
+    };
+    const queued = [...replacement.unplacedPlayerIds];
+    const nextGate = gateJudge("judge");
+    const pendingNext = command.execute(interaction("next"));
+    try {
+      await nextGate.ready;
+      await command.execute(interaction("next"));
+      await command.execute(interaction("final"));
+      assert(
+        replacement.placementCount === 0 &&
+          replacement.unplacedPlayerIds.join() === queued.join(),
+        "Duplicate Next and premature final cannot mutate an awaited placement"
+      );
+    } finally {
+      nextGate.release();
+      await pendingNext;
+      nextGate.restore();
+    }
+    assert(
+      replacement.placementCount === 1 &&
+        replacement.unplacedPlayerIds[0] === queued[1],
+      "One Next owns exactly one placement"
+    );
+    const reviewTarget = replacement.placementHistory[0];
+    const rereviewGate = gateJudge("judge");
+    const pendingRereview = command.execute(
+      interaction("rereview", reviewTarget.displayName)
+    );
+    let afterReplacement = 0;
+    try {
+      await rereviewGate.ready;
+      const before = JSON.stringify(replacement.placementHistory);
+      await command.execute(interaction("rereview", reviewTarget.displayName));
+      await command.execute(interaction("next"));
+      assert(
+        JSON.stringify(replacement.placementHistory) === before,
+        "Duplicate review and Next cannot alter an awaited review"
+      );
+      await command.execute(interaction("start"));
+      afterReplacement = payloads.length;
+    } finally {
+      rereviewGate.release();
+      await pendingRereview;
+      rereviewGate.restore();
+    }
+    const newer = command.manager.getState();
+    assert(
+      newer !== replacement &&
+        newer.placementCount === 0 &&
+        newer.finalReviewedTiers.length === 0,
+      "Old rereview cannot change replacement state"
+    );
+    assert(
+      !payloads
+        .slice(afterReplacement)
+        .some((payload) =>
+          payload.embeds?.[0]?.toJSON().title.startsWith("🤖 AI Verdict:")
+        ),
+      "Obsolete rereview cannot publish an old verdict into the replacement journey"
+    );
+
+    // Fill all but the last position; no-community mode performs final review
+    // automatically when that last placement commits.
+    command.tierJudge.judge = ordinaryJudge;
+    while (newer.unplacedPlayerIds.length > 1)
+      await command.execute(interaction("next"));
+    const finalGate = gateJudge("reviewFinalTier");
+    const finalPending = command.execute(interaction("next"));
+    let finalReplacement: any;
+    let finalPayloadStart = 0;
+    try {
+      await finalGate.ready;
+      const reviewedBefore = newer.finalReviewedTiers.join();
+      const historyBefore = JSON.stringify(newer.placementHistory);
+      await command.execute(interaction("final"));
+      await command.execute(interaction("undo"));
+      await command.execute(
+        interaction("rereview", newer.placementHistory[0].displayName)
+      );
+      assert(
+        newer.finalReviewedTiers.join() === reviewedBefore &&
+          JSON.stringify(newer.placementHistory) === historyBefore &&
+          newer.unplacedPlayerIds.length === 0,
+        "Final review excludes duplicate final, undo and rereview"
+      );
+      await command.execute(interaction("start"));
+      finalReplacement = command.manager.getState();
+      finalPayloadStart = payloads.length;
+    } finally {
+      finalGate.release();
+      await finalPending;
+      finalGate.restore();
+    }
+    assert(
+      command.manager.getState() === finalReplacement &&
+        finalReplacement.placementCount === 0 &&
+        finalReplacement.finalReviewedTiers.length === 0 &&
+        finalReplacement.phase === "provisional" &&
+        !finalReplacement.progressionMessageId,
+      "Obsolete final review cannot progress or bind controls to its replacement"
+    );
+    assert(
+      !payloads
+        .slice(finalPayloadStart)
+        .some(
+          (payload) =>
+            payload.embeds?.[0]?.toJSON().title === "Final AI Verdict"
+        ),
+      "Obsolete final review cannot publish a final verdict"
+    );
+
+    // Actual fast-mode slash start also owns a specific session, even while
+    // its first judge request is outstanding.
+    const fastGate = gateJudge("judge");
+    const fastPending = command.execute(interaction("start", undefined, true));
+    let newest: any;
+    let fastPayloadStart = 0;
+    try {
+      await fastGate.ready;
+      await command.execute(interaction("start"));
+      newest = command.manager.getState();
+      fastPayloadStart = payloads.length;
+    } finally {
+      fastGate.release();
+      await fastPending;
+      fastGate.restore();
+    }
+    assert(
+      command.manager.getState() === newest &&
+        newest.placementCount === 0 &&
+        newest.unplacedPlayerIds.length === expected.length,
+      "Obsolete fast-mode result cannot place a player in the replacement"
+    );
+    assert(
+      !payloads
+        .slice(fastPayloadStart)
+        .some((payload) =>
+          payload.embeds?.[0]?.toJSON().title.startsWith("🤖 AI Verdict:")
+        ),
+      "Obsolete fast-mode placement cannot be published"
+    );
+
+    // Commit the old placement, then replace its session while the Discord
+    // edit is outstanding. A failed old edit cannot trigger a late fallback.
+    const presentationEntered = deferred();
+    const presentationGate = deferred();
+    beforeEdit = async () => {
+      presentationEntered.release();
+      await presentationGate.promise;
+      throw new Error("synthetic old edit failure");
+    };
+    const pendingPresentation = command.execute(interaction("next"));
+    let recovered: any;
+    let publicationCount = 0;
+    try {
+      await presentationEntered.promise;
+      assert(
+        newest.placementCount === 1,
+        "Placement commits before presentation"
+      );
+      await command.execute(interaction("start"));
+      recovered = command.manager.getState();
+      publicationCount = payloads.length;
+    } finally {
+      presentationGate.release();
+      await pendingPresentation;
+      beforeEdit = undefined;
+    }
+    assert(
+      newest.placementCount === 1 &&
+        recovered.placementCount === 0 &&
+        !recovered.progressionMessageId,
+      "Late presentation failure cannot duplicate or rebind a committed placement"
+    );
+    assert(
+      payloads.length === publicationCount,
+      "Failed obsolete edit cannot publish a fallback"
+    );
+    await command.execute(interaction("next"));
+    assert(
+      recovered.placementCount === 1 && !!recovered.progressionMessageId,
+      "Replacement retains independent progression"
+    );
+
+    // Use the same loaded dossiers and actual placement operations with
+    // community voting enabled. Manual Next may supersede a community
+    // review; its retired message cannot authorize a late result.
+    config.tierList.enabledCommunityQuestions = false;
+    config.tierList.rerateVoteThreshold = 1;
+    const community = command.manager.start(command.manager.getDossiers());
+    while (community.phase === "anchor") {
+      const poll = command.manager.beginAnchorPoll(
+        command.manager.currentAnchorDossier(),
+        "tier-test",
+        3600000
+      );
+      command.manager.finishAnchorPoll();
+      await poll;
+    }
+    await command.execute(interaction("next"));
+    const originalPlacement = community.placementHistory[0];
+    const openRerate = async () => {
+      const messageId = community.activePlacementReview.messageId;
+      const published = [...payloads]
+        .reverse()
+        .find((p) =>
+          p.components?.some((row: any) =>
+            row
+              .toJSON()
+              .components.some(
+                (c: any) => c.custom_id === "tierlist:placement-rerate"
+              )
+          )
+        );
+      const button = published.components
+        .flatMap((row: any) => row.toJSON().components)
+        .find((c: any) => c.custom_id === "tierlist:placement-rerate");
+      let form: any;
+      const user = { id: "community-voter", bot: false };
+      await command.handleButtonPress({
+        ...interaction("next"),
+        user,
+        message: { id: messageId },
+        customId: button.custom_id,
+        showModal: async (modal: any) => {
+          form = modal.toJSON();
+        },
+      });
+      assert(
+        !!form && form.custom_id.length <= 100,
+        "Real community form fits Discord"
+      );
+      return {
+        ...interaction("next"),
+        user,
+        message: { id: messageId },
+        customId: form.custom_id,
+        fields: {
+          getTextInputValue: () =>
+            "Additional evidence about their team impact.",
+        },
+      };
+    };
+    const modal = await openRerate();
+    const rerateEntered = deferred();
+    const rerateRelease = deferred();
+    const manualEntered = deferred();
+    const manualRelease = deferred();
+    let judges = 0;
+    command.tierJudge.judge = async (payload: any) => {
+      if (++judges === 1) {
+        rerateEntered.release();
+        await rerateRelease.promise;
+        const judged = await ordinaryJudge(payload);
+        return {
+          ...judged,
+          placement: {
+            ...judged.placement,
+            reasoning: "Obsolete community verdict",
+          },
+        };
+      }
+      manualEntered.release();
+      await manualRelease.promise;
+      return ordinaryJudge(payload);
+    };
+    const pendingModal = command.handleModalSubmit(modal);
+    let manualNext: Promise<void> | undefined;
+    try {
+      await rerateEntered.promise;
+      await command.handleModalSubmit(modal);
+      assert(judges === 1, "Duplicate modal cannot submit another review");
+      manualNext = command.execute(interaction("next"));
+      await manualEntered.promise;
+      assert(
+        !community.activePlacementReview.messageId,
+        "Actual manual Next retires review message before judging"
+      );
+      rerateRelease.release();
+      await pendingModal;
+      assert(
+        community.placementHistory[0] === originalPlacement &&
+          community.placementCount === 1,
+        "Retired community result cannot change the previous placement while Next awaits its judge"
+      );
+    } finally {
+      rerateRelease.release();
+      manualRelease.release();
+      await pendingModal;
+      await manualNext;
+      command.tierJudge.judge = ordinaryJudge;
+    }
+    assert(
+      community.placementCount === 2 &&
+        community.placementHistory[0] === originalPlacement,
+      "Only manual Next commits a second placement"
+    );
+
+    // A committed community rerate survives failed message editing and
+    // publishes a current progression message through the normal fallback.
+    const failedReviewModal = await openRerate();
+    const beforeReview = community.placementHistory[1];
+    let fallbackId = "";
+    command.tierJudge.judge = async (payload: any) => {
+      const judged = await ordinaryJudge(payload);
+      return {
+        ...judged,
+        placement: {
+          ...judged.placement,
+          reasoning: "Confirmed community verdict",
+        },
+      };
+    };
+    Object.assign(failedReviewModal.channel, {
+      messages: {
+        fetch: async () => ({
+          id: failedReviewModal.message.id,
+          edit: async () => {
+            throw new Error("Synthetic committed rerate edit failure");
+          },
+        }),
+      },
+    });
+    failedReviewModal.followUp = async (payload: any) => {
+      const message = await publish(payload);
+      fallbackId = message.id;
+      return message;
+    };
+    await command.handleModalSubmit(failedReviewModal);
+    await command.handleModalSubmit(failedReviewModal);
+    assert(
+      community.placementCount === 2 &&
+        community.placementHistory[1] !== beforeReview &&
+        community.placementHistory[1].reasoning ===
+          "Confirmed community verdict",
+      "Committed community rerate changes exactly one placement"
+    );
+    assert(
+      !community.activePlacementReview &&
+        !!fallbackId &&
+        community.progressionMessageId === fallbackId,
+      "Failed rerate edit retires review and binds fallback progression"
+    );
+    command.tierJudge.judge = ordinaryJudge;
+    await click(failedReviewModal.message.id);
+    assert(
+      community.placementCount === 2,
+      "Old progression is rejected after fallback"
+    );
+    await command.execute(interaction("next"));
+    assert(
+      community.placementCount === 3,
+      "Recovered progression remains usable"
+    );
+
+    // Reset invalidates a submitted modal even when the provider is already
+    // outstanding, and replay cannot touch a subsequent session.
+    const resetModal = await openRerate();
+    const resetGate = gateJudge("judge");
+    const resetReview = command.handleModalSubmit(resetModal);
+    const priorHistory = JSON.stringify(community.placementHistory);
+    try {
+      await resetGate.ready;
+      await command.execute(interaction("reset"));
+      await command.execute(interaction("start"));
+      await command.handleModalSubmit(resetModal);
+    } finally {
+      resetGate.release();
+      await resetReview;
+      resetGate.restore();
+    }
+    const afterReset = command.manager.getState();
+    assert(
+      JSON.stringify(community.placementHistory) === priorHistory &&
+        afterReset.placementCount === 0 &&
+        !afterReset.progressionMessageId,
+      "Reset and replay cannot transfer a community verdict to its successor"
+    );
+  } finally {
+    command.manager.reset();
+    config.tierList = originalConfig;
+    for (const restore of restores.reverse()) restore();
+  }
 });
 
 test("Tier-list pause button cancels auto-advance", async () => {

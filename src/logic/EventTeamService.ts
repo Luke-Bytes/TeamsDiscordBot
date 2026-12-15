@@ -1,4 +1,5 @@
 import { EventRequestError } from "./EventRequestError";
+import { withEventVoiceMutation } from "./EventVoiceMoveClaim";
 import {
   assertCurrentSignupIdentity,
   projectActiveSignupIdentities,
@@ -122,19 +123,24 @@ export class EventTeamService {
     work: (tx: EventTransaction, event: StandaloneEvent) => Promise<T>,
     expectedRevision?: number
   ) {
-    return eventTransaction(this.db, async (tx) => {
-      const event = await lockEvent(tx, guildId, eventId);
-      if (expectedRevision !== undefined && event.revision !== expectedRevision)
-        throw new EventRequestError(
-          "The event changed. Reopen team management before saving."
-        );
-      if (!["OPEN", "CLOSED"].includes(event.state))
-        throw new EventRequestError(
-          "Teams can only be edited in active events."
-        );
-      await assertNoActiveEventDraft(tx, eventId);
-      return work(tx, event);
-    });
+    return withEventVoiceMutation(guildId, eventId, () =>
+      eventTransaction(this.db, async (tx) => {
+        const event = await lockEvent(tx, guildId, eventId);
+        if (
+          expectedRevision !== undefined &&
+          event.revision !== expectedRevision
+        )
+          throw new EventRequestError(
+            "The event changed. Reopen team management before saving."
+          );
+        if (!["OPEN", "CLOSED"].includes(event.state))
+          throw new EventRequestError(
+            "Teams can only be edited in active events."
+          );
+        await assertNoActiveEventDraft(tx, eventId);
+        return work(tx, event);
+      })
+    );
   }
 
   private async requireTeam(

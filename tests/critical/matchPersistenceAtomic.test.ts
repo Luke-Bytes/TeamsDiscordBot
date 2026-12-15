@@ -1,8 +1,7 @@
-import { Game, Prisma, Team } from "@prisma/client";
+import { Team } from "@prisma/client";
 import { GameInstance } from "../../src/database/GameInstance";
 import {
   MatchCommitUncertainError,
-  MatchStore,
   persistCompletedMatch,
 } from "../../src/database/MatchPersistence";
 import { PlayerInstance } from "../../src/database/PlayerInstance";
@@ -11,26 +10,12 @@ import { ScenarioCoordinator } from "../../src/logic/scenarios/ScenarioCoordinat
 import { ScenarioRegistry } from "../../src/logic/scenarios/ScenarioRegistry";
 import { test } from "../framework/test";
 import { assert } from "../framework/assert";
+import {
+  createMatchPersistenceFixture,
+  OfflineMatchStats,
+} from "../framework/offlinePrisma";
 
-type Row = {
-  id: string;
-  playerId: string;
-  seasonId: string;
-  elo: number;
-  wins: number;
-  losses: number;
-  winStreak: number;
-  loseStreak: number;
-  biggestWinStreak: number;
-  biggestLosingStreak: number;
-};
-type State = {
-  games: Record<string, Game>;
-  stats: Record<string, Row>;
-  participations: string[];
-  histories: string[];
-};
-const initialStats = (playerId: string): Row => ({
+const initialStats = (playerId: string): OfflineMatchStats => ({
   id: `stats-${playerId}`,
   playerId,
   seasonId: "season-1",
@@ -73,151 +58,17 @@ function fakeStore(
   missingStatsFor?: string,
   seasonType: "RANKED" | "RELAXED" = "RANKED"
 ) {
-  let state: State = {
-    games: {},
-    stats: {
-      "red-1": initialStats("red-1"),
-      "blue-1": initialStats("blue-1"),
-    },
-    participations: [],
-    histories: [],
-  };
-  if (missingStatsFor) delete state.stats[missingStatsFor];
-  let failWrite = 0;
-  let writeIndex = 0;
-  let failAfterCommit = false;
-  let failRead = false;
-  let queue = Promise.resolve();
-  const tick = () => {
-    writeIndex++;
-    if (failWrite === writeIndex)
-      throw new Error(`Injected database write failure ${writeIndex}`);
-  };
-  const store: MatchStore = {
-    async transaction<T>(work: (tx: Prisma.TransactionClient) => Promise<T>) {
-      // Model a serialized, all-or-nothing transaction, not Mongo failover.
-      const previous = queue;
-      let release: () => void = () => {};
-      queue = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      await previous;
-      writeIndex = 0;
-      const copy: State = structuredClone(state);
-      const tx = {
-        game: {
-          findUnique: async ({ where }: any) => copy.games[where.id] ?? null,
-          create: async ({ data }: any) => {
-            tick();
-            if (copy.games[data.id]) throw new Error("Duplicate game ID");
-            const record = {
-              ...data,
-              seasonId: data.season.connect.id,
-            } as Game;
-            copy.games[data.id] = record;
-            return record;
-          },
-        },
-        season: {
-          findFirst: async () => ({ id: "season-1", type: seasonType }),
-        },
-        player: {
-          findUnique: async ({ where }: any) => {
-            if (where.discordSnowflake === "discord-red")
-              return { id: "red-1" };
-            if (where.discordSnowflake === "discord-blue")
-              return { id: "blue-1" };
-            return null;
-          },
-        },
-        playerStats: {
-          findUnique: async ({ where }: any) =>
-            copy.stats[where.playerId_seasonId.playerId] ?? null,
-          create: async ({ data }: any) => {
-            tick();
-            if (copy.stats[data.playerId]) throw new Error("Duplicate stats");
-            const row = {
-              ...initialStats(data.playerId),
-              seasonId: data.seasonId,
-              elo: data.elo,
-              wins: 0,
-              losses: 0,
-              winStreak: 0,
-              loseStreak: 0,
-              biggestWinStreak: 0,
-              biggestLosingStreak: 0,
-            };
-            copy.stats[data.playerId] = row;
-            return row;
-          },
-          updateMany: async ({ where, data }: any) => {
-            tick();
-            const row = Object.values(copy.stats).find(
-              (s) => s.id === where.id
-            );
-            if (
-              !row ||
-              Object.entries(where).some(
-                ([key, value]) =>
-                  key !== "id" && row[key as keyof Row] !== value
-              )
-            )
-              return { count: 0 };
-            Object.assign(row, data);
-            return { count: 1 };
-          },
-        },
-        gameParticipation: {
-          create: async ({ data }: any) => {
-            tick();
-            const key = `${data.gameId}:${data.playerId}`;
-            if (copy.participations.includes(key))
-              throw new Error("Duplicate participation");
-            copy.participations.push(key);
-            return { id: key };
-          },
-        },
-        eloHistory: {
-          create: async ({ data }: any) => {
-            tick();
-            const key = `${data.gameId}:${data.playerId}`;
-            if (copy.histories.includes(key))
-              throw new Error("Duplicate history");
-            copy.histories.push(key);
-            return { id: key };
-          },
-        },
-      };
-      try {
-        const result = await work(tx as unknown as Prisma.TransactionClient);
-        state = copy;
-        if (failAfterCommit) {
-          failAfterCommit = false;
-          throw new Error("Lost acknowledgement after commit");
-        }
-        return result;
-      } finally {
-        release();
-      }
-    },
-    async findCommitted(id: string) {
-      if (failRead) throw new Error("Read unavailable");
-      return state.games[id] ?? null;
-    },
-  };
-  return {
-    store,
-    state: () => structuredClone(state),
-    failAt: (n: number) => {
-      failWrite = n;
-    },
-    failAfterCommit: () => {
-      failAfterCommit = true;
-    },
-    failConfirmationRead: () => {
-      failRead = true;
-    },
-  };
+  return createMatchPersistenceFixture({
+    players: [
+      { id: "red-1", discordSnowflake: "discord-red" },
+      { id: "blue-1", discordSnowflake: "discord-blue" },
+    ],
+    stats: ["red-1", "blue-1"]
+      .filter((id) => id !== missingStatsFor)
+      .map(initialStats),
+    seasonId: "season-1",
+    seasonType,
+  });
 }
 
 test("match persistence rolls back every injected critical write and preserves in-memory stats", async () => {

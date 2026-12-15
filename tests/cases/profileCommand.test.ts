@@ -2,7 +2,7 @@ import { ApplicationCommandType, MessageFlags } from "discord.js";
 import { CommandHandler } from "../../src/commands/CommandHandler";
 import { SeasonService } from "../../src/database/SeasonService";
 import { test } from "../framework/test";
-import { assert } from "../framework/assert";
+import { assert, assertDiscordMessagePayload } from "../framework/assert";
 import ProfileCommand from "../../src/commands/ProfileCommand";
 import ProfileEditCommand from "../../src/commands/ProfileEditCommand";
 import {
@@ -14,6 +14,7 @@ import {
 import { PrismaUtils } from "../../src/util/PrismaUtils";
 import { prismaClient } from "../../src/database/prismaClient";
 import { ConfigManager } from "../../src/ConfigManager";
+import { MojangAPI } from "../../src/api/MojangAPI";
 
 test("player context profile preserves selected subject and season in private navigation", async () => {
   const handler = new CommandHandler();
@@ -23,40 +24,205 @@ test("player context profile preserves selected subject and season in private na
   const originalUnique = prismaClient.season.findUnique;
   const originalActive = SeasonService.getActiveSeason;
   const originalNow = Date.now;
+  const originalStats = prismaClient.playerStats;
+  const originalPunishment = prismaClient.playerPunishment;
+  const originalParticipation = prismaClient.gameParticipation.findMany;
+  const originalEvents = prismaClient.standaloneEvent.findMany;
+  const originalPlayers = prismaClient.player.findMany;
+  const originalTransaction = prismaClient.$transaction;
+  const originalLookup = MojangAPI.lookupUsername;
+  const originalFetch = globalThis.fetch;
   let now = originalNow();
   const player = {
     id: "P-target",
     discordSnowflake: "target",
     latestIGN: "Target",
+    minecraftAccounts: [],
+    primaryMinecraftAccount: null,
+    createdAt: new Date("2024-01-01"),
   };
-  const opts = { guild: { id: "guild" } as any, channelId: "channel" };
+  const viewerPlayer = {
+    ...player,
+    id: "P-viewer",
+    discordSnowflake: "viewer",
+    latestIGN: "Viewer",
+  };
+  const guild = new FakeGuild();
+  const viewer = guild.addMember(new FakeGuildMember("viewer"));
+  const targetMember = guild.addMember(new FakeGuildMember("target"));
+  Object.assign(targetMember, {
+    displayAvatarURL: () => "https://example.invalid/target.png",
+  });
+  const opts = { guild: guild as any, channelId: "channel", member: viewer };
   let targetRead = "";
-  let report: any[] | undefined;
+  let record: any = null;
+  let sensitiveReads = 0;
+  let staleTarget = false;
+  let missingSeason = false;
+  const privateControl = (i: any, id: string) => {
+    let flags: unknown;
+    const defer = i.deferReply;
+    i.deferReply = async (options: any) => {
+      flags = options?.flags;
+      await defer(options);
+    };
+    i.fetchReply = async () => ({ id });
+    i.editReply = async (payload: any) => {
+      i.replies.push({ type: "editReply", payload });
+      return { id };
+    };
+    i.followUp = async (payload: any) => {
+      i.replies.push({ type: "followUp", payload });
+    };
+    i.user.displayAvatarURL = () => "https://example.invalid/viewer.png";
+    i.client = { users: { cache: new Map(), fetch: async () => targetMember } };
+    return () => flags;
+  };
   try {
     Date.now = () => now;
     (prismaClient as any).profile = { findUnique: async () => null };
     (prismaClient.player as any).findUnique = async ({ where }: any) => {
       targetRead = where.discordSnowflake ?? where.id;
-      return targetRead === player.discordSnowflake || targetRead === player.id
-        ? player
-        : null;
+      if (
+        targetRead === viewerPlayer.discordSnowflake ||
+        targetRead === viewerPlayer.id
+      )
+        return viewerPlayer;
+      if (targetRead !== player.discordSnowflake && targetRead !== player.id)
+        return null;
+      if (
+        where.discordSnowflake &&
+        where.discordSnowflake !== player.discordSnowflake
+      )
+        return null;
+      return staleTarget
+        ? { ...player, discordSnowflake: "substituted" }
+        : player;
     };
     (prismaClient.season as any).findMany = async () =>
       Array.from({ length: 26 }, (_, index) => ({
         number: 26 - index,
         type: "RANKED",
       }));
-    (prismaClient.season as any).findUnique = async ({ where }: any) => ({
-      number: where.number,
-    });
+    (prismaClient.season as any).findUnique = async ({ where }: any) =>
+      missingSeason
+        ? null
+        : {
+            number: where.number,
+            id: `season-${where.number}`,
+            type: "RANKED",
+          };
     (SeasonService as any).getActiveSeason = async () => ({ number: 26 });
-    (handler.statsCommand as any).open = async (...args: any[]) => {
-      report = args;
+    (prismaClient as any).playerStats = {
+      findUnique: async ({ where }: any) => {
+        assert(
+          where.playerId_seasonId.playerId === player.id &&
+            where.playerId_seasonId.seasonId === "season-3",
+          "Actual stats query keeps target and historical season"
+        );
+        return {
+          elo: 1234,
+          wins: 7,
+          losses: 2,
+          winStreak: 1,
+          loseStreak: 0,
+          biggestWinStreak: 3,
+          biggestLosingStreak: 2,
+        };
+      },
+      count: async () => 2,
     };
+    globalThis.fetch = async () => new Response(null, { status: 503 });
+    (prismaClient as any).$transaction = async (work: any) =>
+      work({
+        gameParticipation: {
+          findMany: async ({ where }: any) => {
+            assert(
+              where.playerId === player.id &&
+                where.seasonId === "season-3" &&
+                where.game.finished,
+              "Actual history query keeps target and season"
+            );
+            if (where.game.OR) return [];
+            return [
+              {
+                gameId: "historical-match",
+                ignUsed: "Target",
+                team: "RED",
+                captain: false,
+                mvp: false,
+                game: {
+                  endTime: new Date("2025-01-01T19:00:00Z"),
+                  startTime: new Date("2025-01-01T18:00:00Z"),
+                  settings: { map: "DUELSTAL" },
+                  winner: "RED",
+                  type: "DRAFT",
+                  doubleElo: false,
+                  eloRated: true,
+                  organiserNoElo: false,
+                  unratedReason: null,
+                  scenarioId: null,
+                },
+              },
+            ];
+          },
+        },
+        eloHistory: {
+          findMany: async ({ where }: any) => {
+            assert(
+              where.playerId === player.id && where.seasonId === "season-3",
+              "Exact Elo history scope"
+            );
+            return [{ gameId: "historical-match", elo: 1234 }];
+          },
+        },
+      });
+    (prismaClient as any).playerPunishment = {
+      findMany: async ({ where }: any) => {
+        sensitiveReads++;
+        assert(
+          where.playerId === player.id,
+          "Moderation reads exact selected player"
+        );
+        return record ? [record] : [];
+      },
+      findFirst: async ({ where }: any) => {
+        assert(
+          where.playerId === player.id,
+          "Punishment operation binds exact target"
+        );
+        return record;
+      },
+      create: async ({ data }: any) => {
+        assert(!record, "Only one saved punishment");
+        record = { id: "synthetic-punishment", ...data };
+        return record;
+      },
+    };
+    (prismaClient.gameParticipation as any).findMany = async ({
+      where,
+    }: any) => {
+      assert(where.playerId === player.id, "Review match evidence target");
+      return [];
+    };
+    (prismaClient.standaloneEvent as any).findMany = async ({ where }: any) => {
+      assert(where.guildId === guild.id, "Review event evidence guild");
+      return [];
+    };
+    (prismaClient.player as any).findMany = async () => [];
+    MojangAPI.lookupUsername = async () => ({ status: "unavailable" });
     assert(
       handler.profileContextCommand.data.toJSON().type ===
         ApplicationCommandType.User,
       "User context builder"
+    );
+    const ownProfile = createChatInputInteraction("viewer", opts) as any;
+    ownProfile.targetId = "viewer";
+    ownProfile.isUserContextMenuCommand = () => true;
+    await handler.profileContextCommand.execute(ownProfile);
+    assert(
+      ownProfile.replies[0].payload.embeds[0].toJSON().title.includes("Viewer"),
+      "Initial player profile"
     );
     const request = createChatInputInteraction("viewer", opts) as any;
     Object.assign(request, {
@@ -79,6 +245,8 @@ test("player context profile preserves selected subject and season in private na
     const open = createControlInteraction("button", entry, "viewer", opts);
     open.fetchReply = async () => ({ id: "menu" });
     await handler.profileCommand.handleButtonPress(open);
+    for (const i of [ownProfile, request, foreign, open])
+      for (const r of i.replies) assertDiscordMessagePayload(r.payload);
     const menu = open.replies
       .find((r: any) => r.type === "editReply")
       .payload.components.map((r: any) => r.toJSON());
@@ -121,12 +289,169 @@ test("player context profile preserves selected subject and season in private na
     );
     click.message.id = "menu";
     now += 600;
+    const statsFlags = privateControl(click, "stats-report");
     await handler.profileCommand.handleButtonPress(click);
+    const stats = click.replies.at(-1)?.payload;
+    assertDiscordMessagePayload(stats);
     assert(
-      report?.[1]?.id === player.id &&
-        report?.[2] === 3 &&
-        report?.[4] === true,
-      "Report uses selected subject, season and privacy"
+      statsFlags() === MessageFlags.Ephemeral,
+      "Statistics opens privately"
+    );
+    assert(
+      stats.embeds[0]
+        .toJSON()
+        .fields.some((f: any) => f.name === "Player" && f.value === "Target"),
+      "Real statistics reports selected player"
+    );
+    assert(
+      stats.embeds[0].toJSON().footer.text.includes("Season 3"),
+      "Real statistics reports selected season"
+    );
+    const history = createControlInteraction(
+      "button",
+      menu[0].components[2].custom_id,
+      "viewer",
+      opts
+    );
+    history.message.id = "menu";
+    const historyFlags = privateControl(history, "history-report");
+    now += 600;
+    await handler.profileCommand.handleButtonPress(history);
+    assert(
+      historyFlags() === MessageFlags.Ephemeral,
+      "History opens privately"
+    );
+    assert(
+      history.replies.at(-1)?.payload.embeds[0].toJSON().footer.text ===
+        "Match 1 of 1 · Season 3",
+      "Actual history report uses selected season"
+    );
+    for (const r of history.replies) assertDiscordMessagePayload(r.payload);
+    handler.historyCommand.removeMessageSession("history-report");
+    staleTarget = true;
+    const substituted = createControlInteraction(
+      "button",
+      menu[0].components[0].custom_id,
+      "viewer",
+      opts
+    );
+    substituted.message.id = "menu";
+    now += 600;
+    await handler.profileCommand.handleButtonPress(substituted);
+    assert(
+      String(substituted.replies.at(-1)?.payload).includes(
+        "no longer available"
+      ),
+      "Substituted identity rejected"
+    );
+    staleTarget = false;
+    missingSeason = true;
+    const missing = createControlInteraction(
+      "button",
+      menu[0].components[0].custom_id,
+      "viewer",
+      opts
+    );
+    missing.message.id = "menu";
+    now += 600;
+    await handler.profileCommand.handleButtonPress(missing);
+    assert(
+      String(missing.replies.at(-1)?.payload).includes(
+        "season is no longer available"
+      ),
+      "Removed season rejected"
+    );
+    missingSeason = false;
+
+    // The independent native review entry, not a privilege-bearing navigation button.
+    const reviewRequest = () => {
+      const i = createChatInputInteraction("viewer", opts) as any;
+      i.targetId = player.discordSnowflake;
+      i.isUserContextMenuCommand = () => true;
+      return i;
+    };
+    const denied = reviewRequest();
+    await handler.reviewContextCommand.execute(denied);
+    assert(
+      denied.replies[0].payload.flags === MessageFlags.Ephemeral &&
+        sensitiveReads === 0,
+      "Ordinary exploration confers no review authority"
+    );
+    const organiserRole = ConfigManager.getConfig().roles.organiserRole;
+    await viewer.roles.add(organiserRole);
+    const review = reviewRequest();
+    const reviewFlags = privateControl(review, "review");
+    await handler.reviewContextCommand.execute(review);
+    const reviewPayload = review.replies.at(-1)?.payload;
+    assertDiscordMessagePayload(reviewPayload);
+    assert(
+      reviewFlags() === MessageFlags.Ephemeral &&
+        reviewPayload.embeds[0]
+          .toJSON()
+          .fields.some(
+            (f: any) =>
+              f.name === "Identity" && f.value.includes(player.discordSnowflake)
+          ),
+      "Private review of exact selected player"
+    );
+    const button = (payload: any, label: string) =>
+      payload.components
+        .flatMap((r: any) => r.toJSON().components)
+        .find((b: any) => b.label === label).custom_id;
+    const manage = createControlInteraction(
+      "button",
+      button(reviewPayload, "Manage punishments"),
+      "viewer",
+      opts
+    );
+    manage.message.id = "review";
+    const manageFlags = privateControl(manage, "punishment-menu");
+    await handler.modCheckCommand.handleButtonPress(manage);
+    assert(
+      manageFlags() === MessageFlags.Ephemeral,
+      "Punishment menu is private"
+    );
+    const add = createControlInteraction(
+      "button",
+      button(manage.replies.at(-1)?.payload, "Add punishment"),
+      "viewer",
+      opts
+    );
+    add.message.id = "punishment-menu";
+    await handler.modCheckCommand.handleButtonPress(add);
+    const modal = add.replies.at(-1)?.payload.toJSON();
+    const submit = createControlInteraction(
+      "modal",
+      modal.custom_id,
+      "viewer",
+      { ...opts, fields: { reason: "Synthetic review reason", duration: "7d" } }
+    );
+    submit.message.id = "punishment-menu";
+    const submitFlags = privateControl(submit, "punishment-confirmation");
+    await handler.modCheckCommand.handleModalSubmit(submit);
+    const preview = submit.replies.at(-1)?.payload;
+    assert(
+      submitFlags() === MessageFlags.Ephemeral &&
+        preview.embeds[0]
+          .toJSON()
+          .description.includes(player.discordSnowflake) &&
+        !record,
+      "Private exact-target review before durable mutation"
+    );
+    const confirm = createControlInteraction(
+      "button",
+      button(preview, "Confirm change"),
+      "viewer",
+      opts
+    );
+    confirm.message.id = "punishment-confirmation";
+    privateControl(confirm, "punishment-confirmation");
+    await handler.modCheckCommand.handleButtonPress(confirm);
+    assert(
+      record?.playerId === player.id &&
+        record.reasons[0] === "Synthetic review reason" &&
+        record.strikeCount === 1,
+      "Authoritative punishment saved for the selected player only"
     );
     now += 16 * 60_000;
     const expired = createControlInteraction(
@@ -159,6 +484,15 @@ test("player context profile preserves selected subject and season in private na
     (prismaClient.season as any).findMany = originalMany;
     (prismaClient.season as any).findUnique = originalUnique;
     SeasonService.getActiveSeason = originalActive;
+    (prismaClient as any).playerStats = originalStats;
+    (prismaClient as any).playerPunishment = originalPunishment;
+    prismaClient.gameParticipation.findMany = originalParticipation;
+    prismaClient.standaloneEvent.findMany = originalEvents;
+    prismaClient.player.findMany = originalPlayers;
+    prismaClient.$transaction = originalTransaction;
+    MojangAPI.lookupUsername = originalLookup;
+    globalThis.fetch = originalFetch;
+    handler.historyCommand.removeMessageSession("history-report");
   }
 });
 

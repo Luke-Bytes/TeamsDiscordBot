@@ -34,6 +34,7 @@
     "rebuild:dev": "git pull && npm run stop:pm2:dev && npm run build && npm run prod:pm2:dev",
     "tests": "node tests/run-tests.js",
     "tests:integration": "node tests/integration/run-mongo.js",
+    "tests:discord": "node tests/integration/run-mongo.js --discord",
     "tests:fast": "node -e \"console.warn('tests:fast is a legacy alias for the full suite; use tests:focused for scoped tests.')\" && node tests/run-tests.js",
     "tests:focused": "node tests/run-tests.js --scope",
     "tests:navi": "cross-env NAVI_TEST_ONLY=1 node tests/run-tests.js",

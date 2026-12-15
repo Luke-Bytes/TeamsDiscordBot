@@ -801,7 +801,7 @@ export class EventTeamManagementPanel {
             owner,
             event.id,
             undefined,
-            await moveEventVoice(i.guild!, fresh, task.direction)
+            await moveEventVoice(i.guild!, fresh, task.direction, i.user.id)
           );
         } else throw new EventRequestError("Unknown confirmation.");
       } else throw new EventRequestError("Unknown team control.");

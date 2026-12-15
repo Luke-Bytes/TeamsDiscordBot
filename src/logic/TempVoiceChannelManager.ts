@@ -585,10 +585,19 @@ export class TempVoiceChannelManager {
     }
     try {
       const fetched = await guild.channels.fetch(channelId, { force: true });
-      if (fetched?.type === ChannelType.GuildVoice) return fetched;
-      if (fetched)
-        throw new Error(`Channel ${channelId} exists but is not voice-based`);
-      return null;
+      if (!fetched)
+        throw new Error(
+          `Temporary voice channel ${channelId} could not be verified`
+        );
+      if (
+        fetched.id !== channelId ||
+        fetched.guild.id !== guild.id ||
+        fetched.type !== ChannelType.GuildVoice
+      )
+        throw new Error(
+          `Temporary voice channel ${channelId} ownership or type mismatch`
+        );
+      return fetched;
     } catch (error) {
       if (discordErrorCode(error) === 10003) return null;
       throw error;

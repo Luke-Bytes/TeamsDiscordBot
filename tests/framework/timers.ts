@@ -1,3 +1,12 @@
+/** A deterministic boundary for holding external I/O in acceptance journeys. */
+export function deferred() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
 export async function withImmediateTimers<T>(
   fn: () => Promise<T> | T
 ): Promise<T> {

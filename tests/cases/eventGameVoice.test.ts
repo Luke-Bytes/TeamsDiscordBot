@@ -4,6 +4,7 @@ import {
   REST,
   MessageFlags,
   PermissionFlagsBits as P,
+  PermissionsBitField,
 } from "discord.js";
 import EventGameCommand from "../../src/commands/EventGameCommand";
 import { CurrentGameManager } from "../../src/logic/CurrentGameManager";
@@ -17,10 +18,19 @@ import {
   rosterLocked,
 } from "../../src/logic/EventGameRosterState";
 import { gameRooms } from "../../src/logic/EventGameRoomState";
-import { swapRosterPlayer } from "../../src/logic/EventGameRoster";
+import {
+  addRosterPlayers,
+  assignRosterSide,
+  swapRosterPlayer,
+} from "../../src/logic/EventGameRoster";
+import { eventTeamService } from "../../src/logic/EventTeamService";
 import type { EventGame, StandaloneEvent } from "@prisma/client";
 import { test } from "../framework/test";
-import { assert, assertEqual } from "../framework/assert";
+import {
+  assert,
+  assertEqual,
+  assertDiscordMessagePayload,
+} from "../framework/assert";
 import { createEventDiscordFixture } from "../framework/eventTeamDiscordFixture";
 import { prismaClient } from "../../src/database/prismaClient";
 import { ConfigManager } from "../../src/ConfigManager";
@@ -33,6 +43,8 @@ import {
   type GameRoom,
 } from "../../src/logic/EventGameRoomState";
 import { moveGameVoice } from "../../src/logic/EventGameVoice";
+import { moveEventVoice } from "../../src/logic/EventVoiceTransfers";
+import { syncEventGameRooms } from "../../src/logic/EventGameRooms";
 
 async function verifyInterruptedTransfer(
   evidence: "revision" | "event-read" | "match-read",
@@ -152,6 +164,7 @@ async function verifyInterruptedTransfer(
       options: { intents: { has: () => true } },
     };
     guild.voiceStates = { cache: new Map() };
+    discord.addMember("organiser", [config.roles.organiserRole]);
     const picking = discord.addChannel(
       config.channels.teamPickingVC,
       ChannelType.GuildVoice,
@@ -273,6 +286,100 @@ async function verifyInterruptedTransfer(
         direction === "back" ? picking.id : sideChannel(p),
         "Every player reaches their intended destination"
       );
+    // Reuse the same verified current and legacy room evidence to exercise
+    // changes while member lookup is outstanding, without replaying preparation.
+    if (evidence === "match-read") {
+      const p = players[0];
+      const target = guild.voiceStates.cache.get(p.discordUserId);
+      const sourceId = direction === "back" ? sideChannel(p)! : picking.id;
+      const destinationId = direction === "back" ? picking.id : sideChannel(p)!;
+      const destination = discord.channelMap.get(destinationId);
+      const organiser = discord.memberMap.get("organiser");
+      const originalFetch = guild.members.fetch;
+      const member = target.member;
+      const originalPermissions = destination.permissionsFor;
+      for (const outcome of [
+        "already",
+        "departure",
+        "unknown",
+        "missing",
+        "revoked",
+        "denied",
+        ...(direction === "back" ? ["unrelated"] : []),
+      ]) {
+        target.channelId = sourceId;
+        target.member = undefined;
+        guild.members.fetch = async (query: any) => {
+          if (query.user !== p.discordUserId) return originalFetch(query);
+          if (outcome === "already") target.channelId = destinationId;
+          if (outcome === "unrelated") target.channelId = "unrelated";
+          if (outcome === "departure") throw { code: 10007 };
+          if (outcome === "unknown")
+            throw new Error("Member lookup unavailable");
+          if (outcome === "missing") discord.channelMap.delete(destinationId);
+          if (outcome === "revoked")
+            organiser.roles.cache.delete(config.roles.organiserRole);
+          if (outcome === "denied")
+            destination.permissionsFor = () => ({ has: () => false });
+          return member;
+        };
+        const before = calls.length;
+        try {
+          const report = await moveGameVoice(
+            guild,
+            game,
+            "organiser",
+            direction
+          );
+          assertEqual(
+            calls.length,
+            before,
+            outcome + " cannot cause a new move"
+          );
+          if (outcome === "already")
+            assert(
+              report.includes("4 already there"),
+              "Already moved is observed"
+            );
+          else if (outcome === "departure" || outcome === "unrelated")
+            assert(
+              report.includes(
+                "1 " +
+                  (direction === "back" ? "not in side VC" : "not connected")
+              ),
+              "Verified departure or unrelated source skipped"
+            );
+          else if (outcome === "revoked")
+            assert(
+              report.includes("Organiser permission could not be verified"),
+              "Revocation interrupts transfer"
+            );
+          else
+            assert(
+              report.includes("1 failed"),
+              "Unknown evidence or denied destination is not departure"
+            );
+          assertEqual(
+            target.channelId,
+            outcome === "already"
+              ? destinationId
+              : outcome === "unrelated"
+                ? "unrelated"
+                : sourceId,
+            "Observed voice state remains authoritative"
+          );
+        } finally {
+          guild.members.fetch = originalFetch;
+          target.member = member;
+          organiser.roles.cache.set(
+            config.roles.organiserRole,
+            discord.roleMap.get(config.roles.organiserRole)
+          );
+          discord.channelMap.set(destinationId, destination);
+          destination.permissionsFor = originalPermissions;
+        }
+      }
+    }
     assertEqual(
       discord.operations.length,
       0,
@@ -346,6 +453,7 @@ test("standalone match handlers preserve authoritative records across announceme
     kind: "PLAYER",
   }));
   let games: EventGame[] = [];
+  let afterGameUpdate: ((data: any) => void) | undefined;
   const restore: (() => void)[] = [];
   // Only the database and Discord transport are replaced; the actual command,
   // service transactions, revision checks, and delivery/room logic execute.
@@ -404,6 +512,7 @@ test("standalone match handlers preserve authoritative records across announceme
       },
     };
     const store = (payload: any, announcement: boolean) => {
+      assertDiscordMessagePayload(payload);
       const id = announcement
         ? "announcement-" + ++announcementPosts
         : "roster-" + ++rosterPosts;
@@ -429,6 +538,7 @@ test("standalone match handlers preserve authoritative records across announceme
           });
         },
         edit: async (next: any) => {
+          assertDiscordMessagePayload(next);
           if (announcement && failRefresh)
             throw new Error("Synthetic refresh failure");
           if (!announcement) rosterEdits++;
@@ -477,6 +587,7 @@ test("standalone match handlers preserve authoritative records across announceme
       },
     });
     await command.execute(i);
+    for (const r of i.replies) assertDiscordMessagePayload(r.payload);
     return i.replies;
   };
   const control = async (
@@ -484,7 +595,8 @@ test("standalone match handlers preserve authoritative records across announceme
     value?: string,
     message?: any,
     channelId = "admin",
-    failEdit = false
+    failEdit = false,
+    afterDefer?: () => void
   ) => {
     const i = createControlInteraction(
       value === undefined ? "button" : "string-select",
@@ -508,12 +620,20 @@ test("standalone match handlers preserve authoritative records across announceme
         i.replies.push({ type: "followUp", payload });
       },
     });
+    if (afterDefer) {
+      const defer = i.deferUpdate.bind(i);
+      i.deferUpdate = async () => {
+        await defer();
+        afterDefer();
+      };
+    }
     if (failEdit)
       i.editReply = async () => {
         throw new Error("Synthetic private delivery diagnostic");
       };
     if (value === undefined) await command.handleButtonPress(i);
     else await command.handleSelectMenu(i);
+    for (const r of i.replies) assertDiscordMessagePayload(r.payload);
     return i.replies;
   };
   const component = (replies: any[], action: string) => {
@@ -663,6 +783,7 @@ test("standalone match handlers preserve authoritative records across announceme
           : current.audit,
       };
       games = games.map((g) => (g.id === current.id ? copy(updated) : g));
+      afterGameUpdate?.(data);
       return copy(updated);
     });
     patch(REST.prototype, "post", async (route: string, options: any) => {
@@ -854,11 +975,140 @@ test("standalone match handlers preserve authoritative records across announceme
       "Frozen evidence unchanged"
     );
     assertEqual(latest().participants.length, 0, "No inferred participation");
+    const blockedPreparation: string[] = [];
+    discord.beforeCreate = async () => {
+      const before = JSON.stringify({ event, games, memberships });
+      const attempts = {
+        cleanup: () => syncEventGameRooms(guild, latest(), actor, true),
+        add: () => addRosterPlayers(guild, latest(), actor, ["Player6"]),
+        guest: () =>
+          assignRosterSide(guild, latest(), actor, signups[5].id, "pool"),
+        team: () =>
+          eventTeamService.update(guild.id, eventId, teams[0].id, {
+            name: "Changed",
+          }),
+      };
+      for (const [name, attempt] of Object.entries(attempts)) {
+        try {
+          await attempt();
+        } catch (error) {
+          if (
+            !(error instanceof EventRequestError) ||
+            !error.message.includes("operation")
+          )
+            throw error;
+          blockedPreparation.push(name);
+        }
+      }
+      assertEqual(
+        JSON.stringify({ event, games, memberships }),
+        before,
+        "Room preparation excludes actual persisted eligibility and cleanup mutations"
+      );
+      discord.beforeCreate = undefined;
+    };
     await run("rooms", {}, { game: 1 });
+    assertEqual(
+      blockedPreparation.sort().join(","),
+      "add,cleanup,guest,team",
+      "Preparation rejects reverse competition"
+    );
     assert(
       gameRooms(latest()).some((r) => !r.channelId),
       "Uncertain room intent retained"
     );
+    // Permission loss after a real resource was created must not submit
+    // additional creates, while the acknowledged channel stays owned.
+    const beforePermissions = discord.bot.permissions;
+    discord.afterCreate = async () => {
+      discord.bot.permissions = new PermissionsBitField(
+        beforePermissions.bitfield
+      ).remove(P.Administrator, P.ManageChannels);
+      discord.afterCreate = undefined;
+    };
+    try {
+      const interrupted = await run("rooms", {}, { game: 1 });
+      assert(
+        JSON.stringify(interrupted).includes("permissions"),
+        "Room preparation reports lost bot permission"
+      );
+      assertEqual(
+        discord.requests.length,
+        2,
+        "No further channel create after bot permission loss"
+      );
+      assertEqual(
+        gameRooms(latest()).length,
+        2,
+        "Only actual created resources retain live ownership"
+      );
+      assert(
+        gameRooms(latest()).every(
+          (r) => r.channelId && discord.channelMap.has(r.channelId)
+        ),
+        "Acknowledged resources remain owned"
+      );
+    } finally {
+      discord.bot.permissions = beforePermissions;
+      discord.afterCreate = undefined;
+    }
+    // Model an authoritative account conflict becoming visible after the
+    // next room creation intent commits, not a stale slash control.
+    const guest = signups[5];
+    const previousIdentity = identities[5].primaryMinecraftAccount;
+    const beforeGuestRooms = JSON.stringify(gameRooms(latest()));
+    const beforeGuestRevision = event.revision;
+    afterGameUpdate = (data) => {
+      const room = data.audit?.push?.next;
+      if (
+        room?.memberIds?.includes(guest.discordUserId) &&
+        room.channelId === null &&
+        !room.removed
+      ) {
+        identities[5].primaryMinecraftAccount = "f".repeat(32);
+        afterGameUpdate = undefined;
+      }
+    };
+    try {
+      const interrupted = await run("rooms", {}, { game: 1 });
+      assert(
+        JSON.stringify(interrupted).includes("guest is no longer eligible"),
+        "Changed guest identity is rejected during preparation"
+      );
+      assertEqual(
+        discord.requests.length,
+        2,
+        "No stale guest access grant was attempted"
+      );
+      assertEqual(
+        JSON.stringify(gameRooms(latest())),
+        beforeGuestRooms,
+        "Only previous ownership retained; unused intent retired"
+      );
+      assert(
+        event.revision > beforeGuestRevision,
+        "Actual persisted intent transition advanced event revision"
+      );
+      assertEqual(
+        signups[5].minecraftUUID,
+        previousIdentity,
+        "Original signup identity remains intact"
+      );
+      assertEqual(
+        memberships[5].teamId,
+        teams[2].id,
+        "Guest source team remains intact"
+      );
+      assert(
+        effectiveRoster(latest()).some(
+          (p) => p.signupId === guest.id && p.minecraftUUID === previousIdentity
+        ),
+        "Frozen match roster remains intact"
+      );
+    } finally {
+      identities[5].primaryMinecraftAccount = previousIdentity;
+      afterGameUpdate = undefined;
+    }
     await run("rooms", {}, { game: 1 });
     const rooms = gameRooms(latest());
     assertEqual(rooms.length, 4, "Four exact temporary resources");
@@ -891,6 +1141,58 @@ test("standalone match handlers preserve authoritative records across announceme
       "Repeated room sync does not duplicate messages"
     );
     assertEqual(rosterEdits, 0, "Unchanged messages are not edited");
+    // A valid private review does not carry continuing authorisation.
+    for (const action of ["rooms", "move", "clear"]) {
+      const review = await control(
+        component(await run("manage", {}, { game: 1 }), "select"),
+        action
+      );
+      const confirmation = component(review, "confirm");
+      const before = JSON.stringify({ event, games, memberships });
+      const operations = discord.operations.length;
+      const requests = discord.requests.length;
+      const member = discord.memberMap.get(actor);
+      try {
+        const rejected = await control(
+          confirmation,
+          undefined,
+          undefined,
+          "admin",
+          false,
+          () => {
+            member.roles.cache.delete(config.roles.organiserRole);
+          }
+        );
+        assert(
+          rejected.some(
+            (r: any) =>
+              r.payload.flags === MessageFlags.Ephemeral &&
+              r.payload.content?.includes("no longer have permission")
+          ),
+          action + " requires fresh organiser authority after acknowledgement"
+        );
+        assertEqual(
+          JSON.stringify({ event, games, memberships }),
+          before,
+          "Permission loss preserves saved ownership and roster"
+        );
+        assertEqual(
+          discord.operations.length,
+          operations,
+          "No external resource mutation"
+        );
+        assertEqual(
+          discord.requests.length,
+          requests,
+          "No unsafe creation request"
+        );
+      } finally {
+        member.roles.cache.set(
+          config.roles.organiserRole,
+          discord.roleMap.get(config.roles.organiserRole)
+        );
+      }
+    }
     const staleRoster = await run("manage", {}, { game: 1 });
     const addSelection = await control(component(staleRoster, "select"), "add");
     const addReview = await control(
@@ -942,13 +1244,101 @@ test("standalone match handlers preserve authoritative records across announceme
     );
     failRefresh = false;
     await run("recover", {}, { game: 1 });
+    // Saved grants must remain identical before adopting an existing room.
+    const savedOverwrites = blueChannel.permissionOverwrites.cache;
+    const unsafeOverwrites = new Collection(savedOverwrites);
+    unsafeOverwrites.delete(signups[5].discordUserId);
+    blueChannel.permissionOverwrites.cache = unsafeOverwrites;
+    const beforeUnsafePreparation = JSON.stringify(latest());
+    const beforeUnsafeOperations = discord.operations.length;
+    try {
+      const refused = await run("rooms", {}, { game: 1 });
+      assert(
+        JSON.stringify(refused).includes("permissions have changed"),
+        "Changed side grants reject adoption"
+      );
+      assertEqual(
+        JSON.stringify(latest()),
+        beforeUnsafePreparation,
+        "Unsafe access cannot rewrite saved room ownership"
+      );
+      assertEqual(
+        discord.operations.length,
+        beforeUnsafeOperations,
+        "Unsafe grants are not silently edited"
+      );
+    } finally {
+      blueChannel.permissionOverwrites.cache = savedOverwrites;
+    }
     let loseMove = true;
+    let rejectMove = true;
+    const competing: string[] = [];
+    let failedPlayer: string | undefined;
     for (const p of effectiveRoster(latest())) {
       const state: any = {
         channelId: picking.id,
         member: {
           voice: {
             setChannel: async (target: any) => {
+              if (loseMove) {
+                const before = JSON.stringify({ event, games, memberships });
+                const resourceOperations = discord.operations.length;
+                const attempts = {
+                  eventMove: async () =>
+                    moveEventVoice(
+                      guild,
+                      await eventService.get(guild.id, eventId),
+                      "start",
+                      actor
+                    ),
+                  rooms: () => syncEventGameRooms(guild, latest(), actor, true),
+                  add: () =>
+                    addRosterPlayers(guild, latest(), actor, ["Player6"]),
+                  guest: () =>
+                    assignRosterSide(
+                      guild,
+                      latest(),
+                      actor,
+                      signups[5].id,
+                      "pool"
+                    ),
+                  team: () =>
+                    eventTeamService.update(guild.id, eventId, teams[0].id, {
+                      name: "Changed",
+                    }),
+                  result: () =>
+                    eventGameService.result(guild.id, eventId, 1, actor, {
+                      outcome: "CANCELLED",
+                    }),
+                  finish: () => eventService.finish(guild.id, eventId),
+                };
+                for (const [name, attempt] of Object.entries(attempts)) {
+                  try {
+                    await attempt();
+                  } catch (error) {
+                    if (
+                      error instanceof EventRequestError &&
+                      error.message.includes("operation")
+                    )
+                      competing.push(name);
+                    else throw error;
+                  }
+                }
+                assertEqual(
+                  JSON.stringify({ event, games, memberships }),
+                  before,
+                  "Competition leaves actual saved match/event evidence unchanged"
+                );
+                assertEqual(
+                  discord.operations.length,
+                  resourceOperations,
+                  "Competition cannot mutate Discord resources"
+                );
+              } else if (rejectMove) {
+                rejectMove = false;
+                failedPlayer = p.discordUserId;
+                throw { code: 50013 };
+              }
               discord.channelMap
                 .get(state.channelId)
                 ?.members.delete(p.discordUserId);
@@ -967,19 +1357,69 @@ test("standalone match handlers preserve authoritative records across announceme
     }
     const sides = await run("move", { direction: "sides" }, { game: 1 });
     assert(
-      JSON.stringify(sides).includes("5 moved") &&
-        JSON.stringify(sides).includes("1 unconfirmed"),
-      "Actual voice service distinguishes lost acknowledgement"
+      JSON.stringify(sides).includes("4 moved") &&
+        JSON.stringify(sides).includes("2 unconfirmed"),
+      "Failed and lost-acknowledgement moves require observation"
+    );
+    assertEqual(
+      competing.sort().join(","),
+      "add,eventMove,finish,guest,result,rooms,team",
+      "Persisted match movement excludes competing event and match APIs"
+    );
+    assert(
+      !!failedPlayer &&
+        guild.voiceStates.cache.get(failedPlayer).channelId === picking.id,
+      "Rejected move has not changed observed voice state"
     );
     const retriedMove = await run("move", { direction: "sides" }, { game: 1 });
     assert(
-      JSON.stringify(retriedMove).includes("6 already there"),
-      "Retry observes completed movement rather than replaying"
+      JSON.stringify(retriedMove).includes("5 already there") &&
+        JSON.stringify(retriedMove).includes("1 moved"),
+      "Retry moves only the player whose request did not take effect"
     );
+    const firstReturning = guild.voiceStates.cache.get(
+      effectiveRoster(latest())[0].discordUserId
+    );
+    const originalMove = firstReturning.member.voice.setChannel;
+    const pickingPermissions = picking.permissionsFor;
+    let lostBotPermission = false;
+    const savedRooms = JSON.stringify(gameRooms(latest()));
+    firstReturning.member.voice.setChannel = async (destination: any) => {
+      await originalMove(destination);
+      lostBotPermission = true;
+    };
+    picking.permissionsFor = (member: any) =>
+      member.id === discord.bot.id && lostBotPermission
+        ? { has: (bits: bigint) => (bits & P.MoveMembers) === 0n }
+        : pickingPermissions(member);
+    try {
+      const back = await run("move", { direction: "back" }, { game: 1 });
+      assert(
+        JSON.stringify(back).includes("1 moved") &&
+          JSON.stringify(back).includes("Bot voice permissions"),
+        "Lost bot permission stops the remaining moves"
+      );
+      assertEqual(
+        [...guild.voiceStates.cache.values()].filter(
+          (s: any) => s.channelId === picking.id
+        ).length,
+        1,
+        "Only the committed return changed observed state"
+      );
+      assertEqual(
+        JSON.stringify(gameRooms(latest())),
+        savedRooms,
+        "Bot permission loss preserves ownership"
+      );
+    } finally {
+      firstReturning.member.voice.setChannel = originalMove;
+      picking.permissionsFor = pickingPermissions;
+    }
     const back = await run("move", { direction: "back" }, { game: 1 });
     assert(
-      JSON.stringify(back).includes("6 moved"),
-      "Return to picking succeeds"
+      JSON.stringify(back).includes("5 moved") &&
+        JSON.stringify(back).includes("1 already there"),
+      "Restored permission returns only remaining players"
     );
     await run("move", { direction: "sides" }, { game: 1 });
     const management = await run("manage", {}, { game: 1 });
@@ -1135,6 +1575,61 @@ test("standalone match handlers preserve authoritative records across announceme
       "Incorrectly located room not deleted"
     );
     blueChannel.parentId = blue.categoryId;
+    const originalFetch = guild.channels.fetch;
+    const originalType = blueChannel.type;
+    const originalGuild = blueChannel.guild;
+    const unrelated = discord.addChannel(
+      "unrelated-room",
+      ChannelType.GuildVoice,
+      blue.categoryId
+    );
+    for (const failure of [
+      "unknown",
+      "empty-lookup",
+      "cross-guild",
+      "wrong-type",
+      "misbound",
+    ]) {
+      const originalCheckpoint = gameRooms(latest()).find(
+        (r) => r.channelId === blue.channelId
+      );
+      try {
+        if (failure === "unknown")
+          guild.channels.fetch = async (id: string, ...args: any[]) => {
+            if (id === blue.channelId) throw { code: 50013 };
+            return originalFetch(id, ...args);
+          };
+        if (failure === "empty-lookup")
+          guild.channels.fetch = async (id: string, ...args: any[]) =>
+            id === blue.channelId ? null : originalFetch(id, ...args);
+        if (failure === "cross-guild")
+          blueChannel.guild = { id: "foreign-guild" };
+        if (failure === "wrong-type") blueChannel.type = ChannelType.GuildText;
+        if (failure === "misbound")
+          guild.channels.fetch = async (id: string, ...args: any[]) =>
+            id === blue.channelId ? unrelated : originalFetch(id, ...args);
+        await run("rooms", {}, { game: 1 });
+        assert(
+          discord.channelMap.has(blue.channelId),
+          failure + " must not delete the saved room"
+        );
+        assert(
+          discord.channelMap.has(unrelated.id),
+          failure + " must not delete unrelated resource"
+        );
+        assertEqual(
+          JSON.stringify(
+            gameRooms(latest()).find((r) => r.channelId === blue.channelId)
+          ),
+          JSON.stringify(originalCheckpoint),
+          failure + " retains exact ownership checkpoint"
+        );
+      } finally {
+        guild.channels.fetch = originalFetch;
+        blueChannel.type = originalType;
+        blueChannel.guild = originalGuild;
+      }
+    }
     discord.failDelete.add(blue.channelId);
     await run("rooms", {}, { game: 1 });
     assert(
@@ -1142,12 +1637,71 @@ test("standalone match handlers preserve authoritative records across announceme
       "Interrupted cleanup retains ownership"
     );
     discord.failDelete.clear();
-    await run("rooms", {}, { game: 1 });
-    assertEqual(
-      gameRooms(latest()).length,
-      0,
-      "Cleanup retry removes temporary rooms"
-    );
+    // The delete succeeded at Discord but its response was lost. The next
+    // lookup must explicitly prove absence before retiring the checkpoint.
+    const originalDelete = blueChannel.delete;
+    const pendingCleanup: string[] = [];
+    blueChannel.delete = async () => {
+      const before = JSON.stringify({ event, games, memberships });
+      for (const [name, attempt] of Object.entries({
+        prepare: () => syncEventGameRooms(guild, latest(), actor),
+        move: () => moveGameVoice(guild, latest(), actor, "back"),
+      })) {
+        try {
+          await attempt();
+        } catch (error) {
+          if (
+            !(error instanceof EventRequestError) ||
+            !error.message.includes("operation")
+          )
+            throw error;
+          pendingCleanup.push(name);
+        }
+      }
+      assertEqual(
+        JSON.stringify({ event, games, memberships }),
+        before,
+        "Cleanup retains persisted ownership while outstanding"
+      );
+      await originalDelete();
+      throw new Error("Lost delete acknowledgement");
+    };
+    try {
+      await run("rooms", {}, { game: 1 });
+      assertEqual(
+        pendingCleanup.sort().join(","),
+        "move,prepare",
+        "Cleanup excludes preparation and movement"
+      );
+      assert(
+        !discord.channelMap.has(blue.channelId),
+        "Discord deletion actually committed"
+      );
+      assert(
+        gameRooms(latest()).some((r) => r.channelId === blue.channelId),
+        "Unknown deletion retains checkpoint"
+      );
+      guild.channels.fetch = async (id: string, ...args: any[]) => {
+        if (id === blue.channelId) throw { code: 10003 };
+        return originalFetch(id, ...args);
+      };
+      await run("rooms", {}, { game: 1 });
+      assertEqual(
+        gameRooms(latest()).length,
+        0,
+        "Verified absence retires ownership; cleanup retry removes remaining rooms"
+      );
+      assertEqual(
+        discord.operations.filter(
+          (op: string) => op === "delete:" + blue.channelId
+        ).length,
+        2,
+        "No repeated deletion after verified absence"
+      );
+    } finally {
+      blueChannel.delete = originalDelete;
+      guild.channels.fetch = originalFetch;
+    }
     for (const team of teams)
       assert(
         discord.channelMap.has(team.discordTextChannelId) &&

@@ -1,4 +1,4 @@
-# Real MongoDB integration tests
+# Live integration tests
 
 The normal test runner remains offline. Live MongoDB integration tests are
 explicit opt-in and are not included in the fast or default validation pipeline.
@@ -34,6 +34,38 @@ either URL at production. The launcher cannot independently determine whether
 a remote cluster is production. Do not paste credentials into commands or
 test output.
 
+## Live Discord integration
+
+Run `npm run tests:discord` from the existing configured development checkout.
+This is separate from the offline suite and requires no new credentials or
+manual Discord setup. The launcher reuses the isolated MongoDB namespace
+below, and the Discord worker verifies the enabled development guild, its
+configured channel/role anchors, non-discoverable status, and authenticated
+bot/application identity before mutation. It never starts the bot application.
+
+The sequential cases exercise real announcement publication and recovery,
+reactions, event team and side-room provisioning, permissions, feed edits,
+message deletion, components, pagination, reports, CSV/image attachments and
+persisted delivery IDs. Synthetic fixtures and controlled typed inputs are used
+for human-only interactions; no human clicks, interaction tokens, user accounts,
+DMs or voice moves are automated. The guest overwrite case uses the guild owner
+(who already bypasses channel permissions) without changing member roles.
+
+A unique temporary category, channels and roles are tracked by exact IDs. A
+host-local exclusive lock prevents overlapping Discord runs. Ambiguous creation
+is reconciled using the exact audit-log reason and bot executor, never by name.
+The worker has a 240-second deadline and a 30-second termination grace period;
+cleanup verifies resource absence and the parent independently verifies the
+MongoDB namespace drop. Any assertion, interruption or unverified cleanup fails
+the command. Credentials and raw API diagnostics are not printed.
+
+After forced termination, host failure or network loss, cleanup cannot be
+assumed. Inspect the reported resource IDs and exact creation audit reasons in
+the verified development guild, and the reported isolated database namespace.
+Do not delete by prefix. A retained lock must only be removed after confirming
+no run is active and resolving outstanding resources; the lock is named
+`teams-discord-<guildId>-<botId>.lock` in the OS temporary directory.
+
 ## Isolation and failure handling
 
 - The launcher generates a new `teams_it_<24 random hex characters>` database
@@ -45,8 +77,8 @@ test output.
 - Schema setup applies the real Prisma schema with `prisma db push
 --skip-generate`; it does not force reset or accept data loss.
 - The isolated URL is installed before application imports; an exact-target
-  guard rejects an incorrect worker URL. The backup URL and bot token are
-  disabled. The worker blocks external HTTP(S), fetch and Node socket
+  guard rejects an incorrect worker URL. The backup URL is disabled. For the
+  Mongo-only worker, the bot token is disabled and external HTTP(S), fetch and Node socket
   connections, with deterministic Mojang responses and mocked Discord
   interactions at the external boundary. Prisma uses its native Mongo engine.
   The bot, its login and its maintenance loop are never started.

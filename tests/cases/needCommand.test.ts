@@ -100,8 +100,17 @@ async function scenario(run: (h: any) => Promise<void>) {
       },
     } as any;
   }
-  async function click(id: string, post = posts[0], action = "join") {
+  async function click(
+    id: string,
+    post = posts[0],
+    action = "join",
+    failResponse = false
+  ) {
     const i = interaction(id);
+    if (failResponse)
+      i.editReply = async () => {
+        throw new Error("Synthetic response failure");
+      };
     i.message = post.message;
     i.customId =
       post.payload.components[0].components[
@@ -157,6 +166,19 @@ test("/need shares one vacancy across both posts and accepts exactly one registe
       "mentions captain"
     );
     assertEqual(h.plans.length, 1, "updates captain plan once");
+  }));
+
+test("/need reconciles the captain plan after a committed join with failed acknowledgement", () =>
+  scenario(async (h) => {
+    await h.command.execute(h.interaction());
+    await h.click("one", h.posts[0], "join", true);
+    assertEqual(h.game.teams.RED.length, 2, "membership committed once");
+    assertEqual(h.plans.length, 1, "plan reconciliation still runs");
+    assertEqual(h.plans[0].newJoiners[0].id, "one", "correct late joiner");
+    assertEqual(h.posts[2].key, "redTeamChat", "correct team notified");
+    await h.click("two", h.posts[1]);
+    assertEqual(h.game.teams.RED.length, 2, "replay cannot recruit");
+    assertEqual(h.plans.length, 1, "replay cannot duplicate reconciliation");
   }));
 
 test("/need cancellation and lifecycle expiry reject stale claims without changing the roster", () =>

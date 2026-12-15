@@ -3,6 +3,7 @@ import {
   GatewayIntentBits,
   PermissionFlagsBits as P,
   type Guild,
+  type GuildBasedChannel,
 } from "discord.js";
 import type { StandaloneEvent } from "@prisma/client";
 import { ConfigManager } from "../ConfigManager";
@@ -10,7 +11,8 @@ import { eventService } from "./EventService";
 import { eventTeamService } from "./EventTeamService";
 import { EventRequestError } from "./EventRequestError";
 import { escapeText } from "../util/Utils";
-import { discordErrorCode } from "../util/DiscordFailures";
+import { discordErrorCode, fetchGuildMember } from "../util/DiscordFailures";
+import { PermissionsUtil } from "../util/PermissionsUtil";
 import { reservedResource } from "./EventTeamDiscordResources";
 import { eventGameService } from "./EventGameService";
 import { gameRooms, roomAuditAction } from "./EventGameRoomState";
@@ -105,7 +107,8 @@ async function sideVoiceSources(
 export async function moveEventVoice(
   guild: Guild,
   event: StandaloneEvent,
-  direction: "start" | "end"
+  direction: "start" | "end",
+  actor: string
 ) {
   if (event.guildId !== guild.id || !["OPEN", "CLOSED"].includes(event.state))
     throw new EventRequestError(
@@ -174,6 +177,11 @@ export async function moveEventVoice(
               }[]
             >(),
           };
+    const organiser = await fetchGuildMember(guild, actor);
+    if (!organiser || !PermissionsUtil.hasRole(organiser, "organiserRole"))
+      throw new EventRequestError(
+        "You no longer have permission to move event players."
+      );
     const seen = new Set<string>();
     const results: string[] = [];
     let moved = 0,
@@ -183,6 +191,8 @@ export async function moveEventVoice(
       unconfirmed = 0,
       unavailableTeams = 0;
     let interrupted = false;
+    let permissionLost = false;
+    let botPermissionLost = false;
     for (const team of teams) {
       const name = escapeText(team.name);
       const id = team.discordVoiceChannelId;
@@ -243,7 +253,37 @@ export async function moveEventVoice(
         }
         try {
           const member =
-            source.member ?? (await guild.members.fetch(row.discordUserId));
+            source.member ?? (await fetchGuildMember(guild, row.discordUserId));
+          if (!member) {
+            teamSkipped++;
+            continue;
+          }
+          const expectedParent = to.parentId;
+          const destination: GuildBasedChannel | null = await guild.channels
+            .fetch(to.id, { force: true })
+            .catch(() => null);
+          const currentOrganiser = await fetchGuildMember(guild, actor).catch(
+            () => null
+          );
+          if (
+            !currentOrganiser ||
+            !PermissionsUtil.hasRole(currentOrganiser, "organiserRole")
+          ) {
+            permissionLost = true;
+            interrupted = true;
+            break;
+          }
+          const sourceId = guild.voiceStates.cache.get(
+            row.discordUserId
+          )?.channelId;
+          const [bot, sourceChannel] = await Promise.all([
+            guild.members.fetchMe({ force: true }).catch(() => null),
+            sourceId
+              ? guild.channels
+                  .fetch(sourceId, { force: true })
+                  .catch(() => null)
+              : Promise.resolve(null),
+          ]);
           const latest = await eventService
             .get(guild.id, event.id)
             .catch(() => null);
@@ -269,12 +309,33 @@ export async function moveEventVoice(
             teamSkipped++;
             continue;
           }
-          if (!to.permissionsFor(member)?.has(P.Connect | P.ViewChannel)) {
+          if (
+            !destination ||
+            destination.type !== ChannelType.GuildVoice ||
+            destination.guild.id !== guild.id ||
+            destination.id !== to.id ||
+            destination.parentId !== expectedParent ||
+            !destination.permissionsFor(member)?.has(P.Connect | P.ViewChannel)
+          ) {
             teamFailed++;
             continue;
           }
+          if (
+            !bot ||
+            !sourceChannel ||
+            sourceChannel.id !== current.channelId ||
+            sourceChannel.guild.id !== guild.id ||
+            (sourceChannel.type !== ChannelType.GuildVoice &&
+              sourceChannel.type !== ChannelType.GuildStageVoice) ||
+            !sourceChannel.permissionsFor(bot)?.has(P.MoveMembers) ||
+            !destination.permissionsFor(bot)?.has(P.Connect | P.MoveMembers)
+          ) {
+            botPermissionLost = true;
+            interrupted = true;
+            break;
+          }
           try {
-            await member.voice.setChannel(to);
+            await member.voice.setChannel(destination);
             teamMoved++;
           } catch (error) {
             console.warn(
@@ -305,7 +366,13 @@ export async function moveEventVoice(
       `Event voice move: ${direction === "start" ? "to team VCs" : "back to team picking"}`,
       `${moved} moved · ${already} already there · ${skipped} ${direction === "start" ? "not in voice" : "not in team/side VC"} · ${failed} failed · ${unconfirmed} unconfirmed`,
       unavailableTeams ? `${unavailableTeams} team VC(s) unavailable.` : "",
-      interrupted
+      permissionLost
+        ? "Organiser permission could not be verified. Remaining players were not moved."
+        : "",
+      botPermissionLost
+        ? "Bot voice permissions or source access could not be verified. Remaining players were not moved. Check permissions before retrying."
+        : "",
+      interrupted && !permissionLost && !botPermissionLost
         ? "The event or server changed, or could not be verified. Remaining players were not moved. Review the roster before retrying."
         : "",
       unconfirmed

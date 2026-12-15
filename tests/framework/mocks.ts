@@ -59,6 +59,7 @@ export class FakeVoiceChannel {
   public deleted = false;
   public userLimit = 0;
   public parentId?: string;
+  public guild?: FakeGuild;
   public permissionOverwrites = {
     cache: new Map<string, any>(),
     edit: async (id: string, overwrite: any) => {
@@ -130,6 +131,7 @@ export class FakeGuild {
         options.name
       );
       channel.parentId = options.parent;
+      channel.guild = this;
       channel.userLimit = options.userLimit ?? 0;
       for (const overwrite of options.permissionOverwrites ?? []) {
         channel.permissionOverwrites.cache.set(overwrite.id, overwrite);
@@ -143,6 +145,7 @@ export class FakeGuild {
     return member;
   }
   addChannel(channel: FakeVoiceChannel) {
+    channel.guild = this;
     this._channels.set(channel.id, channel);
     return channel;
   }

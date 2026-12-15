@@ -1,4 +1,5 @@
 import { EventRequestError } from "./EventRequestError";
+import { withEventVoiceMutation } from "./EventVoiceMoveClaim";
 import {
   projectActiveSignupIdentities,
   type CurrentSignupIdentity,
@@ -240,74 +241,79 @@ export class EventTeamBulkService {
     expected?: BulkTeamPlan,
     expectedRevision?: number
   ) {
-    return eventTransaction(this.db, async (tx) => {
-      const event = await lockEvent(tx, input.guildId, input.eventId);
-      if (expectedRevision !== undefined && event.revision !== expectedRevision)
-        throw new EventRequestError(
-          "The event changed. Review the bulk assignment again."
-        );
-      const plan = await this.plan(tx, event, input);
-      if (
-        expected &&
-        (plan.errors.length ||
-          expected.errors.length ||
-          JSON.stringify(plan) !== JSON.stringify(expected))
-      )
-        throw new EventRequestError(
-          "Bulk assignment preview is stale or invalid. Run the command again."
-        );
-      if (plan.errors.length) {
-        const details = plan.errors.join("\n");
-        throw new EventRequestError(
-          "No players assigned. Correct the following errors:\n" +
-            (details.length > 1700
-              ? details.slice(0, 1700) +
-                "… (more errors; check the remaining players)"
-              : details)
-        );
-      }
-      const changed = plan.entries.filter((e) => e.action !== "skip");
-      const added = changed.filter((e) => e.action === "assign");
-      const moved = changed.filter((e) => e.action === "transfer");
-      if (added.length) {
-        const result = await tx.eventTeamMembership.createMany({
-          data: added.map((e) => ({
-            eventId: event.id,
-            teamId: input.teamId,
-            signupId: e.signupId,
-            kind: "PLAYER",
-          })),
-        });
-        if (result.count !== added.length)
+    return withEventVoiceMutation(input.guildId, input.eventId, () =>
+      eventTransaction(this.db, async (tx) => {
+        const event = await lockEvent(tx, input.guildId, input.eventId);
+        if (
+          expectedRevision !== undefined &&
+          event.revision !== expectedRevision
+        )
           throw new EventRequestError(
-            "Team membership changed; run the command again."
+            "The event changed. Review the bulk assignment again."
           );
-      }
-      if (moved.length) {
-        const result = await tx.eventTeamMembership.updateMany({
-          where: {
-            eventId: event.id,
-            id: { in: moved.map((e) => e.previous!.id) },
-            kind: "PLAYER",
-          },
-          data: { teamId: input.teamId },
-        });
-        if (result.count !== moved.length)
+        const plan = await this.plan(tx, event, input);
+        if (
+          expected &&
+          (plan.errors.length ||
+            expected.errors.length ||
+            JSON.stringify(plan) !== JSON.stringify(expected))
+        )
           throw new EventRequestError(
-            "Team membership changed; run the command again."
+            "Bulk assignment preview is stale or invalid. Run the command again."
           );
-      }
-      await queueTeamRoleSync(
-        tx,
-        event.id,
-        changed.map((e) => e.signupId)
-      );
-      return {
-        assigned: added.length,
-        transferred: moved.length,
-        skipped: plan.entries.length - changed.length,
-      };
-    });
+        if (plan.errors.length) {
+          const details = plan.errors.join("\n");
+          throw new EventRequestError(
+            "No players assigned. Correct the following errors:\n" +
+              (details.length > 1700
+                ? details.slice(0, 1700) +
+                  "… (more errors; check the remaining players)"
+                : details)
+          );
+        }
+        const changed = plan.entries.filter((e) => e.action !== "skip");
+        const added = changed.filter((e) => e.action === "assign");
+        const moved = changed.filter((e) => e.action === "transfer");
+        if (added.length) {
+          const result = await tx.eventTeamMembership.createMany({
+            data: added.map((e) => ({
+              eventId: event.id,
+              teamId: input.teamId,
+              signupId: e.signupId,
+              kind: "PLAYER",
+            })),
+          });
+          if (result.count !== added.length)
+            throw new EventRequestError(
+              "Team membership changed; run the command again."
+            );
+        }
+        if (moved.length) {
+          const result = await tx.eventTeamMembership.updateMany({
+            where: {
+              eventId: event.id,
+              id: { in: moved.map((e) => e.previous!.id) },
+              kind: "PLAYER",
+            },
+            data: { teamId: input.teamId },
+          });
+          if (result.count !== moved.length)
+            throw new EventRequestError(
+              "Team membership changed; run the command again."
+            );
+        }
+        await queueTeamRoleSync(
+          tx,
+          event.id,
+          changed.map((e) => e.signupId)
+        );
+        return {
+          assigned: added.length,
+          transferred: moved.length,
+          skipped: plan.entries.length - changed.length,
+        };
+      })
+    );
   }
 }
 

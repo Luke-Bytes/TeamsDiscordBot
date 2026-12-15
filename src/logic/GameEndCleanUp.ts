@@ -14,7 +14,10 @@ import { SeasonService } from "../database/SeasonService";
 import { postGameEasterEggs } from "./EasterEggs";
 import { normalPickingCleanupChannels } from "./EventPickingOwnership";
 
-export async function cleanUpAfterGame(guild: Guild) {
+export async function cleanUpAfterGame(
+  guild: Guild,
+  onComplete?: () => Promise<unknown>
+) {
   const game = CurrentGameManager.getCurrentGame();
   const token = game.getLifecycleToken();
   const matchId = game.gameId ?? token;
@@ -195,6 +198,10 @@ export async function cleanUpAfterGame(guild: Guild) {
     }
   }
   await CurrentGameManager.resetCurrentGame();
+  // Completion delivery is not part of the already-confirmed checkpoint.
+  // Attempt it before the existing restart, without reopening a saved match.
+  if (onComplete)
+    await bestEffortPresentation("shutdown.completion", onComplete);
   console.info(
     `event=match.cleanup game=${matchId} outcome=succeeded duration_ms=${Date.now() - cleanupStartedAt}`
   );

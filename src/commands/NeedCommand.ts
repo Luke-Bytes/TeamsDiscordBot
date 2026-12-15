@@ -286,7 +286,16 @@ export default class NeedCommand implements Command {
         r,
         `${r.team} request filled by ${escapeText(p.ignUsed ?? i.user.username)}.`
       );
-      await i.editReply(`You joined ${r.team}.`);
+      // Membership is already committed. An expired response must not skip
+      // the team notification or the captain\u2019s roster/plan reconciliation.
+      try {
+        await i.editReply(`You joined ${r.team}.`);
+      } catch (error) {
+        console.warn(
+          "Need response failed after assignment",
+          discordErrorCode(error) ?? "other"
+        );
+      }
       const captain = g.getCaptainOfTeam(r.team);
       try {
         await (

@@ -13,6 +13,28 @@ import { fetchGuildMember } from "../../util/DiscordFailures";
 import { DiscordUtil } from "../../util/DiscordUtil";
 import type { ScenarioPrivatePrompt } from "./ScenarioTypes";
 
+/** Recovery never repeats a private editor, answer or unexpected diagnostic. */
+export async function recoverPrivateScenarioInteraction(
+  interaction: Pick<
+    ChatInputCommandInteraction,
+    "replied" | "deferred" | "reply" | "followUp"
+  >,
+  content: string
+) {
+  const payload = {
+    content,
+    flags: MessageFlags.Ephemeral as const,
+    allowedMentions: { parse: [] as [] },
+  };
+  try {
+    if (interaction.replied || interaction.deferred)
+      await interaction.followUp(payload);
+    else await interaction.reply(payload);
+  } catch {
+    console.warn("Scenario private recovery response could not be delivered.");
+  }
+}
+
 /** A fallback contains no private choices and the button always opens the clicker's own editor. */
 export function openScenarioButton(game: GameInstance) {
   return new ActionRowBuilder<ButtonBuilder>().addComponents(

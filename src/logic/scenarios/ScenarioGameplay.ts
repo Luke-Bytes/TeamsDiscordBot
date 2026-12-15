@@ -122,14 +122,14 @@ export function publishTeamProposal(
           token,
           revision
         );
-      } catch (error) {
+      } catch {
         if (
           token !== game.getLifecycleToken() ||
           revision !== game.scenarios.controlRevision
         )
           return;
         game.scenarios.needsReview(
-          `Failed to publish team preview: ${error instanceof Error ? error.message : "unknown error"}`
+          "Failed to publish team preview. Inspect the team-picking channel before retrying."
         );
         await DiscordUtil.sendMessage(
           "gameFeed",

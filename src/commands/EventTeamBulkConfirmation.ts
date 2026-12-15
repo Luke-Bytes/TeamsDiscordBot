@@ -14,6 +14,10 @@ import {
   BulkTeamPlan,
 } from "../logic/EventTeamBulkService";
 import { syncEventTeams } from "../logic/EventTeamDiscordSync";
+import {
+  EventRequestError,
+  eventRequestMessage,
+} from "../logic/EventRequestError";
 import { fetchGuildMember } from "../util/DiscordFailures";
 import { PermissionsUtil } from "../util/PermissionsUtil";
 import { eventDisplay, eventPages } from "./EventPresentation";
@@ -23,6 +27,8 @@ export const EVENT_BULK_CONTROL = "event_bulk:";
 const TTL = 5 * 60_000;
 interface Pending {
   userId: string;
+  channelId: string;
+  expectedRevision: number;
   input: BulkTeamInput;
   plan: BulkTeamPlan;
   expiresAt: number;
@@ -86,6 +92,8 @@ export async function showEventBulkPreview(
   if (valid)
     pending.set(token, {
       userId: i.user.id,
+      channelId: i.channelId,
+      expectedRevision: event.revision,
       input,
       plan,
       expiresAt: Date.now() + TTL,
@@ -118,6 +126,7 @@ export async function handleEventBulkButton(i: ButtonInteraction) {
     !request ||
     request.expiresAt <= Date.now() ||
     request.input.guildId !== i.guildId ||
+    request.channelId !== i.channelId ||
     request.userId !== i.user.id
   ) {
     await i.reply({
@@ -140,14 +149,17 @@ export async function handleEventBulkButton(i: ButtonInteraction) {
   try {
     const member = i.guild && (await fetchGuildMember(i.guild, i.user.id));
     if (!member || !PermissionsUtil.hasRole(member, "organiserRole"))
-      throw new Error("You no longer have permission to manage event teams.");
-    result = await eventTeamBulkService.confirm(request.input, request.plan);
+      throw new EventRequestError(
+        "You no longer have permission to manage event teams."
+      );
+    result = await eventTeamBulkService.confirm(
+      request.input,
+      request.plan,
+      request.expectedRevision
+    );
   } catch (error) {
     await i.editReply({
-      content:
-        error instanceof Error
-          ? error.message
-          : "Bulk assignment could not be confirmed. Check the team list before retrying.",
+      content: `${eventRequestMessage(error)} Check the team list before retrying.`,
       components: [],
       allowedMentions: { parse: [] },
     });
@@ -168,15 +180,24 @@ export async function handleEventBulkButton(i: ButtonInteraction) {
   const pages = eventPages(
     `Bulk assignment saved. Assigned: ${result.assigned}; transferred: ${result.transferred}; already in team: ${result.skipped}.\n${sync}`
   );
-  await i.editReply({
-    content: pages[0],
-    components: [],
-    allowedMentions: { parse: [] },
-  });
-  for (const content of pages.slice(1))
+  try {
+    await i.editReply({
+      content: pages[0],
+      components: [],
+      allowedMentions: { parse: [] },
+    });
+    for (const content of pages.slice(1))
+      await i.followUp({
+        content,
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+  } catch {
     await i.followUp({
-      content,
+      content:
+        "Bulk assignment saved, but the result could not be displayed. Use /event manage or /event team list to inspect the saved assignments before retrying.",
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });
+  }
 }

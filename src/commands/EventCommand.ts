@@ -436,7 +436,8 @@ export default class EventCommand implements Command {
           await moveEventVoice(
             i.guild,
             await eventService.get(guildId, id),
-            action
+            action,
+            i.user.id
           )
         );
         return;

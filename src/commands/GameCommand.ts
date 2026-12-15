@@ -48,7 +48,10 @@ import {
   handleScenarioGuideButton,
 } from "../logic/scenarios/ScenarioGuide";
 import { clearScenarioInformation } from "../logic/scenarios/ScenarioAnnouncementInformation";
-import { deliverScenarioAction } from "../logic/scenarios/ScenarioPromptDelivery";
+import {
+  deliverScenarioAction,
+  recoverPrivateScenarioInteraction,
+} from "../logic/scenarios/ScenarioPromptDelivery";
 import { Channels } from "../Channels";
 import { mvpVotingRow } from "./MVPCommand";
 import {
@@ -322,22 +325,33 @@ export default class GameCommand implements Command {
           });
           return;
         }
-        const prompt = await game.scenarios.reopenAction(interaction.user.id);
-        if (!prompt) {
-          await interaction.reply({
-            content:
-              "There’s nothing for you to fill in right now. Register first if you haven’t already, and keep an eye on the game feed.",
-            flags: MessageFlags.Ephemeral,
-          });
-          return;
-        }
         try {
+          const prompt = await game.scenarios.reopenAction(interaction.user.id);
+          if (
+            token !== game.getLifecycleToken() ||
+            !game
+              .getPlayers()
+              .some((p) => p.discordSnowflake === interaction.user.id)
+          )
+            throw new Error("Scenario changed");
+          if (!prompt) {
+            await interaction.reply({
+              content:
+                "There’s nothing for you to fill in right now. Register first if you haven’t already, and keep an eye on the game feed.",
+              flags: MessageFlags.Ephemeral,
+            });
+            return;
+          }
           await interaction.reply({ ...prompt, flags: MessageFlags.Ephemeral });
           if (token === game.getLifecycleToken())
             game.scenarios.markPromptDelivered(interaction.user.id);
-        } catch (error) {
-          game.scenarios.markPromptFailed(interaction.user.id);
-          throw error;
+        } catch {
+          if (token === game.getLifecycleToken())
+            game.scenarios.markPromptFailed(interaction.user.id);
+          await recoverPrivateScenarioInteraction(
+            interaction,
+            "The private scenario prompt could not be displayed. Use /game scenario open to try again."
+          );
         }
         return;
       }
@@ -812,14 +826,17 @@ export default class GameCommand implements Command {
     }
     const shutdownToken = gameInstance.getLifecycleToken();
     const shutdownMatchId = gameInstance.gameId ?? shutdownToken;
+    const interactive = interaction.isButton?.() === true;
     gameInstance.isRestarting = true;
     try {
       await reply(
-        gameInstance.noElo ||
-          gameInstance.organiserNoElo ||
-          gameInstance.isRelaxedSeason
-          ? "Game ended! No Elo changes this game."
-          : "Game ended! Calculating Elo and cleaning up channels."
+        interactive
+          ? "Game ended! Finalising the match. If this response disappears, reopen /registered to check the current game before retrying."
+          : gameInstance.noElo ||
+              gameInstance.organiserNoElo ||
+              gameInstance.isRelaxedSeason
+            ? "Game ended! No Elo changes this game."
+            : "Game ended! Calculating Elo and cleaning up channels."
       );
     } catch (error) {
       // No cleanup was submitted; an acknowledgement failure is retryable.
@@ -837,7 +854,24 @@ export default class GameCommand implements Command {
           );
           return;
         }
-        await cleanUpAfterGame(guild);
+        await cleanUpAfterGame(
+          guild,
+          interactive
+            ? async () => {
+                const content =
+                  "Match saved and cleanup complete. Use /registered to check the current game. Do not repeat this finalisation.";
+                try {
+                  await interaction.editReply({ content, components: [] });
+                } catch {
+                  await interaction.followUp({
+                    content,
+                    flags: MessageFlags.Ephemeral,
+                    allowedMentions: { parse: [] },
+                  });
+                }
+              }
+            : undefined
+        );
       };
       if (TeamCommand.instance) {
         await TeamCommand.instance.runRosterOperation(shutdown);

@@ -11,6 +11,134 @@ import {
 } from "../integration/mongoTarget";
 import { createReportVerifier } from "../integration/mongoReport";
 import ConnectionString from "mongodb-connection-string-url";
+import nodeAssert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import {
+  assertDiscordTarget,
+  DiscordRunLedger,
+  withDiscordCleanup,
+  acquireDiscordLock,
+} from "../integration/discordSafety";
+
+const testGuild = "123456789012345670";
+const testBot = "123456789012345671";
+const channelId = "123456789012345672";
+const roleId = "123456789012345673";
+
+test("live Discord target requires enabled exact guild, app identity and matching anchors", () => {
+  const verify = (
+    dev = { enabled: true, guildId: testGuild },
+    bot = { id: testBot, bot: true },
+    application = testBot,
+    guild = { id: testGuild, features: [] as string[] },
+    anchors = [
+      { configured: [channelId], fetched: [channelId] },
+      { configured: [roleId], fetched: [roleId] },
+    ]
+  ) => assertDiscordTarget(dev, testBot, bot, application, guild, anchors);
+  verify();
+  nodeAssert.throws(() => verify({ enabled: false, guildId: testGuild }));
+  nodeAssert.throws(() => verify({ enabled: true, guildId: "" }));
+  nodeAssert.throws(() => verify(undefined, { id: roleId, bot: true }));
+  nodeAssert.throws(() => verify(undefined, { id: testBot, bot: false }));
+  nodeAssert.throws(() => verify(undefined, undefined, roleId));
+  nodeAssert.throws(() =>
+    verify(undefined, undefined, undefined, { id: roleId, features: [] })
+  );
+  nodeAssert.throws(() =>
+    verify(undefined, undefined, undefined, {
+      id: testGuild,
+      features: ["DISCOVERABLE"],
+    })
+  );
+  nodeAssert.throws(() =>
+    verify(undefined, undefined, undefined, undefined, [
+      { configured: [channelId], fetched: [] },
+      { configured: [roleId], fetched: [roleId] },
+    ])
+  );
+});
+
+test("live Discord ledger rejects untracked channels and deletes exact owned resources only", async () => {
+  const ledger = new DiscordRunLedger();
+  nodeAssert.throws(() => ledger.require(channelId));
+  nodeAssert.throws(() =>
+    ledger.record({ id: channelId, kind: "text", parentId: testGuild })
+  );
+  ledger.record({ id: testGuild, kind: "category" });
+  ledger.record({ id: channelId, kind: "text", parentId: testGuild });
+  ledger.record({ id: roleId, kind: "role" });
+  nodeAssert.throws(() => ledger.record({ id: roleId, kind: "role" }));
+  const present = new Set([testGuild, channelId, roleId, testBot]);
+  const removed: string[] = [];
+  nodeAssert.deepEqual(
+    await ledger.cleanup(
+      async (r) => {
+        removed.push(r.id);
+        present.delete(r.id);
+      },
+      async (r) => !present.has(r.id)
+    ),
+    []
+  );
+  nodeAssert.deepEqual(removed, [channelId, roleId, testGuild]);
+  nodeAssert.deepEqual([...present], [testBot]);
+});
+
+test("live Discord cleanup runs after assertion failure and unverified cleanup fails the run", async () => {
+  let cleaned = false;
+  await nodeAssert.rejects(
+    withDiscordCleanup(
+      async () => {
+        throw new Error("synthetic assertion");
+      },
+      async () => {
+        cleaned = true;
+        return [];
+      }
+    ),
+    /synthetic assertion/
+  );
+  nodeAssert.equal(cleaned, true);
+  const ledger = new DiscordRunLedger();
+  ledger.record({ id: roleId, kind: "role" });
+  ledger.uncertain.add("uncertain-create");
+  const failed = await ledger.cleanup(
+    async () => {
+      throw new Error("unavailable");
+    },
+    async () => false
+  );
+  nodeAssert.deepEqual(failed, ["uncertain-create", roleId]);
+  await nodeAssert.rejects(
+    withDiscordCleanup(
+      async () => "passed",
+      async () => failed
+    ),
+    /cleanup unverified/
+  );
+});
+
+test("live Discord lock rejects overlapping runs and permits a verified successor", () => {
+  const guild = String(100000000000000000n + BigInt(process.pid));
+  const release = acquireDiscordLock(guild, testBot, "offline-synthetic");
+  try {
+    nodeAssert.throws(() => acquireDiscordLock(guild, testBot, "overlap"));
+  } finally {
+    release();
+  }
+  acquireDiscordLock(guild, testBot, "successor")();
+});
+
+test("live Discord worker is opt-in and not in default offline registry", () => {
+  const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+  nodeAssert.equal(pkg.scripts.tests, "node tests/run-tests.js");
+  nodeAssert.equal(
+    pkg.scripts["tests:discord"],
+    "node tests/integration/run-mongo.js --discord"
+  );
+  nodeAssert(!readFileSync("tests/run.ts", "utf8").includes("discordWorker"));
+});
 
 test("live Mongo integration partition selection is explicit and fails closed", () => {
   assertEqual(integrationSuite({}), "full", "Default suite stays complete");

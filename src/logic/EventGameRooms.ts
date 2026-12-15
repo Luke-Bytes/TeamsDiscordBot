@@ -150,7 +150,14 @@ async function recoverRoom(
 
 async function fetchRoom(guild: Guild, room: GameRoom) {
   try {
-    return await guild.channels.fetch(room.channelId!, { force: true });
+    const channel = await guild.channels.fetch(room.channelId!, {
+      force: true,
+    });
+    if (!channel)
+      throw new EventRequestError(
+        "A saved game room could not be verified. Its ownership was retained; retry the room operation."
+      );
+    return channel;
   } catch (error) {
     if (discordErrorCode(error) === 10003) return null;
     throw error;
@@ -173,6 +180,41 @@ export async function syncEventGameRooms(
   } finally {
     if (!existingClaim) release();
   }
+}
+
+async function assertGuestEligibility(db: EventDatabase, game: EventGame) {
+  const guests = guestRoster(game);
+  if (!guests.length) return;
+  const rows = await currentRosterEligibility(db, game);
+  if (
+    guests.some(
+      (p) =>
+        !rows.some((row) => row.eligible.some((e) => sameRosterIdentity(p, e)))
+    )
+  )
+    throw new EventRequestError(
+      "A picked guest is no longer eligible. Review the roster before creating rooms."
+    );
+}
+
+async function assertRoomCreationPermissions(guild: Guild, room: GameRoom) {
+  const [bot, category] = await Promise.all([
+    guild.members.fetchMe({ force: true }).catch(() => null),
+    guild.channels.fetch(room.categoryId, { force: true }).catch(() => null),
+  ]);
+  if (
+    !bot ||
+    bot.id !== room.botId ||
+    !category ||
+    category.type !== ChannelType.GuildCategory ||
+    category.id !== room.categoryId ||
+    category.guild.id !== guild.id ||
+    !bot.permissions.has(requiredPermissions) ||
+    !category.permissionsFor(bot)?.has(requiredPermissions)
+  )
+    throw new EventRequestError(
+      "Bot channel permissions could not be verified. Previously created rooms remain saved. Check permissions before retrying."
+    );
 }
 
 async function reconcileGameRooms(
@@ -236,7 +278,8 @@ async function reconcileGameRooms(
     const channel = await fetchRoom(guild, room);
     if (
       channel &&
-      (owned.has(channel.id) ||
+      (channel.id !== room.channelId ||
+        owned.has(channel.id) ||
         reservedResource(channel.id) ||
         channel.guild.id !== guild.id ||
         channel.type !== channelType(room.kind) ||
@@ -293,20 +336,7 @@ async function reconcileGameRooms(
     );
 
   const guests = guestRoster(game);
-  if (guests.length) {
-    const rows = await currentRosterEligibility(db, game);
-    if (
-      guests.some(
-        (p) =>
-          !rows.some((row) =>
-            row.eligible.some((e) => sameRosterIdentity(p, e))
-          )
-      )
-    )
-      throw new EventRequestError(
-        "A picked guest is no longer eligible. Review the roster before creating rooms."
-      );
-  }
+  await assertGuestEligibility(db, game);
   const desired: GameRoom[] = [];
   const existingRooms = gameRooms(game);
   const occupiedNames = new Set(
@@ -410,6 +440,23 @@ async function reconcileGameRooms(
       continue;
     }
     game = await checkpoint(service, guild, game, actor, room, undefined);
+    // Each acknowledged channel creation can take time. Recheck the current
+    // permissions and guest identity before submitting another grant. If this
+    // preflight fails, the intent is known not to have reached Discord.
+    try {
+      await assertRoomCreationPermissions(guild, room);
+      await assertGuestEligibility(db, game);
+    } catch (error) {
+      await checkpoint(
+        service,
+        guild,
+        game,
+        actor,
+        { ...room, removed: true },
+        room
+      );
+      throw error;
+    }
     let channelId: string;
     try {
       channelId = await create({

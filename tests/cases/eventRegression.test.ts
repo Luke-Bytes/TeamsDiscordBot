@@ -27,7 +27,12 @@ import { eventTeamDiscordSync } from "../../src/logic/EventTeamDiscordSync";
 
 test("event and sign command builders serialize within Discord option limits", () => {
   function inspect(
-    options: readonly { name: string; options?: readonly unknown[] }[]
+    options: readonly {
+      name: string;
+      type?: number;
+      required?: boolean;
+      options?: readonly unknown[];
+    }[]
   ) {
     assert(options.length <= 25, "Discord allows at most 25 options per level");
     assertEqual(
@@ -35,8 +40,16 @@ test("event and sign command builders serialize within Discord option limits", (
       options.length,
       "Sibling names must be unique"
     );
+    let optionalSeen = false;
     for (const option of options) {
       assert(option.name.length <= 32, "Discord option name length");
+      if (option.type !== 1 && option.type !== 2) {
+        assert(
+          !option.required || !optionalSeen,
+          `Required ${option.name} must precede optional options`
+        );
+        if (!option.required) optionalSeen = true;
+      }
       if (option.options)
         inspect(option.options as Parameters<typeof inspect>[0]);
     }
@@ -300,7 +313,10 @@ test("private event management browses all events and rejects stale or foreign c
     const manager = await openSelected();
     const reportAction = control(manager.calls.editReply, "action");
     const initialReads = rosterReads;
+    const wrongGuild = interaction("select", reportAction, "responses");
+    wrongGuild.i.guildId = wrongGuild.i.guild.id = "another-guild";
     for (const forbidden of [
+      wrongGuild,
       interaction("select", reportAction, "responses", "intruder"),
       interaction("select", reportAction, "export", "organiser", "other"),
     ]) {
@@ -409,6 +425,134 @@ test("private event management browses all events and rejects stale or foreign c
         !response.files && !JSON.stringify(response).includes("PRIVATE("),
         "Recovery never copies attachment or answers"
       );
+    }
+    function assertPrivateRecovery(calls: Record<string, any>) {
+      const responses = [calls.reply, ...(calls.followUps ?? [])].filter(
+        Boolean
+      );
+      assert(
+        responses.length > 0,
+        "Private recovery or rejection is attempted"
+      );
+      for (const response of responses) {
+        assertEqual(
+          response.flags,
+          MessageFlags.Ephemeral,
+          "All recovery responses are private"
+        );
+        assert(
+          !response.files &&
+            !response.embeds &&
+            !/Private answer|PRIVATE\(|SYNTHETIC_REPORT_DIAGNOSTIC/.test(
+              JSON.stringify(response)
+            ),
+          "Recovery excludes sensitive answers, diagnostics and attachments"
+        );
+      }
+    }
+    for (const [id, value] of [
+      [reportAction, "responses"],
+      [exportAction, "export"],
+    ]) {
+      const replay = interaction("select", id, value);
+      const before = rosterReads;
+      await command.handleSelectMenu(replay.i);
+      assertEqual(
+        rosterReads,
+        before,
+        "Replayed report and export controls cannot retrieve data"
+      );
+      assertPrivateRecovery(replay.calls);
+    }
+    const initialReportFailure = await openSelected();
+    const failedReport = interaction(
+      "select",
+      control(initialReportFailure.calls.editReply, "action"),
+      "responses"
+    );
+    failedReport.i.failEdit = true;
+    await command.handleSelectMenu(failedReport.i);
+    assert(
+      failedReport.calls.deferUpdate &&
+        JSON.stringify(failedReport.calls.editReply).includes(
+          "Private answer 0"
+        ),
+      "Initial private report delivery attempted after private panel acknowledgement"
+    );
+    assertPrivateRecovery(failedReport.calls);
+
+    const freshReport = await openSelected();
+    const firstPage = interaction(
+      "select",
+      control(freshReport.calls.editReply, "action"),
+      "responses"
+    );
+    await command.handleSelectMenu(firstPage.i);
+    const failedNavigation = interaction(
+      "button",
+      control(firstPage.calls.editReply, "next")
+    );
+    failedNavigation.i.failEdit = true;
+    await command.handleButtonPress(failedNavigation.i);
+    assert(
+      failedNavigation.calls.deferUpdate &&
+        failedNavigation.calls.editReply.embeds.length > 0,
+      "Page navigation attempts the private panel edit"
+    );
+    assertPrivateRecovery(failedNavigation.calls);
+
+    for (const kind of [
+      "expired-interaction",
+      "expired-session",
+      "stale-event",
+      "diagnostic",
+    ] as const) {
+      const panel = await openSelected();
+      const request = interaction(
+        "select",
+        control(panel.calls.editReply, "action"),
+        kind === "diagnostic" ? "export" : "responses"
+      );
+      const before = rosterReads;
+      const savedGet = eventService.get;
+      const savedRoster = eventService.roster;
+      const savedNow = Date.now;
+      try {
+        if (kind === "expired-interaction")
+          request.i.deferUpdate = async () => {
+            throw Object.assign(
+              new Error("Synthetic acknowledgement failure"),
+              { code: 10062 }
+            );
+          };
+        if (kind === "expired-session") {
+          const expiredAt = Date.now() + 16 * 60_000;
+          Date.now = () => expiredAt;
+        }
+        if (kind === "stale-event")
+          eventService.get = async () => {
+            throw new EventRequestError("Event not found in this server.");
+          };
+        if (kind === "diagnostic")
+          eventService.roster = async () => {
+            throw new Error("SYNTHETIC_REPORT_DIAGNOSTIC");
+          };
+        await command.handleSelectMenu(request.i);
+        assertEqual(
+          rosterReads,
+          before,
+          kind + " cannot return sensitive rows"
+        );
+        assert(
+          !request.calls.editReply,
+          "No sensitive report edit after " + kind
+        );
+        assertPrivateRecovery(request.calls);
+      } finally {
+        Date.now = savedNow;
+        eventService.get = savedGet;
+        eventService.roster = savedRoster;
+      }
     }
     const revokedManager = await openSelected();
     const revoked = interaction(
@@ -650,6 +794,28 @@ async function verifyClosedEventLifecycle(capacity: number | null) {
     }
     assert(rejected, message);
   }
+  const metadataBefore = JSON.stringify(event);
+  for (const patch of [
+    { title: " " },
+    { description: "x".repeat(4001) },
+    { capacity: -1 },
+    { capacity: 1.5 },
+    { startsAt: new Date(NaN) },
+    { signupDeadline: new Date(NaN) },
+  ]) {
+    let rejected = false;
+    try {
+      await service.update("guild", "event", patch);
+    } catch (error) {
+      rejected = error instanceof EventRequestError;
+    }
+    assert(rejected, "Invalid metadata update rejected");
+    assertEqual(
+      JSON.stringify(event),
+      metadataBefore,
+      "Invalid metadata cannot change persisted event"
+    );
+  }
   assertEqual(
     event.capacity,
     capacity,
@@ -726,6 +892,11 @@ async function verifyClosedEventLifecycle(capacity: number | null) {
   assert(
     rows[2].roleSyncToken !== promotedVersion && !rows[2].promotionPending,
     "finish replaces in-flight role work and leaves notifications disabled"
+  );
+  assertEqual(
+    event.state,
+    "FINISHED",
+    "Finish retry persists terminal lifecycle"
   );
   assertEqual(rows.length, 4, "finishing preserves historical submissions");
   assert(

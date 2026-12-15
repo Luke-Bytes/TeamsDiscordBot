@@ -1,4 +1,5 @@
 import { CurrentGameManager } from "./CurrentGameManager";
+import { randomUUID } from "node:crypto";
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -32,6 +33,7 @@ type PlanSession = {
     | "sending"
     | "idle";
   lastContent?: string;
+  previewId?: string;
   pendingLateMembers: Set<string>;
   latePromptMessage?: Message;
   lateTemplateMessage?: Message;
@@ -143,20 +145,23 @@ export default class CaptainPlanDMManager {
   }
 
   private addButtonsFor(captainId: string, mode: "initial" | "late") {
-    if (mode === "initial") {
-      this.buttonIdSet.add(`plan-confirm:${captainId}`);
-    } else {
-      this.buttonIdSet.add(`plan-confirm-all:${captainId}`);
-      this.buttonIdSet.add(`plan-confirm-new:${captainId}`);
-    }
-    this.buttonIdSet.add(`plan-resend:${captainId}`);
+    this.removeButtonsFor(captainId);
+    const previewId = randomUUID();
+    const session = this.sessions.get(captainId)!;
+    session.previewId = previewId;
+    const actions =
+      mode === "initial"
+        ? ["plan-confirm", "plan-resend"]
+        : ["plan-confirm-all", "plan-confirm-new", "plan-resend"];
+    for (const action of actions)
+      this.buttonIdSet.add(`${action}:${captainId}:${previewId}`);
+    return previewId;
   }
 
   private removeButtonsFor(captainId: string) {
-    this.buttonIdSet.delete(`plan-confirm:${captainId}`);
-    this.buttonIdSet.delete(`plan-confirm-all:${captainId}`);
-    this.buttonIdSet.delete(`plan-confirm-new:${captainId}`);
-    this.buttonIdSet.delete(`plan-resend:${captainId}`);
+    for (const id of this.buttonIdSet) {
+      if (id.split(":")[1] === captainId) this.buttonIdSet.delete(id);
+    }
   }
 
   public async replaceCaptainDuringPlay(
@@ -168,9 +173,7 @@ export default class CaptainPlanDMManager {
     if (previousId === captainId) return;
     if (previousId) {
       this.sessions.delete(previousId);
-      for (const id of [...this.buttonIdSet]) {
-        if (id.endsWith(":" + previousId)) this.buttonIdSet.delete(id);
-      }
+      this.removeButtonsFor(previousId);
     }
     const members = CurrentGameManager.getCurrentGame()
       .getPlayersOfTeam(team)
@@ -204,6 +207,7 @@ export default class CaptainPlanDMManager {
     members,
   }: StartSessionParams): Promise<void> {
     const dedupedMembers = this.mergeMembers([], members);
+    this.removeButtonsFor(captainId);
     this.sessions.set(captainId, {
       captainId,
       team,
@@ -277,44 +281,72 @@ export default class CaptainPlanDMManager {
       return true;
     }
 
+    const previewContent = this.buildPlanDeliveryContent(message.content ?? "");
+    const previewText = `Preview:\n\n${previewContent}\n\nSend to ${session.team} team members?`;
+    if (previewText.length > 2000) {
+      await this.safeSend(message.author, {
+        content:
+          "Please shorten your plan so the complete preview fits in one Discord message, then send it again.",
+      });
+      return true;
+    }
+
     session.lastContent = message.content;
     const isLate = session.stage === "awaitLateMessage";
     session.stage = isLate ? "awaitLateConfirm" : "awaitConfirm";
-    this.addButtonsFor(captainId, isLate ? "late" : "initial");
-
-    const previewContent = this.buildPlanDeliveryContent(
-      session.lastContent ?? ""
+    const previewId = this.addButtonsFor(
+      captainId,
+      isLate ? "late" : "initial"
     );
+
     const row = isLate
       ? new ActionRowBuilder<ButtonBuilder>().addComponents(
           new ButtonBuilder()
-            .setCustomId(`plan-confirm-new:${captainId}`)
+            .setCustomId(`plan-confirm-new:${captainId}:${previewId}`)
             .setLabel("Send to new joiners only")
             .setStyle(ButtonStyle.Primary),
           new ButtonBuilder()
-            .setCustomId(`plan-confirm-all:${captainId}`)
+            .setCustomId(`plan-confirm-all:${captainId}:${previewId}`)
             .setLabel("Send to all team members")
             .setStyle(ButtonStyle.Success),
           new ButtonBuilder()
-            .setCustomId(`plan-resend:${captainId}`)
+            .setCustomId(`plan-resend:${captainId}:${previewId}`)
             .setLabel("Let me send again")
             .setStyle(ButtonStyle.Secondary)
         )
       : new ActionRowBuilder<ButtonBuilder>().addComponents(
           new ButtonBuilder()
-            .setCustomId(`plan-confirm:${captainId}`)
+            .setCustomId(`plan-confirm:${captainId}:${previewId}`)
             .setLabel("Confirm")
             .setStyle(ButtonStyle.Success),
           new ButtonBuilder()
-            .setCustomId(`plan-resend:${captainId}`)
+            .setCustomId(`plan-resend:${captainId}:${previewId}`)
             .setLabel("Let me send again")
             .setStyle(ButtonStyle.Secondary)
         );
 
-    await this.safeSend(message.author, {
-      content: `Preview:\n\n${previewContent}\n\nSend to ${session.team} team members?`,
+    const sent = await this.safeSend(message.author, {
+      content: previewText,
       components: [row],
+      allowedMentions: { parse: [] },
     });
+    if (
+      !sent &&
+      this.sessions.get(captainId) === session &&
+      session.previewId === previewId &&
+      (session.stage === "awaitConfirm" || session.stage === "awaitLateConfirm")
+    ) {
+      // Delivery may have committed despite the lost acknowledgement. Retire
+      // only this preview, never a newer session or an in-flight confirmation.
+      this.removeButtonsFor(captainId);
+      session.previewId = undefined;
+      session.lastContent = undefined;
+      session.stage = isLate ? "awaitLateMessage" : "awaitMessage";
+      await this.safeSend(message.author, {
+        content:
+          "I couldn't confirm delivery of your preview. Please send your plan again for a fresh preview.",
+      });
+    }
     return true;
   }
 
@@ -322,6 +354,17 @@ export default class CaptainPlanDMManager {
     interaction: ButtonInteraction
   ): Promise<void> {
     const id = interaction.customId;
+    const [, owner, previewId] = id.split(":");
+    if (
+      interaction.user.id !== owner ||
+      !previewId ||
+      this.sessions.get(owner)?.previewId !== previewId ||
+      !this.buttonIdSet.has(id)
+    ) {
+      if (!interaction.deferred)
+        await interaction.deferUpdate().catch(() => {});
+      return;
+    }
 
     if (id.startsWith("plan-confirm:")) {
       const captainId = id.split(":")[1];

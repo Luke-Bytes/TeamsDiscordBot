@@ -17,12 +17,17 @@ import {
 } from "../../src/logic/scenarios/ScenarioPromptDelivery";
 import { Channels } from "../../src/Channels";
 import { handleScenarioDashboard } from "../../src/logic/scenarios/ScenarioDashboard";
+import { routeScenarioInteraction } from "../../src/logic/scenarios/ScenarioInteractionRouter";
 import GameCommand from "../../src/commands/GameCommand";
 import { MessageFlags } from "discord.js";
 import AnnouncementCommand from "../../src/commands/AnnouncementCommand";
 import TeamCommand from "../../src/commands/TeamCommand";
 import { ConfigManager } from "../../src/ConfigManager";
-import { FakeGuild, FakeGuildMember } from "../framework/mocks";
+import {
+  createControlInteraction,
+  FakeGuild,
+  FakeGuildMember,
+} from "../framework/mocks";
 import { SeasonService } from "../../src/database/SeasonService";
 import { SeasonType } from "@prisma/client";
 import { CurrentGameManager } from "../../src/logic/CurrentGameManager";
@@ -674,9 +679,11 @@ test("Scenario hook failures pause the workflow, preserve a reason, and cannot d
   try {
     await sc.activateTrigger("start");
   } catch (error) {
-    failed = String(error).includes("Mocked stage error");
+    failed =
+      String(error).includes("Scenario hook failed") &&
+      !String(error).includes("Mocked stage error");
   }
-  assert(failed, "hook error propagates to organiser");
+  assert(failed, "hook failure reaches organiser without private diagnostics");
   assertEqual(sc.phase, "needs_review", "scenario fails closed");
   assertEqual(
     sc.snapshot()!.triggers![0].status,
@@ -684,8 +691,9 @@ test("Scenario hook failures pause the workflow, preserve a reason, and cannot d
     "failed trigger retained"
   );
   assert(
-    sc.triggerStatus().includes("Mocked stage error"),
-    "organiser status is actionable"
+    sc.triggerStatus().includes("Scenario hook failed") &&
+      !sc.triggerStatus().includes("Mocked stage error"),
+    "organiser status is actionable without raw diagnostics"
   );
   try {
     await sc.activateTrigger("start");
@@ -1523,7 +1531,7 @@ test("People's Captains opens ballots for all players, preserves votes through r
     client,
     send: async (message: any) => published.push(message),
   } as any;
-  const command = new TeamCommand();
+  new TeamCommand();
   try {
     await withScenarioClock(sc, async ({ advanceTo }) => {
       sc.configure("peoples-captains");
@@ -1646,11 +1654,56 @@ test("People's Captains opens ballots for all players, preserves votes through r
         "next supported registered candidate replaces unavailable captain"
       );
       assertEqual(next.data.captainBlue, blue, "other winner preserved");
-      await command.confirmScenarioCaptains(
-        guild as any,
-        next.data.captainRed as string,
-        blue,
-        sc.controlRevision
+      const organiser = guild.addMember(new FakeGuildMember("organiser"));
+      await organiser.roles.add(ConfigManager.getConfig().roles.organiserRole);
+      const approvalId = `fwscapprove:${game.getLifecycleToken()}:${sc.controlRevision}`;
+      const approval = () => {
+        const i = createControlInteraction("button", approvalId, organiser.id, {
+          guild: guild as any,
+        });
+        i.followUp = async (payload: any) => {
+          i.replies.push({ type: "followUp", payload });
+        };
+        return i;
+      };
+      await organiser.roles.remove(
+        ConfigManager.getConfig().roles.organiserRole
+      );
+      const denied = approval();
+      await routeScenarioInteraction(denied);
+      assertEqual(sc.phase, "ready", "Revoked organiser cannot approve");
+      assert(
+        denied.replies.every(
+          (r: any) => r.payload.flags === MessageFlags.Ephemeral
+        ),
+        "Denial remains private"
+      );
+      await organiser.roles.add(ConfigManager.getConfig().roles.organiserRole);
+      const confirm = approval();
+      const diagnostic = "SYNTHETIC_PRIVATE_APPROVAL_FAILURE";
+      confirm.editReply = async () => {
+        throw new Error(diagnostic);
+      };
+      await routeScenarioInteraction(confirm);
+      assert(confirm.deferred, "Approval privately deferred");
+      assert(
+        confirm.replies.some(
+          (r: any) =>
+            r.payload.flags === MessageFlags.Ephemeral &&
+            r.payload.content.includes("may already have been applied")
+        ),
+        "Committed approval recovers privately"
+      );
+      assert(
+        !JSON.stringify(confirm.replies).includes(diagnostic),
+        "Private approval diagnostics omitted"
+      );
+      const completed = JSON.stringify(sc.snapshot());
+      await routeScenarioInteraction(approval());
+      assertEqual(
+        JSON.stringify(sc.snapshot()),
+        completed,
+        "Old approval cannot replay completed election"
       );
       assertEqual(
         sc.phase,
@@ -1948,6 +2001,194 @@ test("Scenario editors track real completion and reject stale private controls",
   });
 });
 
+test("private scenario prompt reopening and submission recover safely from Discord delivery failures", async () => {
+  const game = GameInstance.getInstance();
+  game.reset();
+  const guild = new FakeGuild();
+  const owner = "1002";
+  guild.addMember(new FakeGuildMember(owner));
+  guild.addMember(new FakeGuildMember("1003"));
+  const savedFeed = Channels.gameFeed;
+  const savedTeam = TeamCommand.instance;
+  const emitted: { method: string; payload: any }[] = [];
+  const diagnostic = "SYNTHETIC_PRIVATE_SCENARIO_DIAGNOSTIC";
+  const command = new GameCommand();
+  function interaction(
+    user = owner,
+    customId = "",
+    value = "",
+    publiclyPosted = false,
+    fail: string[] = []
+  ) {
+    const i: any = {
+      guild,
+      user: { id: user },
+      customId,
+      values: [value],
+      options: {
+        getSubcommand: () => "open",
+        getSubcommandGroup: () => "scenario",
+        getUser: () => null,
+      },
+      isButton: () => customId.startsWith("fwscopen:"),
+      isStringSelectMenu: () => !customId.startsWith("fwscopen:"),
+      isUserSelectMenu: () => false,
+      isModalSubmit: () => false,
+      message: { flags: { has: () => !publiclyPosted } },
+      deferred: false,
+      replied: false,
+    };
+    for (const method of ["reply", "update", "followUp"])
+      i[method] = async (payload: any) => {
+        emitted.push({ method, payload });
+        if (fail.includes(method)) throw new Error(diagnostic);
+        i.replied = true;
+      };
+    return i;
+  }
+  function latestPromptId() {
+    const prompt = emitted.at(-1)!.payload;
+    return prompt.components[0].toJSON().components[0].custom_id as string;
+  }
+  function recoverySince(index: number) {
+    const responses = emitted.slice(index);
+    assert(responses.length > 0, "Recovery response attempted");
+    for (const { method, payload } of responses) {
+      assert(
+        method !== "update" && payload.flags === MessageFlags.Ephemeral,
+        "Recovery remains private"
+      );
+      assert(
+        !payload.components && !JSON.stringify(payload).includes(diagnostic),
+        "Recovery carries neither private editor nor diagnostics"
+      );
+    }
+  }
+  Channels.gameFeed = { guild } as any;
+  // Run the real coordinator and command adapter without a competing normal picker.
+  TeamCommand.instance = undefined as any;
+  try {
+    await withScenarioClock(game.scenarios, async () => {
+      game.scenarios.configure("mystery-dungeon");
+      game.startTime = new Date(Date.now() + 45 * 60_000);
+      game.beginConfirmedAnnouncement();
+      game.teams.UNDECIDED.push({ discordSnowflake: owner } as any);
+      await deliverScenarioRegistrationPrompt(
+        interaction(owner, "", "", false, ["followUp"]) as any,
+        game,
+        owner
+      );
+      assertEqual(
+        emitted.at(-1)!.payload.flags,
+        MessageFlags.Ephemeral,
+        "Failed initial prompt is still private"
+      );
+      assertEqual(
+        game.scenarios.snapshot()!.prompts![0].status,
+        "failed",
+        "Prompt remains recoverable"
+      );
+      assertEqual(game.getPlayers().length, 1, "Registration retained");
+      const failedOpen = emitted.length;
+      await command.execute(
+        interaction(owner, "", "", false, ["reply"]) as any
+      );
+      assertEqual(
+        emitted[failedOpen].payload.flags,
+        MessageFlags.Ephemeral,
+        "Failed reopen attempts private prompt"
+      );
+      recoverySince(failedOpen + 1);
+      await command.execute(interaction() as any);
+      const first = latestPromptId();
+      assertEqual(
+        emitted.at(-1)!.payload.flags,
+        MessageFlags.Ephemeral,
+        "Slash reopen private"
+      );
+      const stolen = emitted.length;
+      await routeScenarioInteraction(
+        interaction("1003", first, "answer:0:1") as any
+      );
+      recoverySince(stolen);
+      assert(
+        !game.scenarios.snapshot()!.actions[0].response,
+        "Foreign submission cannot save"
+      );
+      const publicOrigin = emitted.length;
+      await routeScenarioInteraction(
+        interaction(owner, first, "answer:0:1", true) as any
+      );
+      assertEqual(
+        emitted[publicOrigin].method,
+        "reply",
+        "Public origin cannot be edited with a private response"
+      );
+      assertEqual(
+        emitted[publicOrigin].payload.flags,
+        MessageFlags.Ephemeral,
+        "Private continuation from public origin"
+      );
+      const second = latestPromptId();
+      const stale = emitted.length;
+      await routeScenarioInteraction(
+        interaction(owner, first, "answer:0:0") as any
+      );
+      recoverySince(stale);
+      const beforeFailure = emitted.length;
+      await routeScenarioInteraction(
+        interaction(owner, second, "answer:1:1", false, [
+          "update",
+          "reply",
+        ]) as any
+      );
+      assertEqual(
+        emitted[beforeFailure].method,
+        "update",
+        "Private editor continuation attempted"
+      );
+      recoverySince(beforeFailure + 1);
+      await command.execute(interaction() as any);
+      let next = latestPromptId();
+      for (let n = 2; n < 5; n++) {
+        await routeScenarioInteraction(
+          interaction(owner, next, "answer:" + n + ":1") as any
+        );
+        next = latestPromptId();
+      }
+      await routeScenarioInteraction(interaction(owner, next, "submit") as any);
+      assertEqual(
+        game.scenarios.snapshot()!.prompts![0].status,
+        "completed",
+        "Recovered editor saves complete private response"
+      );
+      const snapshot = JSON.stringify(game.scenarios.snapshot());
+      const badLookup = emitted.length;
+      const original = guild.members.fetch;
+      try {
+        guild.members.fetch = async () => {
+          throw new Error(diagnostic);
+        };
+        await routeScenarioInteraction(
+          interaction(owner, `fwscopen:${game.getLifecycleToken()}`) as any
+        );
+      } finally {
+        guild.members.fetch = original;
+      }
+      recoverySince(badLookup);
+      assertEqual(
+        JSON.stringify(game.scenarios.snapshot()),
+        snapshot,
+        "Diagnostic failure leaves saved response unchanged"
+      );
+    });
+  } finally {
+    game.reset();
+    Channels.gameFeed = savedFeed;
+    TeamCommand.instance = savedTeam;
+  }
+});
+
 test("Scenario targeted delivery and one-shot reminders remain private and match-bound", async () => {
   const { game, newMatch } = fakeCoordinator();
   const sc = new ScenarioCoordinator(game);
@@ -2068,6 +2309,7 @@ test("Scenario dashboard and targeted open reject non-organisers and obsolete re
     const interaction = {
       customId: id,
       guild,
+      message: { flags: { has: () => true } },
       user: { id: "1002" },
       reply: async (message: any) => {
         errors.push(message);
@@ -2112,6 +2354,65 @@ test("Scenario dashboard and targeted open reject non-organisers and obsolete re
       "stale dashboard cannot start replacement stage"
     );
     assertEqual(sc.phase, "collecting", "no mutation from rejected controls");
+    const diagnostic = "SYNTHETIC_SENSITIVE_DASHBOARD_FAILURE";
+    const originalFetch = guild.members.fetch;
+    const before = JSON.stringify(sc.snapshot());
+    const priorErrors = errors.length;
+    try {
+      guild.members.fetch = async () => {
+        throw new Error(diagnostic);
+      };
+      await handleScenarioDashboard(game, {
+        ...interaction,
+        deferred: false,
+        customId: `fwscpanel:${game.getLifecycleToken()}:refresh`,
+      } as any);
+    } finally {
+      guild.members.fetch = originalFetch;
+    }
+    assert(
+      errors.length === priorErrors + 1 &&
+        errors.at(-1).flags === MessageFlags.Ephemeral,
+      "Unexpected dashboard failure recovers privately"
+    );
+    assert(
+      !JSON.stringify(errors.slice(priorErrors)).includes(diagnostic),
+      "Unexpected diagnostic never reaches Discord"
+    );
+    assertEqual(
+      JSON.stringify(sc.snapshot()),
+      before,
+      "Lookup failure leaves state unchanged"
+    );
+    const refresh = {
+      ...interaction,
+      deferred: false,
+      customId: `fwscpanel:${game.getLifecycleToken()}:refresh`,
+      message: { flags: { has: () => false } },
+      update: async () => {
+        throw new Error("Must not edit public message");
+      },
+      reply: async (payload: any) => {
+        errors.push(payload);
+        throw new Error(diagnostic);
+      },
+    };
+    await handleScenarioDashboard(game, refresh as any);
+    assert(
+      errors
+        .slice(-2)
+        .every(
+          (payload) =>
+            payload.flags === MessageFlags.Ephemeral &&
+            !JSON.stringify(payload).includes(diagnostic)
+        ),
+      "Public-origin dashboard and failed recovery stay private"
+    );
+    assertEqual(
+      JSON.stringify(sc.snapshot()),
+      before,
+      "Failed continuation cannot mutate scenario"
+    );
   } finally {
     sc.reset();
     Channels.gameFeed = saved;
