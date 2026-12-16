@@ -33,6 +33,22 @@ function discordCode(error: unknown): unknown {
     : undefined;
 }
 
+function failureCodeSummary(failures: EventTeamSyncResult["failures"]): string {
+  const counts = new Map<string, number>();
+  for (const item of failures) {
+    const code = /^[A-Z][A-Z0-9_]{0,63}$/.test(item.code)
+      ? item.code
+      : "UNKNOWN";
+    counts.set(code, (counts.get(code) ?? 0) + 1);
+  }
+  return (
+    [...counts]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([code, count]) => `${code}:${count}`)
+      .join(",") || "none"
+  );
+}
+
 /** Retry Discord side effects independently of the committed application. */
 export async function syncEventDiscord(client: Client, guildId?: string) {
   const roleId = ConfigManager.getConfig().roles.eventParticipantRole;
@@ -185,7 +201,7 @@ export async function syncEventDiscord(client: Client, guildId?: string) {
         teamResults.set(id, teams);
         if (!teams.complete)
           console.warn(
-            `[events] Team reconciliation pending guild=${id} failures=${teams.failures.length} uncertain=${teams.uncertainOperations.length}`
+            `[events] Team reconciliation pending guild=${id} failures=${teams.failures.length} failure_codes=${failureCodeSummary(teams.failures)} retryable=${teams.failures.filter((item) => item.retryable).length} held=${teams.failures.filter((item) => !item.retryable).length} uncertain=${teams.uncertainOperations.length} uncertain_codes=${failureCodeSummary(teams.uncertainOperations)}`
           );
       } catch {
         console.warn(`[events] Team reconciliation pending guild=${id}`);
