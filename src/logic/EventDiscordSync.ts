@@ -13,6 +13,7 @@ import { recoverEventDraftDisplay } from "../commands/EventDraftPresentation";
 
 const running = new Set<string>();
 const started = new WeakSet<Client>();
+const teamSyncWarnings = new Map<string, string>();
 
 // Legacy pending records may have either a missing or explicit-null token.
 // Every new request replaces the token, independently of timestamp precision.
@@ -46,6 +47,35 @@ function failureCodeSummary(failures: EventTeamSyncResult["failures"]): string {
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([code, count]) => `${code}:${count}`)
       .join(",") || "none"
+  );
+}
+
+function failureResourceSummary(
+  failures: EventTeamSyncResult["failures"]
+): string {
+  const counts = new Map<string, number>();
+  for (const item of failures) {
+    const resource = item.resource ?? "general";
+    counts.set(resource, (counts.get(resource) ?? 0) + 1);
+  }
+  return (
+    [...counts]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([resource, count]) => `${resource}:${count}`)
+      .join(",") || "none"
+  );
+}
+
+function warnTeamSyncPending(guildId: string, diagnostic: string) {
+  if (teamSyncWarnings.get(guildId) === diagnostic) return;
+  teamSyncWarnings.delete(guildId);
+  if (teamSyncWarnings.size >= 256) {
+    const oldest = teamSyncWarnings.keys().next().value;
+    if (oldest !== undefined) teamSyncWarnings.delete(oldest);
+  }
+  teamSyncWarnings.set(guildId, diagnostic);
+  console.warn(
+    `[events] Team reconciliation pending guild=${guildId} ${diagnostic}`
   );
 }
 
@@ -199,12 +229,16 @@ export async function syncEventDiscord(client: Client, guildId?: string) {
       try {
         const teams = await syncEventTeams(client, id);
         teamResults.set(id, teams);
-        if (!teams.complete)
-          console.warn(
-            `[events] Team reconciliation pending guild=${id} failures=${teams.failures.length} failure_codes=${failureCodeSummary(teams.failures)} retryable=${teams.failures.filter((item) => item.retryable).length} held=${teams.failures.filter((item) => !item.retryable).length} uncertain=${teams.uncertainOperations.length} uncertain_codes=${failureCodeSummary(teams.uncertainOperations)}`
+        if (teams.complete) {
+          teamSyncWarnings.delete(id);
+        } else {
+          warnTeamSyncPending(
+            id,
+            `failures=${teams.failures.length} codes=${failureCodeSummary(teams.failures)} resources=${failureResourceSummary(teams.failures)} uncertain=${teams.uncertainOperations.length}`
           );
+        }
       } catch {
-        console.warn(`[events] Team reconciliation pending guild=${id}`);
+        warnTeamSyncPending(id, "scan=failed");
       } finally {
         try {
           await recoverEventDraftDisplay(client, id);

@@ -1,10 +1,4 @@
-import {
-  ChannelType,
-  OverwriteType,
-  PermissionFlagsBits as P,
-  type GuildBasedChannel,
-  type Role,
-} from "discord.js";
+import { type GuildBasedChannel, type Role } from "discord.js";
 import { ConfigManager } from "../ConfigManager";
 import {
   channelType,
@@ -69,94 +63,6 @@ export function ownedIds(teams: DiscordTeam[]) {
 export function safeOwnership(id: string, owned: Map<string, number>) {
   return !reservedResource(id) && owned.get(id) === 1;
 }
-// Manually shared side channels are not owned resources. Accept ordinary
-// access grants to multiple live teams from the same event, without adopting,
-// editing or deleting those channels. Never exempt a mismatched managed room.
-const sharedAccess =
-  P.ViewChannel |
-  P.ReadMessageHistory |
-  P.SendMessages |
-  P.Connect |
-  P.Speak |
-  P.Stream |
-  P.UseVAD |
-  P.AddReactions |
-  P.AttachFiles |
-  P.EmbedLinks |
-  P.UseExternalEmojis |
-  P.UseExternalStickers |
-  P.UseApplicationCommands |
-  P.SendMessagesInThreads |
-  P.UseSoundboard |
-  P.UseExternalSounds |
-  P.SendVoiceMessages |
-  P.SendPolls |
-  P.UseEmbeddedActivities |
-  P.UseExternalApps;
-
-function manualSharedChannel(
-  ctx: GuildResources,
-  channel: GuildBasedChannel,
-  team: DiscordTeam,
-  id: string,
-  owned: Map<string, number>,
-  teams: DiscordTeam[]
-) {
-  if (
-    channel.guild.id !== ctx.guild.id ||
-    (channel.type !== ChannelType.GuildText &&
-      channel.type !== ChannelType.GuildVoice) ||
-    reservedResource(channel.id) ||
-    owned.has(channel.id) ||
-    ctx.gameRoomChannelIds.has(channel.id) ||
-    team.deletedAt ||
-    !["OPEN", "CLOSED"].includes(team.event.state)
-  )
-    return false;
-  const ordinaryGrant = (roleId: string) => {
-    const overwrite = channel.permissionOverwrites.cache.get(roleId);
-    return (
-      overwrite?.type === OverwriteType.Role &&
-      overwrite.allow.bitfield !== 0n &&
-      (overwrite.allow.bitfield & ~sharedAccess) === 0n
-    );
-  };
-  return (
-    ordinaryGrant(id) &&
-    teams.some((other) => {
-      const otherId = other.discordRoleId;
-      const role = otherId && ctx.roles.get(otherId);
-      return (
-        other.eventId === team.eventId &&
-        !other.deletedAt &&
-        !!otherId &&
-        otherId !== id &&
-        !!role &&
-        safeOwnership(otherId, owned) &&
-        safeRole(ctx, role) &&
-        ordinaryGrant(otherId)
-      );
-    })
-  );
-}
-
-function unrelatedRoleOverwrites(
-  ctx: GuildResources,
-  team: DiscordTeam,
-  id: string,
-  owned: Map<string, number>,
-  teams: DiscordTeam[]
-) {
-  return [...ctx.channels.values()].filter(
-    (channel) =>
-      channel.id !== team.discordTextChannelId &&
-      channel.id !== team.discordVoiceChannelId &&
-      !ctx.gameRoomRoles.get(channel.id)?.has(id) &&
-      "permissionOverwrites" in channel &&
-      channel.permissionOverwrites.cache.has(id) &&
-      !manualSharedChannel(ctx, channel, team, id, owned, teams)
-  );
-}
 export function validOrganiser(
   ctx: GuildResources,
   owned: Map<string, number>
@@ -175,16 +81,12 @@ export function validOrganiser(
 }
 export function validRole(
   ctx: GuildResources,
-  team: DiscordTeam,
+  _team: DiscordTeam,
   role: Role,
   owned: Map<string, number>,
-  teams: DiscordTeam[]
+  _teams: DiscordTeam[]
 ) {
-  return (
-    safeOwnership(role.id, owned) &&
-    safeRole(ctx, role) &&
-    unrelatedRoleOverwrites(ctx, team, role.id, owned, teams).length === 0
-  );
+  return safeOwnership(role.id, owned) && safeRole(ctx, role);
 }
 export function validChannel(
   ctx: GuildResources,
@@ -202,8 +104,7 @@ export function validChannel(
 export function evaluateEventTeamPreflight(
   ctx: GuildResources,
   teams: DiscordTeam[],
-  allTeams = teams,
-  logRoleDiagnostics = false
+  allTeams = teams
 ): EventTeamPreflight {
   const failures: EventTeamSyncFailure[] = [];
   const owned = ownedIds(allTeams);
@@ -271,37 +172,6 @@ export function evaluateEventTeamPreflight(
       const problems = roleSafetyProblems(ctx, role);
       if (owned.get(role.id) !== 1)
         problems.push("Role ownership is duplicated or missing.");
-      const unrelated = unrelatedRoleOverwrites(
-        ctx,
-        team,
-        role.id,
-        owned,
-        allTeams
-      );
-      if (unrelated.length)
-        problems.push(
-          `Role has permission overrides in ${unrelated.length} unrelated channel(s). See bot logs after /event team sync.`
-        );
-      if (logRoleDiagnostics)
-        console.warn(
-          `event=event.team.role_unsafe ${JSON.stringify({
-            teamId: team.id,
-            roleId: role.id,
-            roleName: role.name,
-            problems,
-            serverPermissions: role.permissions.toArray(),
-            unrelatedChannels: unrelated.map((channel) => ({
-              id: channel.id,
-              name: channel.name,
-              allowed:
-                "permissionOverwrites" in channel
-                  ? channel.permissionOverwrites.cache
-                      .get(role.id)
-                      ?.allow.toArray()
-                  : undefined,
-            })),
-          })}`
-        );
       failures.push(failure("UNSAFE_ROLE", problems.join(" "), team, "role"));
     }
     for (const resource of ["text", "voice"] as const) {

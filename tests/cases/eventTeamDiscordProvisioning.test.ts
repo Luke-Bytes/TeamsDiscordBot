@@ -469,12 +469,21 @@ test("event team manual confirmation and preflight report category, guild, capac
     });
     check = await sync.preflight(f.client, f.guildId, "event");
     assert(
-      check.failures.some(
-        (issue) =>
-          issue.code === "UNSAFE_ROLE" &&
-          issue.message.includes("1 unrelated channel")
-      ),
-      "unrelated channel override diagnosed without weakening the guard"
+      !check.failures.some((issue) => issue.code === "UNSAFE_ROLE"),
+      "unrelated channel overrides do not block team sync"
+    );
+    const syncedWithUnrelatedOverride = await sync.sync(
+      f.client,
+      f.guildId,
+      "event"
+    );
+    assert(
+      syncedWithUnrelatedOverride.complete,
+      "team sync completes with unrelated role overrides"
+    );
+    assert(
+      unrelated.permissionOverwrites.cache.has(role.id),
+      "team sync leaves unrelated channel access unchanged"
     );
   });
 });
@@ -839,7 +848,7 @@ test("event team reconciliation preserves manual roles and restored roles across
   });
 });
 
-test("manual allied text and voice channels permit safe roster restoration without being adopted", async () => {
+test("manual allied channels and role overrides do not block roster restoration", async () => {
   await withFixture(async (f, d, sync) => {
     d.confirm();
     assert(
@@ -894,10 +903,16 @@ test("manual allied text and voice channels permit safe roster restoration witho
     );
     voice.permissionOverwrites.cache.get(roles[0]).allow.add(P.ManageChannels);
     f.memberMap.get("a").roles.cache.delete(roles[0]);
-    const unsafe = await sync.sync(f.client, f.guildId, "event", true);
+    const restored = await sync.sync(f.client, f.guildId, "event", true);
     assert(
-      !unsafe.complete && !hasRole(f, "a", roles[0]),
-      "privileged shared-channel grant remains blocked"
+      restored.complete && hasRole(f, "a", roles[0]),
+      "unrelated channel grants do not block team role restoration"
+    );
+    assert(
+      voice.permissionOverwrites.cache
+        .get(roles[0])
+        .allow.has(P.ManageChannels),
+      "team sync leaves unrelated channel permissions unchanged"
     );
   });
 });

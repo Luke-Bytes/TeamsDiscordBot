@@ -769,12 +769,7 @@ export class EventTeamDiscordSync {
           !team.deletedAt &&
           ["confirmed", "draft"].includes(desiredTeam(team, current))
       );
-      const preflight = evaluateEventTeamPreflight(
-        ctx,
-        live,
-        initial,
-        verifyFullRoster
-      );
+      const preflight = evaluateEventTeamPreflight(ctx, live, initial);
       const globalFailures = preflight.failures.filter(
         (issue) => !issue.teamId
       );

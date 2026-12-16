@@ -19,6 +19,7 @@ async function withSyncFixture(run: (f: any) => Promise<void>) {
     eventTeam: db.eventTeam,
     standaloneEvent: db.standaloneEvent,
     reconcile: eventService.reconcile,
+    teamSync: eventTeamDiscordSync.sync,
   };
   const roles = ConfigManager.getConfig().roles;
   const oldRole = roles.eventParticipantRole;
@@ -203,9 +204,66 @@ async function withSyncFixture(run: (f: any) => Promise<void>) {
     db.eventTeam = originals.eventTeam;
     db.standaloneEvent = originals.standaloneEvent;
     eventService.reconcile = originals.reconcile;
+    eventTeamDiscordSync.sync = originals.teamSync;
     roles.eventParticipantRole = oldRole;
   }
 }
+
+test("team sync warning is logged once until the issue clears or changes", async () => {
+  await withSyncFixture(async () => {
+    const originalWarn = console.warn;
+    const originalSync = eventTeamDiscordSync.sync;
+    const warnings: string[] = [];
+    const pendingResult: any = {
+      complete: false,
+      failures: [
+        { code: "RESOURCE_NOT_READY", resource: "role", retryable: true },
+        { code: "RESOURCE_NOT_READY", resource: "role", retryable: true },
+      ],
+      uncertainOperations: [],
+    };
+    eventTeamDiscordSync.sync = async () => pendingResult;
+    console.warn = (message?: unknown) => warnings.push(String(message));
+    try {
+      await syncEventDiscord(
+        { guilds: { cache: new Map() } } as any,
+        "diagnostic-guild"
+      );
+      await syncEventDiscord(
+        { guilds: { cache: new Map() } } as any,
+        "diagnostic-guild"
+      );
+      assertEqual(warnings.length, 1, "Unchanged failures are deduplicated");
+      assert(
+        warnings[0].includes("codes=RESOURCE_NOT_READY:2") &&
+          warnings[0].includes("resources=role:2"),
+        "Warning summarizes failure and resource types"
+      );
+      eventTeamDiscordSync.sync = async () => ({
+        ...pendingResult,
+        complete: true,
+        failures: [],
+      });
+      await syncEventDiscord(
+        { guilds: { cache: new Map() } } as any,
+        "diagnostic-guild"
+      );
+      eventTeamDiscordSync.sync = async () => pendingResult;
+      await syncEventDiscord(
+        { guilds: { cache: new Map() } } as any,
+        "diagnostic-guild"
+      );
+      assertEqual(
+        warnings.length,
+        2,
+        "A cleared issue warns again if it returns"
+      );
+    } finally {
+      console.warn = originalWarn;
+      eventTeamDiscordSync.sync = originalSync;
+    }
+  });
+});
 
 test("event sync groups historical signups, respects current authority and guild isolation", async () => {
   await withSyncFixture(async (f) => {
