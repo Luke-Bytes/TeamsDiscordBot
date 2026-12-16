@@ -28,6 +28,14 @@ export class InteractionGuard {
 
   public async checkRateLimit(interaction: Interaction): Promise<boolean> {
     if (!("user" in interaction)) return true;
+    // Autocomplete fires once per focused-field update while someone types.
+    // Treating those read-only suggestions as command submissions makes a
+    // normal search trigger the repeated-command cooldown.
+    if (
+      interaction.isAutocomplete?.() &&
+      interaction.commandName === "game-request"
+    )
+      return true;
     const userId = interaction.user.id;
     if (interaction.inGuild?.()) {
       const member = interaction.member as GuildMember | undefined;

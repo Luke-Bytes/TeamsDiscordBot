@@ -14,6 +14,8 @@ const batchLimit = 24;
 const parallel = 4;
 const maxTracked = 256;
 const scanBudgetMs = 40_000;
+const scanIntervalMs = 5 * 60_000;
+const idleIntervalMs = 15 * 60_000;
 
 export type IdentityBatchSummary = {
   candidates: number;
@@ -81,6 +83,7 @@ const scanning = new WeakSet<Client>();
 const cursors = new WeakMap<Client, Map<string, string>>();
 const gameCursors = new WeakMap<Client, string>();
 const deliveryCursors = new WeakMap<Client, Map<string, string>>();
+const nextScanAt = new WeakMap<Client, number>();
 const latest = new Map<
   string,
   { revision: number; summary: IdentityBatchSummary }
@@ -123,28 +126,31 @@ async function candidates(
     .map((p) => p.discordUserId);
 }
 
-/** Called by the existing one-minute event-game lifecycle, not rendering or
+/** Periodic recovery sweep, separate from event-driven reaction handling and
  * availability closing. At most one game/delivery and 24 identity attempts
- * per scan. UTC-minute slots rotate games and deliveries across restarts. */
+ * per scan. Time-derived slots rotate targets across process restarts. */
 export async function processEventGameIdentityReconciliation(
   client: Client,
   now = () => new Date()
 ) {
   if (scanning.has(client) || !client.isReady()) return;
+  const startedAt = now().getTime();
+  if ((nextScanAt.get(client) ?? 0) > startedAt) return;
+  // Avoid repeated database scans after errors and keep a quiet instance
+  // quiet when no scheduled event games exist.
+  nextScanAt.set(client, startedAt + scanIntervalMs);
   scanning.add(client);
   try {
     const where: Prisma.EventGameWhereInput = {
       status: "SCHEDULED",
       availabilityStatus: { in: ["OPEN", "CLOSED"] },
       event: { is: { state: { in: ["OPEN", "CLOSED"] } } },
-      deliveries: { some: { status: "READY" }, none: { status: "SENDING" } },
-      OR: [
-        { availabilityStatus: "OPEN" },
-        { audit: { some: { action: "LOCK_ROSTER" } } },
-      ],
     };
     const count = await prismaClient.eventGame.count({ where });
-    if (!count) return;
+    if (!count) {
+      nextScanAt.set(client, startedAt + idleIntervalMs);
+      return;
+    }
     const slot = Math.floor(now().getTime() / 60_000);
     const cursor = gameCursors.get(client);
     const read = (filter: Prisma.EventGameWhereInput, skip = 0) =>
@@ -152,15 +158,30 @@ export async function processEventGameIdentityReconciliation(
         where: filter,
         orderBy: { id: "asc" },
         skip,
-        take: 1,
+        take: Math.min(batchLimit, count),
         include: { event: { select: { guildId: true } } },
       });
     const next = await read(
       cursor ? { AND: [where, { id: { gt: cursor } }] } : where,
       cursor ? 0 : slot % count
     );
-    const game = next[0] ?? (await read(where))[0];
-    if (!game) return;
+    const firstPage = next.length ? next : await read(where);
+    const gameIndex = firstPage.findIndex(
+      (candidate) =>
+        (candidate.availabilityStatus === "OPEN" ||
+          candidate.audit.some((entry) => entry.action === "LOCK_ROSTER")) &&
+        candidate.deliveries.some(
+          (delivery) =>
+            delivery.status === "READY" && Boolean(delivery.messageId)
+        ) &&
+        !candidate.deliveries.some((delivery) => delivery.status === "SENDING")
+    );
+    const game = gameIndex < 0 ? undefined : firstPage[gameIndex];
+    if (!game) {
+      if (firstPage.length)
+        gameCursors.set(client, firstPage[firstPage.length - 1].id);
+      return;
+    }
     gameCursors.set(client, game.id);
     if (!acceptsIdentityReactions(game)) return;
     const guild = client.guilds.cache.get(game.event.guildId);

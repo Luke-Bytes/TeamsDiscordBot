@@ -349,11 +349,16 @@ export async function processEventGameReminders(
 export function startEventGameReminders(client: Client) {
   if (started.has(client)) return;
   started.add(client);
-  const tick = () => {
-    void processEventGameReminders(client);
+  const reminderTick = () => void processEventGameReminders(client);
+  const identityReconciliationTick = () =>
     void processEventGameIdentityReconciliation(client);
-  };
-  tick();
-  const timer = setInterval(tick, 60_000);
-  timer.unref();
+  reminderTick();
+  identityReconciliationTick();
+  const reminderTimer = setInterval(reminderTick, 60_000);
+  const reconciliationTimer = setInterval(
+    identityReconciliationTick,
+    5 * 60_000
+  );
+  reminderTimer.unref();
+  reconciliationTimer.unref();
 }

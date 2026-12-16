@@ -51,6 +51,26 @@ test("Rate limit blocks 3 repeated uses of same command in 10s", async () => {
   });
 });
 
+test("Autocomplete updates do not consume the submitted-command rate limit", async () => {
+  const guard = new InteractionGuard();
+  const autocomplete = createChatInputInteraction("autocomplete-user") as any;
+  autocomplete.isAutocomplete = () => true;
+  autocomplete.commandName = "game-request";
+  autocomplete.respond = async () => {};
+  const submit = createChatInputInteraction("autocomplete-user") as any;
+  submit.commandName = "game-request";
+
+  await withMockedNow([0, 100, 200, 300, 400], async () => {
+    for (let i = 0; i < 4; i += 1) {
+      assert(await guard.checkRateLimit(autocomplete), "Autocomplete allowed");
+    }
+    assert(
+      await guard.checkRateLimit(submit),
+      "First submitted command allowed"
+    );
+  });
+});
+
 test("Rate limit escalates cooldown duration on repeated violations", async () => {
   const guard = new InteractionGuard();
   const i = createChatInputInteraction("U2");

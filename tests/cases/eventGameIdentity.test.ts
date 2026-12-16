@@ -7,13 +7,66 @@ import {
   projectActiveSignupIdentities,
   refreshLinkedIdentity,
 } from "../../src/logic/EventIdentityRefresh";
-import { reconcileIdentityBatch } from "../../src/logic/EventGameIdentityReconciliation";
+import {
+  processEventGameIdentityReconciliation,
+  reconcileIdentityBatch,
+} from "../../src/logic/EventGameIdentityReconciliation";
+import { prismaClient } from "../../src/database/prismaClient";
+import { startEventGameReminders } from "../../src/logic/EventGameReminders";
 import {
   participantChoices,
   preserveParticipantIdentity,
 } from "../../src/logic/EventGameRosterState";
 import { resolveParticipants } from "../../src/logic/EventGameRules";
 import { resolveDraftIdentifier } from "../../src/logic/EventDraftRules";
+
+test("identity reconciliation query avoids unsupported composite-list filters", async () => {
+  const originalCount = prismaClient.eventGame.count;
+  let queries = 0;
+  let time = 0;
+  (prismaClient.eventGame as any).count = async ({ where }: any) => {
+    queries += 1;
+    assert(
+      !("deliveries" in where) && !("audit" in where),
+      "Composite lists are filtered in memory"
+    );
+    return 0;
+  };
+  try {
+    const client = { isReady: () => true } as any;
+    const now = () => new Date(time);
+    await processEventGameIdentityReconciliation(client, now);
+    time = 5 * 60_000;
+    await processEventGameIdentityReconciliation(client, now);
+    assertEqual(queries, 1, "No-work scan backs off for fifteen minutes");
+    time = 15 * 60_000;
+    await processEventGameIdentityReconciliation(client, now);
+    assertEqual(queries, 2, "No-work scan resumes after its idle interval");
+  } finally {
+    (prismaClient.eventGame as any).count = originalCount;
+  }
+});
+
+test("identity backfill has its own slower timer than attendance reminders", () => {
+  const originalInterval = global.setInterval;
+  const delays: number[] = [];
+  (global as any).setInterval = (_callback: () => void, delay: number) => {
+    delays.push(delay);
+    return { unref: () => {} };
+  };
+  try {
+    startEventGameReminders({ isReady: () => false } as any);
+  } finally {
+    global.setInterval = originalInterval;
+  }
+  assertEqual(delays.length, 2, "Reminder and backfill use separate timers");
+  assertEqual(delays[0], 60_000, "Attendance reminders remain minute based");
+  assertEqual(
+    delays[1],
+    5 * 60_000,
+    "Identity backfill runs every five minutes"
+  );
+});
 
 test("canonical event projection distinguishes missing, conflicting and same-account identities in one read", async () => {
   const uuid = "a".repeat(32);
